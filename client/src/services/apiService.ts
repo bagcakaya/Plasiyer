@@ -298,6 +298,10 @@ export const buildSqlHeaders = (config?: ServerConfig): Record<string, string> =
     if (token) {
       headers['X-Auth-Token'] = token;
     }
+    const adminSessionCred = sessionStorage.getItem('plasiyer_admin_session_cred') || '';
+    if (adminSessionCred) {
+      headers['X-Admin-Auth'] = adminSessionCred;
+    }
     try {
       const authRaw = localStorage.getItem('plasiyer_auth_user');
       const authUser = authRaw ? JSON.parse(authRaw) : null;

@@ -99,9 +99,12 @@ function clearAuthFailures(req, suffix = '') {
   authRateLimitMap.delete(getRateLimitKey(req, suffix));
 }
 
-// Bulut (Vercel) SSRF Koruması: Özel/İç Ağ IP Aralıklarını Engelle
-function isBlockedCloudSsrfHost(rawHost) {
-  if (!process.env.VERCEL) return false;
+// SSRF Koruması: Yetkisiz/Dış İsteklerin Özel/İç Ağ IP Aralıklarını (192.168.x, 127.x, 10.x) Taramasını Engelle
+function isBlockedCloudSsrfHost(rawHost, req = null) {
+  // Süper Admin (POLATLAR) kendi yerel sunucusunda iç ağ SQL IP'si tanımlayabilir
+  if (!process.env.VERCEL && req && verifyAdminAuthHeader(req)) {
+    return false;
+  }
   const host = String(rawHost || '')
     .trim()
     .toLowerCase()
@@ -134,9 +137,8 @@ function isBlockedCloudSsrfHost(rawHost) {
   return false;
 }
 
-// Yazma ve okuma uç noktaları için kriptografik oturum / SQL bağlamı doğrulayıcı
+// Yazma ve okuma uç noktaları için kriptografik oturum / SQL bağlamı doğrulayıcı (Hem Vercel hem Dış Statik IP Server için zorunlu)
 async function hasValidWriteAuthorization(req) {
-  if (!process.env.VERCEL) return true; // Yerel köprü (localhost:4000) kendi makinesinde çalışır
   if (verifyAdminAuthHeader(req)) return true;
   const tokenHeader =
     req.headers['x-auth-token'] ||
@@ -146,8 +148,14 @@ async function hasValidWriteAuthorization(req) {
   if (tokenHeader && verifySessionToken(String(tokenHeader))) return true;
 
   const activeSql = sqlContext.getStore();
-  // Sunucu tarafından AES-256-GCM ile imzalanmış geçerli bir 'enc:...' token'ı çözüldüyse doğrulanmıştır
-  if (activeSql && activeSql._verifiedToken && activeSql.sqlHost && activeSql.sqlPassword) {
+  // Sunucu tarafından AES-256-GCM ile imzalanmış geçerli bir 'enc:...' token'ı istemciden geldiyse ve çözüldüyse doğrulanmıştır
+  if (
+    activeSql &&
+    activeSql._verifiedToken &&
+    !activeSql._autoHealedFromRegistry &&
+    activeSql.sqlHost &&
+    activeSql.sqlPassword
+  ) {
     return true;
   }
 
@@ -157,8 +165,13 @@ async function hasValidWriteAuthorization(req) {
     if (firmAuth.authorized) return true;
   }
 
-  // Geriye dönük uyumluluk: Eski istemciden açık metin X-SQL-Config geldiyse kayıtlı bir firmaya ait olup olmadığını doğrula
-  if (activeSql && activeSql.sqlHost && activeSql.sqlPassword) {
+  // Geriye dönük uyumluluk: İstemciden doğrudan açık metin X-SQL-Config geldiyse (otomatik doldurulmamışsa) kayıtlı bir firmaya ait olup olmadığını doğrula
+  if (
+    activeSql &&
+    !activeSql._autoHealedFromRegistry &&
+    activeSql.sqlHost &&
+    activeSql.sqlPassword
+  ) {
     try {
       const reg = await cloudRegistry.getFullRegistry();
       const matched = (reg?.profiles || []).some(
@@ -288,6 +301,7 @@ app.use(async (req, res, next) => {
       }
 
       if (matchedProfile) {
+        const hadVerifiedToken = Boolean(parsedSqlCfg?._verifiedToken);
         parsedSqlCfg = {
           ...parsedSqlCfg,
           apiUrl: '/api',
@@ -300,7 +314,8 @@ app.use(async (req, res, next) => {
           sqlUser: matchedProfile.sqlUser || '',
           sqlPassword: matchedProfile.sqlPassword || '',
           password: matchedProfile.sqlPassword || '',
-          _verifiedToken: true,
+          _verifiedToken: hadVerifiedToken,
+          _autoHealedFromRegistry: !hadVerifiedToken,
         };
       }
     } catch {
@@ -357,6 +372,9 @@ app.get('/api/health', (req, res) => {
 const sharedReceiptsCache = new Map();
 
 app.post('/api/receipts/share', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ success: false, error: 'Yetkisiz paylaşım isteği' });
+  }
   try {
     const { base64, contentType, fileName } = req.body || {};
     if (!base64 || typeof base64 !== 'string') {
@@ -375,13 +393,19 @@ app.post('/api/receipts/share', async (req, res) => {
         .replace(/[^a-zA-Z0-9._-]/g, '_') || `Fis.${ext}`;
     const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
+    const now = Date.now();
+    for (const [k, v] of sharedReceiptsCache.entries()) {
+      if (now - (v?.createdAt || 0) > 30 * 60 * 1000) {
+        sharedReceiptsCache.delete(k);
+      }
+    }
     sharedReceiptsCache.set(id, {
       buffer: buf,
       contentType: safeMime,
       fileName: cleanName,
-      createdAt: Date.now(),
+      createdAt: now,
     });
-    if (sharedReceiptsCache.size > 150) {
+    if (sharedReceiptsCache.size > 40) {
       const oldestKey = sharedReceiptsCache.keys().next().value;
       if (oldestKey) sharedReceiptsCache.delete(oldestKey);
     }
@@ -577,6 +601,12 @@ app.post('/api/internal/sql-relay', async (req, res) => {
 
 // Doğrudan SQL Server Bağlantı Testi (Ayarlar -> SQL Bağlantısını Canlı Test Et)
 app.post('/api/sql/test', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({
+      success: false,
+      message: 'Yetkisiz SQL bağlantı testi isteği. Lütfen önce oturum açınız.',
+    });
+  }
   try {
     const rawCfg = (req.body && req.body.sqlHost) ? req.body : (sqlContext.getStore() || req.body || {});
     const cfg = resolveIncomingSqlConfig(rawCfg);
@@ -588,7 +618,7 @@ app.post('/api/sql/test', async (req, res) => {
       });
     }
 
-    if (isBlockedCloudSsrfHost(cfg.sqlHost)) {
+    if (isBlockedCloudSsrfHost(cfg.sqlHost, req)) {
       return res.status(400).json({
         success: false,
         message: 'Bulut üzerinden yerel/özel ağ IP adreslerine (localhost / 192.168.x / 10.x) doğrudan bağlantı yapılamaz. Lütfen dış statik IP adresinizi giriniz.',
@@ -1986,6 +2016,7 @@ app.get('/api/registry/license-status', async (req, res) => {
     if (!companyCode) {
       return res.status(400).json({ success: false, error: 'Firma Kodu gereklidir.' });
     }
+    const isAuthorizedCaller = await hasValidWriteAuthorization(req);
     const status = await cloudRegistry.getCompanyLicenseStatus(companyCode);
     res.json({
       success: true,
@@ -1994,10 +2025,11 @@ app.get('/api/registry/license-status', async (req, res) => {
       licenseExpireDate: status.licenseExpireDate,
       licenseExpired: status.licenseExpired,
       error: status.error,
-      // SQL şifresi AES-256-GCM (enc:...) ile şifrelenmiş olarak teslim edilir; açık metin şifre asla dışarı çıkmaz
-      matchedServerConfig: status.matchedServerConfig
-        ? protectSqlConfigForClient(status.matchedServerConfig)
-        : undefined,
+      // SQL sunucu bilgisi ve AES-256-GCM (enc:...) anahtarı yalnızca doğrulanmış oturumu olan istemciye teslim edilir
+      matchedServerConfig:
+        isAuthorizedCaller && status.matchedServerConfig
+          ? protectSqlConfigForClient(status.matchedServerConfig)
+          : undefined,
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
