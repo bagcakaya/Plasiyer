@@ -157,6 +157,8 @@ export interface PlasiyerAccount {
   allowedStockGroups?: string[];
   erpAssignedStockGroups?: string[];
   erpForbiddenStockGroups?: string[];
+  // Yöneticinin yetki verdiği plasiyer Fiş ve Faturada değişiklik yapabilir (Yönetici için varsayılan true, Plasiyer için varsayılan false)
+  canEditDocs?: boolean;
   updatedAt?: string;
 }
 
@@ -373,6 +375,7 @@ export interface AuthUser {
   allowedStockGroups?: string[];
   erpAssignedStockGroups?: string[];
   erpForbiddenStockGroups?: string[];
+  canEditDocs?: boolean;
   token?: string;
 }
 

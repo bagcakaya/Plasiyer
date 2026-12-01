@@ -3,7 +3,9 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
 import { syncService } from '../services/syncService';
-import type { EndOfDayReport, Order } from '../types';
+import { formatFullName, plasiyerAuthService } from '../services/plasiyerAuthService';
+import { doesRecordMatchSalesRep } from '../utils/plasiyerScope';
+import type { EndOfDayReport, Order, PlasiyerAccount } from '../types';
 import { 
   X, 
   Calendar, 
@@ -12,7 +14,8 @@ import {
   TrendingUp, 
   Banknote, 
   Receipt, 
-  FileCheck
+  FileCheck,
+  Users
 } from 'lucide-react';
 
 const toLocalDateStr = (d: Date = new Date()): string => {
@@ -55,18 +58,32 @@ export const DailyReportModal: React.FC = () => {
   const { 
     isDailyReportModalOpen, 
     closeDailyReportModal, 
+    userRole,
+    isCompanyManager,
+    currentUser,
     salesRep, 
     serverConfig, 
     companyIssuer,
     openPrintSlip 
   } = useApp();
 
+  const isManagerView = userRole === 'admin' || isCompanyManager;
+
   const [selectedDate, setSelectedDate] = useState<string>(() => toLocalDateStr());
+  const [selectedRepFilter, setSelectedRepFilter] = useState<string>('ALL');
+  const [firmAccounts, setFirmAccounts] = useState<PlasiyerAccount[]>(() =>
+    plasiyerAuthService.getLocalAccounts()
+  );
 
   useEffect(() => {
     if (isDailyReportModalOpen) {
       setSelectedDate(toLocalDateStr());
+      setSelectedRepFilter('ALL');
       syncService.pullOrdersFromERP(serverConfig);
+      plasiyerAuthService
+        .syncAccountsFromSql(serverConfig)
+        .then((accs) => setFirmAccounts(accs))
+        .catch(() => {});
     }
   }, [isDailyReportModalOpen, serverConfig]);
 
@@ -76,10 +93,63 @@ export const DailyReportModal: React.FC = () => {
   const visits = useLiveQuery(() => db.visits.toArray(), []) || [];
   const returns = useLiveQuery(() => db.returns.toArray(), []) || [];
 
-  // Seçilen güne ait belgeleri filtrele ve türlerine ayır (Sipariş / Fiş / Fatura)
+  const activeCompanyCode = (
+    currentUser?.companyCode ||
+    salesRep.companyCode ||
+    serverConfig.companyCode ||
+    ''
+  )
+    .trim()
+    .toUpperCase();
+
+  const companyPlasiyers = useMemo(() => {
+    const map = new Map<string, { repCode: string; fullName: string; erpCariId?: string }>();
+    for (const acc of firmAccounts) {
+      if (acc.isDefaultSeed || acc.accountRole === 'manager') continue;
+      if (
+        activeCompanyCode &&
+        activeCompanyCode !== 'POLATLAR' &&
+        activeCompanyCode !== '01' &&
+        acc.companyCode.toUpperCase() !== activeCompanyCode
+      ) {
+        continue;
+      }
+      const code = acc.repCode.trim().toUpperCase();
+      map.set(code, {
+        repCode: code,
+        fullName: formatFullName(acc.firstName, acc.lastName) || code,
+        erpCariId: acc.erpCariId,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName, 'tr-TR'));
+  }, [firmAccounts, activeCompanyCode]);
+
+  const matchedSelfAcc = firmAccounts.find(
+    (a) =>
+      (!activeCompanyCode || a.companyCode.toUpperCase() === activeCompanyCode) &&
+      a.repCode.toUpperCase() === (salesRep.code || '').trim().toUpperCase()
+  );
+
+  // Seçilen güne ve aktif kullanıcı/yönetici kapsamına ait belgeleri filtrele
   const dayDocs = useMemo(() => {
-    return orders.filter((o) => extractItemLocalDate(o.createdAt || o.orderDate) === selectedDate);
-  }, [orders, selectedDate]);
+    const byDate = orders.filter(
+      (o) => extractItemLocalDate(o.createdAt || o.orderDate) === selectedDate
+    );
+    if (isManagerView) {
+      if (selectedRepFilter === 'ALL') return byDate;
+      const target = companyPlasiyers.find((p) => p.repCode === selectedRepFilter);
+      if (!target) return byDate;
+      return byDate.filter((o) =>
+        doesRecordMatchSalesRep(o, target.repCode, target.fullName, target.erpCariId)
+      );
+    }
+    return byDate.filter(
+      (o) =>
+        o.status === 'pending' ||
+        o.status === 'failed' ||
+        doesRecordMatchSalesRep(o, salesRep.code, salesRep.name, matchedSelfAcc?.erpCariId)
+    );
+  }, [orders, selectedDate, isManagerView, selectedRepFilter, companyPlasiyers, salesRep, matchedSelfAcc]);
 
   const dayPureOrders = useMemo(
     () => dayDocs.filter((o) => getOrderSubCategory(o) === 'orders'),
@@ -97,8 +167,22 @@ export const DailyReportModal: React.FC = () => {
   );
 
   const dayCollections = useMemo(() => {
-    return collections.filter((c) => extractItemLocalDate(c.createdAt) === selectedDate);
-  }, [collections, selectedDate]);
+    const byDate = collections.filter((c) => extractItemLocalDate(c.createdAt) === selectedDate);
+    if (isManagerView) {
+      if (selectedRepFilter === 'ALL') return byDate;
+      const target = companyPlasiyers.find((p) => p.repCode === selectedRepFilter);
+      if (!target) return byDate;
+      return byDate.filter((c) =>
+        doesRecordMatchSalesRep(c, target.repCode, target.fullName, target.erpCariId)
+      );
+    }
+    return byDate.filter(
+      (c) =>
+        c.syncStatus === 'pending' ||
+        c.syncStatus === 'failed' ||
+        doesRecordMatchSalesRep(c, salesRep.code, salesRep.name, matchedSelfAcc?.erpCariId)
+    );
+  }, [collections, selectedDate, isManagerView, selectedRepFilter, companyPlasiyers, salesRep, matchedSelfAcc]);
 
   const dayVisits = useMemo(() => {
     const selDateObj = new Date(selectedDate + 'T00:00:00');
@@ -107,8 +191,22 @@ export const DailyReportModal: React.FC = () => {
   }, [visits, selectedDate]);
 
   const dayReturns = useMemo(() => {
-    return returns.filter((r) => extractItemLocalDate(r.createdAt) === selectedDate);
-  }, [returns, selectedDate]);
+    const byDate = returns.filter((r) => extractItemLocalDate(r.createdAt) === selectedDate);
+    if (isManagerView) {
+      if (selectedRepFilter === 'ALL') return byDate;
+      const target = companyPlasiyers.find((p) => p.repCode === selectedRepFilter);
+      if (!target) return byDate;
+      return byDate.filter((r) =>
+        doesRecordMatchSalesRep(r, target.repCode, target.fullName, target.erpCariId)
+      );
+    }
+    return byDate.filter(
+      (r) =>
+        r.syncStatus === 'pending' ||
+        r.syncStatus === 'failed' ||
+        doesRecordMatchSalesRep(r, salesRep.code, salesRep.name, matchedSelfAcc?.erpCariId)
+    );
+  }, [returns, selectedDate, isManagerView, selectedRepFilter, companyPlasiyers, salesRep, matchedSelfAcc]);
 
   // Gün Sonu Rapor Özeti Hesaplamaları
   const reportData: EndOfDayReport = useMemo(() => {
@@ -315,12 +413,18 @@ export const DailyReportModal: React.FC = () => {
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-extrabold tracking-tight">Gün Sonu Kapanış (Z Raporu)</h2>
-                <span className="bg-blue-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
-                  Plasiyer
+                <span className={`${isManagerView ? 'bg-amber-500' : 'bg-blue-600'} text-white text-[10px] font-bold px-2 py-0.5 rounded-full`}>
+                  {isManagerView ? 'Yönetici' : 'Plasiyer'}
                 </span>
               </div>
               <span className="text-[11px] text-slate-400 block">
-                {companyIssuer.brandName || companyIssuer.legalName} • {salesRep.name} ({salesRep.code}) • {formatDateDisplay(selectedDate)}
+                {companyIssuer.brandName || companyIssuer.legalName} •{' '}
+                {isManagerView
+                  ? selectedRepFilter === 'ALL'
+                    ? 'Tüm Plasiyerler'
+                    : companyPlasiyers.find((p) => p.repCode === selectedRepFilter)?.fullName || selectedRepFilter
+                  : `${salesRep.name} (${salesRep.code})`}{' '}
+                • {formatDateDisplay(selectedDate)}
               </span>
             </div>
           </div>
@@ -348,6 +452,38 @@ export const DailyReportModal: React.FC = () => {
 
         {/* Gövde */}
         <div className="p-4 overflow-y-auto space-y-4 flex-1 text-xs">
+          {/* Yönetici Plasiyer Seçimi */}
+          {isManagerView && companyPlasiyers.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedRepFilter('ALL')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition flex items-center gap-1 border ${
+                  selectedRepFilter === 'ALL'
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Tüm Plasiyerler</span>
+              </button>
+              {companyPlasiyers.map((rep) => (
+                <button
+                  key={rep.repCode}
+                  type="button"
+                  onClick={() => setSelectedRepFilter(rep.repCode)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition border ${
+                    selectedRepFilter === rep.repCode
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {rep.fullName} ({rep.repCode})
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* 4 Ana KPI Kartı */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {/* 1. Sipariş Toplam */}

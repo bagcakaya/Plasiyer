@@ -12,6 +12,7 @@ import {
   Globe,
   Truck,
   CheckCircle2,
+  FileCheck,
 } from 'lucide-react';
 import { db } from '../db';
 import type { Customer, PlasiyerAccount, Product, ServerConfig } from '../types';
@@ -52,6 +53,7 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
   const [viewAllStocks, setViewAllStocks] = useState<boolean>(false);
   const [useErpDefaultStocks, setUseErpDefaultStocks] = useState<boolean>(true);
   const [selectedStockGroups, setSelectedStockGroups] = useState<string[]>([]);
+  const [canEditDocs, setCanEditDocs] = useState<boolean>(false);
 
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -85,6 +87,11 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
       (hasCustomStocks ? account.allowedStockGroups! : account.erpAssignedStockGroups || [])
         .map((g) => String(g || '').trim())
         .filter(Boolean)
+    );
+    setCanEditDocs(
+      account.accountRole === 'manager'
+        ? account.canEditDocs ?? true
+        : Boolean(account.canEditDocs)
     );
 
     // Eğer yerel IndexedDB'de cari/stok yoksa veya başka firma düzenleniyorsa canlı API'den çek
@@ -238,6 +245,7 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
             : useErpDefaultStocks
             ? undefined
             : selectedStockGroups,
+          canEditDocs,
         },
         resolvedConfig
       );
@@ -271,14 +279,14 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white truncate">
-                  Rut Bölgesi &amp; Stok Yetkileri
+                  Plasiyer Yetkileri (Fiş/Fatura, Rut &amp; Stok)
                 </h3>
                 <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
                   {account.repCode} — {fullName}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                Varsayılan olarak plasiyer sadece kendine tanımlı Rut bölgelerini ve Stokları görür
+                Plasiyerin Fiş/Fatura düzenleme yetkisini, Rut bölgelerini ve Stok kapsamını yönetin
               </p>
             </div>
           </div>
@@ -294,6 +302,80 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
 
         {/* İçerik */}
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
+          {/* BÖLÜM 0: FİŞ & FATURA DÜZENLEME YETKİSİ */}
+          <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900/60 p-4 space-y-3 bg-indigo-50/40 dark:bg-indigo-950/20">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                  Fiş &amp; Fatura Değişiklik (Düzenleme) Yetkisi
+                </h4>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  canEditDocs
+                    ? 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300'
+                    : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {canEditDocs ? 'Yetki Açık: Değişiklik Yapabilir' : 'Yetki Kapalı: Salt Okunur'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setCanEditDocs(false)}
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
+                  !canEditDocs
+                    ? 'bg-slate-100 dark:bg-slate-800/90 border-slate-500 ring-2 ring-slate-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                }`}
+              >
+                <Lock
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    !canEditDocs ? 'text-slate-700 dark:text-slate-200' : 'text-slate-400'
+                  }`}
+                />
+                <div>
+                  <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <span>Değişiklik Yapamaz</span>
+                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-black">
+                      VARSAYILAN
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    Plasiyer Fiş ve Faturaları görüntüleyip yazdırabilir ancak üzerinde değişiklik yapamaz.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCanEditDocs(true)}
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
+                  canEditDocs
+                    ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-500 ring-2 ring-indigo-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                }`}
+              >
+                <FileCheck
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    canEditDocs ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400'
+                  }`}
+                />
+                <div>
+                  <div className="font-extrabold text-slate-900 dark:text-white">
+                    Fiş ve Faturada Değişiklik Yapabilsin
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    Yönetici yetkisiyle plasiyer kesilen Fiş ve Faturalarda kalem, miktar, fiyat ve iskonto düzenleyebilir.
+                  </p>
+                </div>
+              </button>
+            </div>
+          </div>
+
           {/* BÖLÜM 1: RUT BÖLGELERİ YETKİSİ */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
             <div className="flex items-center justify-between gap-2">

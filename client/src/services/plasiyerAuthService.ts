@@ -287,6 +287,7 @@ export const plasiyerAuthService = {
     allowedStockGroups?: string[];
     erpAssignedStockGroups?: string[];
     erpForbiddenStockGroups?: string[];
+    canEditDocs?: boolean;
     updatedAt?: string;
   }): PlasiyerAccount {
     const companyCode = input.companyCode.trim().toUpperCase();
@@ -338,6 +339,12 @@ export const plasiyerAuthService = {
           : existing?.allowedStockGroups,
       erpAssignedStockGroups: input.erpAssignedStockGroups ?? existing?.erpAssignedStockGroups,
       erpForbiddenStockGroups: input.erpForbiddenStockGroups ?? existing?.erpForbiddenStockGroups,
+      canEditDocs:
+        input.canEditDocs !== undefined
+          ? input.canEditDocs
+          : resolvedRole === 'manager'
+          ? existing?.canEditDocs ?? true
+          : Boolean(existing?.canEditDocs),
       updatedAt: input.updatedAt || new Date().toISOString(),
     };
 
@@ -366,6 +373,7 @@ export const plasiyerAuthService = {
       allowedRouteRegions?: string[];
       viewAllStocks?: boolean;
       allowedStockGroups?: string[];
+      canEditDocs?: boolean;
     },
     serverConfig?: ServerConfig
   ): Promise<PlasiyerAccount> {
@@ -382,6 +390,7 @@ export const plasiyerAuthService = {
       allowedRouteRegions: savedLocal.allowedRouteRegions,
       viewAllStocks: Boolean(savedLocal.viewAllStocks),
       allowedStockGroups: savedLocal.allowedStockGroups,
+      canEditDocs: Boolean(savedLocal.canEditDocs),
     };
 
     // 1. Merkezi bulut kaydına (ve buluttan erişilebiliyorsa SQL'e) yaz
@@ -533,6 +542,10 @@ export const plasiyerAuthService = {
           allowedStockGroups: remote.allowedStockGroups ?? prev?.allowedStockGroups,
           erpAssignedStockGroups: remote.erpAssignedStockGroups ?? prev?.erpAssignedStockGroups,
           erpForbiddenStockGroups: remote.erpForbiddenStockGroups ?? prev?.erpForbiddenStockGroups,
+          canEditDocs:
+            remote.accountRole === 'manager'
+              ? remote.canEditDocs ?? prev?.canEditDocs ?? true
+              : Boolean(remote.canEditDocs ?? prev?.canEditDocs),
           updatedAt: remote.updatedAt || new Date().toISOString(),
         });
       }
@@ -1236,6 +1249,10 @@ export const plasiyerAuthService = {
               allowedStockGroups: cloudData.account.allowedStockGroups,
               erpAssignedStockGroups: cloudData.account.erpAssignedStockGroups,
               erpForbiddenStockGroups: cloudData.account.erpForbiddenStockGroups,
+              canEditDocs:
+                cloudData.account.accountRole === 'manager'
+                  ? cloudData.account.canEditDocs ?? true
+                  : Boolean(cloudData.account.canEditDocs),
               updatedAt: cloudData.account.updatedAt,
             });
 
@@ -1324,6 +1341,10 @@ export const plasiyerAuthService = {
               allowedStockGroups: data.account.allowedStockGroups,
               erpAssignedStockGroups: data.account.erpAssignedStockGroups,
               erpForbiddenStockGroups: data.account.erpForbiddenStockGroups,
+              canEditDocs:
+                data.account.accountRole === 'manager'
+                  ? data.account.canEditDocs ?? true
+                  : Boolean(data.account.canEditDocs),
             });
             return {
               success: true,

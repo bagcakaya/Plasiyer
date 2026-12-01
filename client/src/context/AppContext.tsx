@@ -63,6 +63,7 @@ interface AppContextType {
   isAuthenticated: boolean;
   currentUser: AuthUser | null;
   isCompanyManager: boolean;
+  canEditDocs: boolean;
   login: (user: AuthUser) => void;
   logout: () => void;
   userRole: UserRole;
@@ -165,8 +166,9 @@ interface AppContextType {
   dismissToastNotification: () => void;
   requestNotificationPermission: () => Promise<boolean>;
 
-  // Faturalaştırma (Aşama 3)
+  // Faturalaştırma & Belge Düzenleme (Aşama 3)
   invoiceOrder: (order: Order, invoiceNo?: string, notes?: string) => Promise<{ success: boolean; invoiceNo?: string; error?: string }>;
+  updateExistingDocument: (updatedOrder: Order, previousGrandTotal?: number) => Promise<{ success: boolean; updatedOrder?: Order; error?: string }>;
 
   // Sync & Otomatik Canlı Eşitleme (Aşama 6 - B)
   pendingOrdersCount: number;
@@ -576,6 +578,76 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return false;
   }, [currentUser]);
+
+  const canEditDocs = useMemo(() => {
+    if (!currentUser) return false;
+    if (currentUser.role === 'admin') return true;
+    if (currentUser.role !== 'plasiyer') return false;
+    const cCode = (currentUser.companyCode || '').trim().toUpperCase();
+    const rCode = (currentUser.salesRepCode || currentUser.code || '').trim().toUpperCase();
+    const matched = plasiyerAuthService
+      .getLocalAccounts()
+      .find(
+        (a) =>
+          (!cCode || a.companyCode.toUpperCase() === cCode) &&
+          a.repCode.toUpperCase() === rCode
+      );
+    if (isCompanyManager) {
+      return matched?.canEditDocs ?? currentUser.canEditDocs ?? true;
+    }
+    return Boolean(matched?.canEditDocs ?? currentUser.canEditDocs ?? false);
+  }, [currentUser, isCompanyManager]);
+
+  // Plasiyer / Yönetici oturumu açıkken yetki bayraklarını (canEditDocs, Rut, Stok) açılışta sunucuyla sessizce eşitle
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'plasiyer' || !isOnline) return;
+    let cancelled = false;
+    plasiyerAuthService
+      .syncAccountsFromSql(serverConfig)
+      .then((syncedAccounts) => {
+        if (cancelled) return;
+        const targetCompany = (currentUser.companyCode || serverConfig.companyCode || '')
+          .trim()
+          .toUpperCase();
+        const activeRepCode = (currentUser.salesRepCode || currentUser.code || '')
+          .trim()
+          .toUpperCase();
+        const matchedAcc = syncedAccounts.find(
+          (a) =>
+            (!targetCompany || a.companyCode.toUpperCase() === targetCompany) &&
+            a.repCode.toUpperCase() === activeRepCode
+        );
+        if (!matchedAcc) return;
+        const nextCanEdit =
+          matchedAcc.accountRole === 'manager'
+            ? matchedAcc.canEditDocs ?? true
+            : Boolean(matchedAcc.canEditDocs);
+        if (
+          Boolean(currentUser.canEditDocs) !== nextCanEdit ||
+          Boolean(currentUser.viewAllRoutes) !== Boolean(matchedAcc.viewAllRoutes) ||
+          Boolean(currentUser.viewAllStocks) !== Boolean(matchedAcc.viewAllStocks)
+        ) {
+          const updatedUser: AuthUser = {
+            ...currentUser,
+            accountRole: matchedAcc.accountRole === 'manager' ? 'manager' : 'plasiyer',
+            viewAllRoutes: Boolean(matchedAcc.viewAllRoutes),
+            allowedRouteRegions: matchedAcc.allowedRouteRegions,
+            erpAssignedRegions: matchedAcc.erpAssignedRegions,
+            viewAllStocks: Boolean(matchedAcc.viewAllStocks),
+            allowedStockGroups: matchedAcc.allowedStockGroups,
+            erpAssignedStockGroups: matchedAcc.erpAssignedStockGroups,
+            erpForbiddenStockGroups: matchedAcc.erpForbiddenStockGroups,
+            canEditDocs: nextCanEdit,
+          };
+          setCurrentUser(updatedUser);
+          localStorage.setItem('plasiyer_auth_user', JSON.stringify(updatedUser));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, isOnline, serverConfig.companyCode]);
 
   const [rawCart, setRawCart] = useState<OrderItem[]>(() => {
     try {
@@ -2256,6 +2328,97 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  // Yetkili Kullanıcı Tarafından Mevcut Fiş veya Faturada Değişiklik Yapma
+  const updateExistingDocument = async (
+    updatedOrder: Order,
+    previousGrandTotal?: number
+  ): Promise<{ success: boolean; updatedOrder?: Order; error?: string }> => {
+    if (!canEditDocs) {
+      return {
+        success: false,
+        error: 'Fiş ve Fatura düzenleme yetkiniz bulunmamaktadır.',
+      };
+    }
+
+    try {
+      const targetDocNo = (updatedOrder.erp12DocNo || updatedOrder.tempId || '').trim();
+      let finalOrder: Order = { ...updatedOrder };
+
+      // ERP12'ye aktarılmış bir Fiş veya Fatura ise doğrudan SQL veritabanında da güncelle
+      if (updatedOrder.status === 'synced' && targetDocNo && !isDemoMode(serverConfig)) {
+        if (!isOnline) {
+          return {
+            success: false,
+            error: 'ERP12 ile senkronize edilmiş fiş/faturayı düzenlemek için internet bağlantısı gereklidir.',
+          };
+        }
+        const res = await apiService.updateOrderDocument(serverConfig, targetDocNo, updatedOrder);
+        finalOrder = {
+          ...updatedOrder,
+          erp12DocNo: res.docNo || updatedOrder.erp12DocNo,
+          subtotal: res.subtotal ?? updatedOrder.subtotal,
+          totalDiscount: res.totalDiscount ?? updatedOrder.totalDiscount,
+          totalVat: res.totalVat ?? updatedOrder.totalVat,
+          grandTotal: res.grandTotal ?? updatedOrder.grandTotal,
+          syncedAt: new Date().toISOString(),
+        };
+      }
+
+      // Yerel IndexedDB kaydını güncelle
+      let targetLocalId = finalOrder.id;
+      if (!targetLocalId) {
+        const allLocal = await db.orders.toArray();
+        const found = allLocal.find(
+          (o) =>
+            (finalOrder.erp12DocNo && o.erp12DocNo === finalOrder.erp12DocNo) ||
+            o.tempId === finalOrder.tempId
+        );
+        targetLocalId = found?.id;
+      }
+
+      if (targetLocalId) {
+        await db.orders.update(targetLocalId, {
+          customerId: finalOrder.customerId,
+          customerCode: finalOrder.customerCode,
+          customerName: finalOrder.customerName,
+          customerTaxOffice: finalOrder.customerTaxOffice,
+          customerTaxNumber: finalOrder.customerTaxNumber,
+          customerAddress: finalOrder.customerAddress,
+          items: finalOrder.items,
+          subtotal: finalOrder.subtotal,
+          totalDiscount: finalOrder.totalDiscount,
+          totalVat: finalOrder.totalVat,
+          grandTotal: finalOrder.grandTotal,
+          notes: finalOrder.notes,
+          syncedAt: finalOrder.syncedAt,
+        });
+        finalOrder.id = targetLocalId;
+      }
+
+      // Cari bakiyeyi fark kadar yerel olarak da güncelle
+      if (typeof previousGrandTotal === 'number') {
+        const delta = Number((finalOrder.grandTotal - previousGrandTotal).toFixed(2));
+        if (Math.abs(delta) > 0.009) {
+          const cust =
+            (await db.customers.where('id').equals(finalOrder.customerId).first()) ||
+            (await db.customers.where('code').equals(finalOrder.customerCode).first());
+          if (cust) {
+            const nextBal = Number(((cust.balance || 0) + delta).toFixed(2));
+            await db.customers.update(cust.id, { balance: nextBal });
+          }
+        }
+      }
+
+      soundNotification.playOrderChime();
+      return { success: true, updatedOrder: finalOrder };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err.message || 'Fiş veya fatura güncellenirken hata oluştu.',
+      };
+    }
+  };
+
   // İade Fişi Oluştur (Aşama 6 - C: IndexedDB + Cari Bakiye Azaltımı + Arka Plan ERP12 Senkronizasyonu)
   const createReturn = async (params: {
     customerId: string;
@@ -2364,6 +2527,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               allowedStockGroups: matchedAcc.allowedStockGroups,
               erpAssignedStockGroups: matchedAcc.erpAssignedStockGroups,
               erpForbiddenStockGroups: matchedAcc.erpForbiddenStockGroups,
+              canEditDocs:
+                matchedAcc.accountRole === 'manager'
+                  ? matchedAcc.canEditDocs ?? true
+                  : Boolean(matchedAcc.canEditDocs),
             };
             setCurrentUser(updatedUser);
             localStorage.setItem('plasiyer_auth_user', JSON.stringify(updatedUser));
@@ -2464,6 +2631,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isAuthenticated,
         currentUser,
         isCompanyManager,
+        canEditDocs,
         login,
         logout,
         userRole,
@@ -2533,6 +2701,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dismissToastNotification,
         requestNotificationPermission,
         invoiceOrder,
+        updateExistingDocument,
         pendingOrdersCount,
         isSyncing,
         triggerSync,

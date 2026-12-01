@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
 import { syncService } from '../services/syncService';
-import type { Order, ReturnRecord } from '../types';
+import { formatFullName, plasiyerAuthService } from '../services/plasiyerAuthService';
+import { doesRecordMatchSalesRep } from '../utils/plasiyerScope';
+import type { Order, PlasiyerAccount, ReturnRecord } from '../types';
 import {
   Clock,
   CheckCircle2,
@@ -19,8 +21,12 @@ import {
   FileCheck,
   RotateCcw,
   Receipt,
+  Pencil,
+  User,
+  Users,
 } from 'lucide-react';
 import { InvoiceOrderModal } from '../components/InvoiceOrderModal';
+import { DocumentEditModal } from '../components/DocumentEditModal';
 
 const toLocalDateStr = (d: Date = new Date()): string => {
   const yr = d.getFullYear();
@@ -70,6 +76,10 @@ export const OrdersQueuePage: React.FC = () => {
     isSyncing,
     triggerSync,
     userRole,
+    isCompanyManager,
+    canEditDocs,
+    salesRep,
+    currentUser,
     currentCustomerUser,
     setActiveTab,
     openPrintSlip,
@@ -77,8 +87,19 @@ export const OrdersQueuePage: React.FC = () => {
     serverConfig,
   } = useApp();
 
+  const isManagerView = userRole === 'admin' || isCompanyManager;
+
+  const [firmAccounts, setFirmAccounts] = useState<PlasiyerAccount[]>(() =>
+    plasiyerAuthService.getLocalAccounts()
+  );
+  const [selectedRepFilter, setSelectedRepFilter] = useState<string>('ALL');
+
   useEffect(() => {
     syncService.pullOrdersFromERP(serverConfig);
+    plasiyerAuthService
+      .syncAccountsFromSql(serverConfig)
+      .then((accs) => setFirmAccounts(accs))
+      .catch(() => {});
   }, [serverConfig]);
 
   const [activeTabSub, setActiveTabSub] = useState<'orders' | 'receipts' | 'invoices' | 'returns'>('orders');
@@ -89,6 +110,7 @@ export const OrdersQueuePage: React.FC = () => {
   const [inspectOrder, setInspectOrder] = useState<Order | null>(null);
   const [inspectReturn, setInspectReturn] = useState<ReturnRecord | null>(null);
   const [invoicingOrder, setInvoicingOrder] = useState<Order | null>(null);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
 
   const applyDatePreset = (preset: 'today' | 'yesterday' | 'week' | 'month' | 'all') => {
     const now = new Date();
@@ -131,6 +153,62 @@ export const OrdersQueuePage: React.FC = () => {
     []
   );
 
+  const activeCompanyCode = (
+    currentUser?.companyCode ||
+    salesRep.companyCode ||
+    serverConfig.companyCode ||
+    ''
+  )
+    .trim()
+    .toUpperCase();
+
+  // Firmadaki plasiyer listesi (Yönetici filtresi ve isim çözümleme için)
+  const companyPlasiyers = useMemo(() => {
+    const map = new Map<
+      string,
+      { repCode: string; fullName: string; erpCariId?: string }
+    >();
+
+    for (const acc of firmAccounts) {
+      if (acc.isDefaultSeed || acc.accountRole === 'manager') continue;
+      if (
+        activeCompanyCode &&
+        activeCompanyCode !== 'POLATLAR' &&
+        activeCompanyCode !== '01' &&
+        acc.companyCode.toUpperCase() !== activeCompanyCode
+      ) {
+        continue;
+      }
+      const code = acc.repCode.trim().toUpperCase();
+      const fullName = formatFullName(acc.firstName, acc.lastName) || code;
+      map.set(code, { repCode: code, fullName, erpCariId: acc.erpCariId });
+    }
+
+    for (const o of rawOrders || []) {
+      const code = String(o.salesRepCode || '').trim().toUpperCase();
+      const name = String(o.salesRepName || '').trim();
+      if (code && code !== '0' && !map.has(code)) {
+        map.set(code, { repCode: code, fullName: name || code });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.fullName.localeCompare(b.fullName, 'tr-TR')
+    );
+  }, [firmAccounts, rawOrders, activeCompanyCode]);
+
+  const resolveRepDisplay = (rec: { salesRepCode?: string; salesRepName?: string }): string | null => {
+    const code = String(rec.salesRepCode || '').trim().toUpperCase();
+    const name = String(rec.salesRepName || '').trim();
+    const matched = code ? companyPlasiyers.find((p) => p.repCode === code || p.erpCariId === code) : undefined;
+    const resolvedName = name || matched?.fullName || '';
+    const resolvedCode = matched?.repCode || (code && code !== '0' ? code : '');
+    if (resolvedName && resolvedCode && resolvedName.toUpperCase() !== resolvedCode) {
+      return `${resolvedName} (${resolvedCode})`;
+    }
+    return resolvedName || resolvedCode || null;
+  };
+
   if (!rawOrders) {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
@@ -139,28 +217,68 @@ export const OrdersQueuePage: React.FC = () => {
     );
   }
 
-  // Müşteri modundaysa sadece kendi kayıtlarını filtrele
-  const scopedAllDocs =
-    userRole === 'customer' && currentCustomerUser
-      ? rawOrders.filter(
-          (o) =>
-            o.customerId === currentCustomerUser.id ||
-            o.customerCode === currentCustomerUser.code
-        )
-      : rawOrders;
+  const matchedSelfAcc = firmAccounts.find(
+    (a) =>
+      (!activeCompanyCode || a.companyCode.toUpperCase() === activeCompanyCode) &&
+      a.repCode.toUpperCase() === (salesRep.code || '').trim().toUpperCase()
+  );
+
+  // Rol bazlı kapsam:
+  // - Müşteri: Sadece kendi carisine ait kayıtlar
+  // - Yönetici (Firma Yetkilisi / Admin): TÜM plasiyerlerin Sipariş, Fiş, Fatura ve İadeleri (+ seçili plasiyer filtresi)
+  // - Saha Plasiyeri: Kendi kestiği Sipariş, Fiş, Fatura ve İadeler
+  const scopedAllDocs = (() => {
+    if (userRole === 'customer' && currentCustomerUser) {
+      return rawOrders.filter(
+        (o) =>
+          o.customerId === currentCustomerUser.id ||
+          o.customerCode === currentCustomerUser.code
+      );
+    }
+    if (isManagerView) {
+      if (selectedRepFilter === 'ALL') return rawOrders;
+      const targetRep = companyPlasiyers.find((p) => p.repCode === selectedRepFilter);
+      if (!targetRep) return rawOrders;
+      return rawOrders.filter((o) =>
+        doesRecordMatchSalesRep(o, targetRep.repCode, targetRep.fullName, targetRep.erpCariId)
+      );
+    }
+    return rawOrders.filter(
+      (o) =>
+        o.status === 'pending' ||
+        o.status === 'failed' ||
+        doesRecordMatchSalesRep(o, salesRep.code, salesRep.name, matchedSelfAcc?.erpCariId)
+    );
+  })();
 
   const allPureOrders = scopedAllDocs.filter((o) => getOrderSubCategory(o) === 'orders');
   const allReceiptDocs = scopedAllDocs.filter((o) => getOrderSubCategory(o) === 'receipts');
   const allInvoiceDocs = scopedAllDocs.filter((o) => getOrderSubCategory(o) === 'invoices');
 
-  const allReturns =
-    userRole === 'customer' && currentCustomerUser
-      ? (rawReturns || []).filter(
-          (r) =>
-            r.customerId === currentCustomerUser.id ||
-            r.customerCode === currentCustomerUser.code
-        )
-      : rawReturns || [];
+  const allReturns = (() => {
+    const list = rawReturns || [];
+    if (userRole === 'customer' && currentCustomerUser) {
+      return list.filter(
+        (r) =>
+          r.customerId === currentCustomerUser.id ||
+          r.customerCode === currentCustomerUser.code
+      );
+    }
+    if (isManagerView) {
+      if (selectedRepFilter === 'ALL') return list;
+      const targetRep = companyPlasiyers.find((p) => p.repCode === selectedRepFilter);
+      if (!targetRep) return list;
+      return list.filter((r) =>
+        doesRecordMatchSalesRep(r, targetRep.repCode, targetRep.fullName, targetRep.erpCariId)
+      );
+    }
+    return list.filter(
+      (r) =>
+        r.syncStatus === 'pending' ||
+        r.syncStatus === 'failed' ||
+        doesRecordMatchSalesRep(r, salesRep.code, salesRep.name, matchedSelfAcc?.erpCariId)
+    );
+  })();
 
   const matchesDateRange = (isoOrDateStr?: string): boolean => {
     if (datePreset === 'all' || (!startDate && !endDate)) return true;
@@ -278,7 +396,7 @@ export const OrdersQueuePage: React.FC = () => {
   return (
     <div className="p-3 md:p-6 pb-36 md:pb-12 space-y-4 max-w-7xl mx-auto text-slate-900 dark:text-slate-100 animate-fadeIn w-full">
       {/* Üst Sekmeler: Sipariş | Fiş | Fatura | İade */}
-      {userRole === 'plasiyer' && (
+      {userRole !== 'customer' && (
         <div className="grid grid-cols-4 gap-1 p-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-2xl text-[11px] sm:text-xs font-bold shadow-inner">
           <button
             type="button"
@@ -331,6 +449,56 @@ export const OrdersQueuePage: React.FC = () => {
             <RotateCcw className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">İade ({returns.length})</span>
           </button>
+        </div>
+      )}
+
+      {/* Yönetici İçin Tüm Plasiyerler / Plasiyer Bazlı Filtre Çubuğu */}
+      {isManagerView && companyPlasiyers.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800 dark:text-slate-100">
+              <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span>Plasiyer Filtresi (Yönetici Görünümü)</span>
+            </div>
+            <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200/70 dark:border-indigo-800/60 px-2.5 py-0.5 rounded-full">
+              {selectedRepFilter === 'ALL'
+                ? `Tüm Plasiyerler (${companyPlasiyers.length})`
+                : companyPlasiyers.find((p) => p.repCode === selectedRepFilter)?.fullName || selectedRepFilter}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            <button
+              type="button"
+              onClick={() => setSelectedRepFilter('ALL')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition active:scale-95 border ${
+                selectedRepFilter === 'ALL'
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                  : 'bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+              }`}
+            >
+              Tüm Plasiyerler
+            </button>
+            {companyPlasiyers.map((rep) => {
+              const isSelected = selectedRepFilter === rep.repCode;
+              return (
+                <button
+                  key={rep.repCode}
+                  type="button"
+                  onClick={() => setSelectedRepFilter(rep.repCode)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition active:scale-95 border flex items-center gap-1.5 ${
+                    isSelected
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <User className="w-3 h-3" />
+                  <span>{rep.fullName}</span>
+                  <span className="font-mono text-[10px] opacity-80">({rep.repCode})</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -601,9 +769,17 @@ export const OrdersQueuePage: React.FC = () => {
                       <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-1 truncate">
                         {order.customerName}
                       </h3>
-                      <div className="text-xs text-slate-400 dark:text-slate-500 mt-0.5 flex items-center gap-1">
-                        <Calendar className="w-3 h-3" />
-                        <span>{formatDate(order.createdAt)}</span>
+                      <div className="text-xs text-slate-400 dark:text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3 h-3" />
+                          <span>{formatDate(order.createdAt)}</span>
+                        </span>
+                        {resolveRepDisplay(order) && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.2 rounded">
+                            <User className="w-2.5 h-2.5 text-indigo-500" />
+                            <span>{resolveRepDisplay(order)}</span>
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -637,7 +813,22 @@ export const OrdersQueuePage: React.FC = () => {
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span>{order.items.length} Kalem Ürün</span>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {canEditDocs && (cat === 'receipts' || cat === 'invoices') && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingOrder(buildOrderForPrint(order));
+                          }}
+                          className="flex items-center gap-1 text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/80 border border-indigo-200/80 dark:border-indigo-800/60 px-2.5 py-1 rounded-lg text-xs font-bold transition active:scale-95"
+                          title={cat === 'invoices' ? 'Faturada Değişiklik Yap' : 'Fişte Değişiklik Yap'}
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Düzenle</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={(e) => {
@@ -815,9 +1006,17 @@ export const OrdersQueuePage: React.FC = () => {
                 <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1">
                   {inspectOrder.customerName}
                 </h3>
-                <span className="text-xs text-slate-500 dark:text-slate-400">
-                  {formatDate(inspectOrder.createdAt)}
-                </span>
+                <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {formatDate(inspectOrder.createdAt)}
+                  </span>
+                  {resolveRepDisplay(inspectOrder) && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/70 px-2 py-0.5 rounded">
+                      <User className="w-3 h-3" />
+                      <span>Plasiyer: {resolveRepDisplay(inspectOrder)}</span>
+                    </span>
+                  )}
+                </div>
               </div>
               <button
                 onClick={() => setInspectOrder(null)}
@@ -909,7 +1108,28 @@ export const OrdersQueuePage: React.FC = () => {
             )}
 
             {/* Butonlar */}
-            <div className="grid grid-cols-2 gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {canEditDocs &&
+                (getOrderSubCategory(inspectOrder) === 'receipts' ||
+                  getOrderSubCategory(inspectOrder) === 'invoices') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ord = buildOrderForPrint(inspectOrder);
+                      setInspectOrder(null);
+                      setEditingOrder(ord);
+                    }}
+                    className="flex-1 min-w-[130px] flex items-center justify-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold py-2.5 rounded-xl transition active:scale-95 shadow-xs"
+                  >
+                    <Pencil className="w-4 h-4" />
+                    <span>
+                      {getOrderSubCategory(inspectOrder) === 'invoices'
+                        ? 'Faturayı Düzenle'
+                        : 'Fişi Düzenle'}
+                    </span>
+                  </button>
+                )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -917,7 +1137,7 @@ export const OrdersQueuePage: React.FC = () => {
                   setInspectOrder(null);
                   openPrintSlip({ type: 'order', orderData: ord });
                 }}
-                className="flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 rounded-xl transition active:scale-95 shadow-xs"
+                className="flex-1 min-w-[130px] flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 rounded-xl transition active:scale-95 shadow-xs"
               >
                 <Printer className="w-4 h-4" />
                 <span>
@@ -928,7 +1148,7 @@ export const OrdersQueuePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setInspectOrder(null)}
-                className="w-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white text-xs font-bold py-2.5 rounded-xl transition"
+                className="flex-1 min-w-[100px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white text-xs font-bold py-2.5 rounded-xl transition"
               >
                 Kapat
               </button>
@@ -1057,6 +1277,17 @@ export const OrdersQueuePage: React.FC = () => {
         order={invoicingOrder}
         onClose={() => setInvoicingOrder(null)}
         onSuccess={() => setInvoicingOrder(null)}
+      />
+
+      {/* Fiş & Fatura Değişiklik (Düzenleme) Modalı */}
+      <DocumentEditModal
+        isOpen={!!editingOrder}
+        order={editingOrder}
+        onClose={() => setEditingOrder(null)}
+        onSaved={() => {
+          setEditingOrder(null);
+          syncService.pullOrdersFromERP(serverConfig);
+        }}
       />
     </div>
   );

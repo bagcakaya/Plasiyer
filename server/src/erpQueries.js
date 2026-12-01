@@ -2547,6 +2547,7 @@ export const erpQueries = {
           IZINLI_RUT_BOLGELERI nvarchar(max) NULL,
           TUM_STOKLARI_GORUR bit NOT NULL DEFAULT 0,
           IZINLI_STOK_GRUPLARI nvarchar(max) NULL,
+          BELGE_DUZENLEME_YETKISI bit NOT NULL DEFAULT 0,
           AKTIF bit NOT NULL DEFAULT 1,
           GUNCELLEME_TARIHI datetime NOT NULL DEFAULT GETDATE()
         );
@@ -2563,6 +2564,8 @@ export const erpQueries = {
           ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD TUM_STOKLARI_GORUR bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_TUMSTOK DEFAULT 0;
         IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'IZINLI_STOK_GRUPLARI') IS NULL
           ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD IZINLI_STOK_GRUPLARI nvarchar(max) NULL;
+        IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'BELGE_DUZENLEME_YETKISI') IS NULL
+          ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD BELGE_DUZENLEME_YETKISI bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_BELGEDUZ DEFAULT 0;
       END
       SELECT 1 AS ok;
     `;
@@ -2824,6 +2827,7 @@ export const erpQueries = {
           IZINLI_RUT_BOLGELERI AS allowedRouteRegionsJson,
           ISNULL(TUM_STOKLARI_GORUR, 0) AS viewAllStocks,
           IZINLI_STOK_GRUPLARI AS allowedStockGroupsJson,
+          ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs,
           CONVERT(varchar(19), GUNCELLEME_TARIHI, 120) AS updatedAt
         FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
         WHERE AKTIF = 1 ${filterSql}
@@ -2838,20 +2842,24 @@ export const erpQueries = {
                 String(r.firstName || '').toLowerCase() === 'ahmet'
               )
           )
-          .map((r) => ({
-            id: `sql-${r.companyCode}-${r.repCode}`,
-            companyCode: String(r.companyCode || cCode).toUpperCase(),
-            repCode: String(r.repCode || '').toUpperCase(),
-            firstName: String(r.firstName || ''),
-            lastName: String(r.lastName || ''),
-            password: String(r.password || ''),
-            accountRole: String(r.accountRole || '').toLowerCase() === 'manager' ? 'manager' : 'plasiyer',
-            viewAllRoutes: Boolean(r.viewAllRoutes),
-            allowedRouteRegions: parseJsonStringArray(r.allowedRouteRegionsJson),
-            viewAllStocks: Boolean(r.viewAllStocks),
-            allowedStockGroups: parseJsonStringArray(r.allowedStockGroupsJson),
-            updatedAt: String(r.updatedAt || ''),
-          }));
+          .map((r) => {
+            const role = String(r.accountRole || '').toLowerCase() === 'manager' ? 'manager' : 'plasiyer';
+            return {
+              id: `sql-${r.companyCode}-${r.repCode}`,
+              companyCode: String(r.companyCode || cCode).toUpperCase(),
+              repCode: String(r.repCode || '').toUpperCase(),
+              firstName: String(r.firstName || ''),
+              lastName: String(r.lastName || ''),
+              password: String(r.password || ''),
+              accountRole: role,
+              viewAllRoutes: Boolean(r.viewAllRoutes),
+              allowedRouteRegions: parseJsonStringArray(r.allowedRouteRegionsJson),
+              viewAllStocks: Boolean(r.viewAllStocks),
+              allowedStockGroups: parseJsonStringArray(r.allowedStockGroupsJson),
+              canEditDocs: role === 'manager' ? true : Boolean(r.canEditDocs),
+              updatedAt: String(r.updatedAt || ''),
+            };
+          });
       }
     } catch (err) {
       console.warn('Plasiyer tablosu okuma uyarısı:', err.message);
@@ -2863,18 +2871,20 @@ export const erpQueries = {
       merged.set(acc.repCode.toUpperCase(), acc);
     }
     // ERP12 Personel Tanıtım Kartı (*** -> Personel No & Şifre) kayıtları birincil kaynaktır;
-    // ancak Yöneticinin Ayarlardan bu plasiyer için kaydettiği Rut & Stok yetki tercihlerini (customAcc) korur!
+    // ancak Yöneticinin Ayarlardan bu plasiyer için kaydettiği Rut, Stok ve Belge Düzenleme yetki tercihlerini (customAcc) korur!
     for (const nativeAcc of nativeList) {
       if (!nativeAcc.repCode) continue;
       const rKey = nativeAcc.repCode.toUpperCase();
       const customAcc = merged.get(rKey);
+      const effRole = customAcc?.accountRole === 'manager' ? 'manager' : nativeAcc.accountRole;
       merged.set(rKey, {
         ...nativeAcc,
-        accountRole: customAcc?.accountRole === 'manager' ? 'manager' : nativeAcc.accountRole,
+        accountRole: effRole,
         viewAllRoutes: customAcc ? Boolean(customAcc.viewAllRoutes) : false,
         allowedRouteRegions: customAcc?.allowedRouteRegions ?? undefined,
         viewAllStocks: customAcc ? Boolean(customAcc.viewAllStocks) : false,
         allowedStockGroups: customAcc?.allowedStockGroups ?? undefined,
+        canEditDocs: effRole === 'manager' ? true : Boolean(customAcc?.canEditDocs),
       });
     }
     return Array.from(merged.values());
@@ -2891,6 +2901,7 @@ export const erpQueries = {
     allowedRouteRegions,
     viewAllStocks,
     allowedStockGroups,
+    canEditDocs,
   }) {
     const esc = (v) => String(v ?? '').replace(/'/g, "''").trim();
     const cCode = esc(companyCode).toUpperCase();
@@ -2917,6 +2928,9 @@ export const erpQueries = {
         ? `N'${esc(JSON.stringify(allowedStockGroups))}'`
         : 'NULL';
 
+    const hasCanEditDocs = typeof canEditDocs === 'boolean';
+    const canEditDocsBit = roleVal === 'manager' ? (canEditDocs === false ? 0 : 1) : (canEditDocs ? 1 : 0);
+
     await this.ensurePlasiyerAccountsTable();
     await executeJsonQuery(`
       IF EXISTS (
@@ -2933,6 +2947,7 @@ export const erpQueries = {
             ${hasAllowedRoutes ? `IZINLI_RUT_BOLGELERI = ${allowedRoutesSql},` : ''}
             ${hasViewAllStocks ? `TUM_STOKLARI_GORUR = ${viewAllStocksBit},` : ''}
             ${hasAllowedStocks ? `IZINLI_STOK_GRUPLARI = ${allowedStocksSql},` : ''}
+            ${hasCanEditDocs ? `BELGE_DUZENLEME_YETKISI = ${canEditDocsBit},` : ''}
             AKTIF = 1,
             GUNCELLEME_TARIHI = GETDATE()
         WHERE UPPER(FIRMA_KODU) = N'${cCode}' AND UPPER(PLASIYER_KODU) = N'${rCode}';
@@ -2942,12 +2957,12 @@ export const erpQueries = {
         INSERT INTO dbo.ERP12_MOBIL_PLASIYER (
           FIRMA_KODU, PLASIYER_KODU, AD, SOYAD, SIFRE, YETKI_ROLU,
           TUM_RUTLARI_GORUR, IZINLI_RUT_BOLGELERI, TUM_STOKLARI_GORUR, IZINLI_STOK_GRUPLARI,
-          AKTIF, GUNCELLEME_TARIHI
+          BELGE_DUZENLEME_YETKISI, AKTIF, GUNCELLEME_TARIHI
         )
         VALUES (
           N'${cCode}', N'${rCode}', N'${fName}', N'${lName}', N'${pwd}', N'${roleVal}',
           ${viewAllRoutesBit}, ${allowedRoutesSql}, ${viewAllStocksBit}, ${allowedStocksSql},
-          1, GETDATE()
+          ${canEditDocsBit}, 1, GETDATE()
         );
       END
       SELECT 1 AS ok;
@@ -2965,6 +2980,7 @@ export const erpQueries = {
       allowedRouteRegions: Array.isArray(allowedRouteRegions) ? allowedRouteRegions : undefined,
       viewAllStocks: Boolean(viewAllStocks),
       allowedStockGroups: Array.isArray(allowedStockGroups) ? allowedStockGroups : undefined,
+      canEditDocs: Boolean(canEditDocsBit),
     };
   },
 
@@ -3025,7 +3041,8 @@ export const erpQueries = {
           ISNULL(TUM_RUTLARI_GORUR, 0) AS viewAllRoutes,
           IZINLI_RUT_BOLGELERI AS allowedRouteRegionsJson,
           ISNULL(TUM_STOKLARI_GORUR, 0) AS viewAllStocks,
-          IZINLI_STOK_GRUPLARI AS allowedStockGroupsJson
+          IZINLI_STOK_GRUPLARI AS allowedStockGroupsJson,
+          ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs
         FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
         WHERE AKTIF = 1
           AND UPPER(FIRMA_KODU) = N'${cCode}'
@@ -3045,6 +3062,7 @@ export const erpQueries = {
         };
       }
 
+      const effRole = String(row.accountRole || '').toLowerCase() === 'manager' ? 'manager' : 'plasiyer';
       return {
         found: true,
         authenticated: true,
@@ -3055,11 +3073,12 @@ export const erpQueries = {
           firstName: String(row.firstName || ''),
           lastName: String(row.lastName || ''),
           password: String(row.password || ''),
-          accountRole: String(row.accountRole || '').toLowerCase() === 'manager' ? 'manager' : 'plasiyer',
+          accountRole: effRole,
           viewAllRoutes: Boolean(row.viewAllRoutes),
           allowedRouteRegions: parseJsonStringArray(row.allowedRouteRegionsJson),
           viewAllStocks: Boolean(row.viewAllStocks),
           allowedStockGroups: parseJsonStringArray(row.allowedStockGroupsJson),
+          canEditDocs: effRole === 'manager' ? true : Boolean(row.canEditDocs),
         },
       };
     } catch (err) {
@@ -3440,7 +3459,7 @@ export const erpQueries = {
   async getOrders() {
     const [sipRows, sipDetRows, fisRows, fisDetRows] = await Promise.all([
       executeJsonQuery(`
-        SELECT TOP 100
+        SELECT TOP 500
           CAST(S.ID AS varchar(30)) AS erpId,
           'order' AS documentType,
           LTRIM(RTRIM(ISNULL(S.BELGENO, ''))) AS docNo,
@@ -3452,8 +3471,16 @@ export const erpQueries = {
           LTRIM(RTRIM(ISNULL(C.VERGI_DAIRESI, ''))) AS customerTaxOffice,
           LTRIM(RTRIM(ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')))) AS customerTaxNumber,
           LTRIM(RTRIM(ISNULL(CA.ADRES, ''))) AS customerAddress,
-          CAST(ISNULL(CP.PERSONEL_NO, S.CARI_PERSONEL) AS varchar(30)) AS salesRepCode,
-          LTRIM(RTRIM(ISNULL(P.AD, ''))) AS salesRepName,
+          COALESCE(
+            NULLIF(CAST(CP.PERSONEL_NO AS varchar(30)), ''),
+            NULLIF(CAST(CP_CARI.PERSONEL_NO AS varchar(30)), ''),
+            CASE WHEN ISNULL(S.CARI_PERSONEL, 0) > 0 THEN CAST(S.CARI_PERSONEL AS varchar(30)) ELSE '' END
+          ) AS salesRepCode,
+          COALESCE(
+            NULLIF(LTRIM(RTRIM(ISNULL(P.AD, ''))), ''),
+            NULLIF(LTRIM(RTRIM(ISNULL(P_CARI.AD, ''))), ''),
+            ''
+          ) AS salesRepName,
           ISNULL(S.SATIR_TOPLAM, 0) AS subtotal,
           ISNULL(S.SATIR_ISKONTO_TOPLAM, 0) AS totalDiscount,
           ISNULL(S.KDV_TOPLAM, 0) AS totalVat,
@@ -3466,6 +3493,8 @@ export const erpQueries = {
         LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.CARI = C.ID AND CA.VARSAYILAN = 1
         LEFT JOIN CARI P WITH(NOLOCK) ON P.ID = S.CARI_PERSONEL AND P.CARI_TUR = 2
         LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = S.CARI_PERSONEL
+        LEFT JOIN CARI P_CARI WITH(NOLOCK) ON P_CARI.ID = C.TEMSILCI AND P_CARI.CARI_TUR = 2
+        LEFT JOIN CARI_PERSONEL CP_CARI WITH(NOLOCK) ON CP_CARI.CARI = C.TEMSILCI
         LEFT JOIN LOKASYON L WITH(NOLOCK) ON L.ID = S.LOKASYON
         WHERE ISNULL(S.AKTIF, 1) = 1
           AND ISNULL(S.SIPARIS_TURU, 2) = 2
@@ -3487,7 +3516,7 @@ export const erpQueries = {
           ISNULL(SD.DAHIL_TUTAR, 0) AS grandTotal
         FROM SIPARIS_DETAY SD WITH(NOLOCK)
         INNER JOIN (
-          SELECT TOP 100 ID FROM SIPARIS WITH(NOLOCK)
+          SELECT TOP 500 ID FROM SIPARIS WITH(NOLOCK)
           WHERE ISNULL(AKTIF, 1) = 1 AND ISNULL(SIPARIS_TURU, 2) = 2
           ORDER BY ID DESC
         ) S ON S.ID = SD.SIPARIS
@@ -3496,7 +3525,7 @@ export const erpQueries = {
         ORDER BY SD.ID ASC
       `).catch(() => []),
       executeJsonQuery(`
-        SELECT TOP 100
+        SELECT TOP 500
           CAST(F.ID AS varchar(30)) AS erpId,
           CASE WHEN F.FIS_TURU = 2 THEN 'invoice' ELSE 'receipt' END AS documentType,
           LTRIM(RTRIM(ISNULL(F.BELGENO, ''))) AS docNo,
@@ -3508,8 +3537,16 @@ export const erpQueries = {
           LTRIM(RTRIM(ISNULL(C.VERGI_DAIRESI, ''))) AS customerTaxOffice,
           LTRIM(RTRIM(ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')))) AS customerTaxNumber,
           LTRIM(RTRIM(ISNULL(CA.ADRES, ''))) AS customerAddress,
-          CAST(ISNULL(CP.PERSONEL_NO, F.CARI_PERSONEL) AS varchar(30)) AS salesRepCode,
-          LTRIM(RTRIM(ISNULL(P.AD, ''))) AS salesRepName,
+          COALESCE(
+            NULLIF(CAST(CP.PERSONEL_NO AS varchar(30)), ''),
+            NULLIF(CAST(CP_CARI.PERSONEL_NO AS varchar(30)), ''),
+            CASE WHEN ISNULL(F.CARI_PERSONEL, 0) > 0 THEN CAST(F.CARI_PERSONEL AS varchar(30)) ELSE '' END
+          ) AS salesRepCode,
+          COALESCE(
+            NULLIF(LTRIM(RTRIM(ISNULL(P.AD, ''))), ''),
+            NULLIF(LTRIM(RTRIM(ISNULL(P_CARI.AD, ''))), ''),
+            ''
+          ) AS salesRepName,
           ISNULL(F.SATIR_TOPLAM, 0) AS subtotal,
           ISNULL(F.SATIR_ISKONTO_TOPLAM, 0) AS totalDiscount,
           ISNULL(F.KDV_TOPLAM, 0) AS totalVat,
@@ -3521,6 +3558,8 @@ export const erpQueries = {
         LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.CARI = C.ID AND CA.VARSAYILAN = 1
         LEFT JOIN CARI P WITH(NOLOCK) ON P.ID = F.CARI_PERSONEL AND P.CARI_TUR = 2
         LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = F.CARI_PERSONEL
+        LEFT JOIN CARI P_CARI WITH(NOLOCK) ON P_CARI.ID = C.TEMSILCI AND P_CARI.CARI_TUR = 2
+        LEFT JOIN CARI_PERSONEL CP_CARI WITH(NOLOCK) ON CP_CARI.CARI = C.TEMSILCI
         LEFT JOIN LOKASYON L WITH(NOLOCK) ON L.ID = F.LOKASYON
         WHERE ISNULL(F.AKTIF, 1) = 1
           AND F.FIS_TURU IN (2, 20)
@@ -3542,7 +3581,7 @@ export const erpQueries = {
           ISNULL(FD.DAHIL_TUTAR, 0) AS grandTotal
         FROM FIS_DETAY FD WITH(NOLOCK)
         INNER JOIN (
-          SELECT TOP 100 ID FROM FIS WITH(NOLOCK)
+          SELECT TOP 500 ID FROM FIS WITH(NOLOCK)
           WHERE ISNULL(AKTIF, 1) = 1 AND FIS_TURU IN (2, 20)
           ORDER BY ID DESC
         ) F ON F.ID = FD.FIS
@@ -3642,6 +3681,272 @@ export const erpQueries = {
     return [...mappedOrders, ...mappedFis].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
+  },
+
+  // 13.B. YETKİLİ KULLANICI TARAFINDAN SATIŞ FİŞİ (FIS_TURU=20) VEYA SATIŞ FATURASINI (FIS_TURU=2) GÜNCELLEME
+  async updateErpDocument({ docNo, order }) {
+    erpQueries.invalidateCustomerCache();
+    erpQueries.invalidateProductCache();
+
+    const targetDocNo = String(docNo || order?.erp12DocNo || order?.tempId || '').trim();
+    const safeDocNo = targetDocNo.replace(/'/g, "''");
+    if (!safeDocNo) {
+      throw new Error('Güncellenecek belge numarası belirtilmedi.');
+    }
+
+    const rawItems = Array.isArray(order?.items) ? order.items : [];
+    if (rawItems.length === 0) {
+      throw new Error('Fiş veya faturada en az 1 ürün kalemi bulunmalıdır.');
+    }
+
+    const safeCustId = String(order?.customerId || '').trim().replace(/'/g, "''");
+    const safeCustCode = String(order?.customerCode || '').trim().replace(/'/g, "''");
+    const safeCustName = String(order?.customerName || '').trim().replace(/'/g, "''");
+    const safeNotes = String(order?.notes || '').trim().replace(/'/g, "''");
+
+    const computedItems = rawItems.map((item) => {
+      const sCode = String(item.productCode || '').replace(/[\0']/g, (m) => (m === "'" ? "''" : ''));
+      const sId = String(item.productId || '').replace(/[\0']/g, (m) => (m === "'" ? "''" : ''));
+      const isGift = Boolean(item.isGift);
+      const rawQty = Number(item.quantity);
+      const qty = Number.isFinite(rawQty) && rawQty > 0 ? Number(rawQty.toFixed(4)) : 1;
+      const rawVat = Number(item.vatRate ?? 20);
+      const vatRate = Number.isFinite(rawVat) && rawVat >= 0 && rawVat <= 100 ? rawVat : 20;
+      const vatMult = 1 + vatRate / 100;
+      const rawDisc = Number(item.discountPercent || 0);
+      const discNum = isGift ? 100 : (Number.isFinite(rawDisc) && rawDisc > 0 && rawDisc < 100 ? rawDisc : 0);
+      const iskonto = discNum > 0 ? String(discNum) : '0';
+      const rawUnitPrice = Number(item.unitPrice);
+      const safeUnitPrice = Number.isFinite(rawUnitPrice) && rawUnitPrice >= 0 ? rawUnitPrice : 0;
+      const dahilFiyat = isGift ? 0 : Number(safeUnitPrice.toFixed(4));
+      const fiyat = isGift ? 0 : Number((dahilFiyat / vatMult).toFixed(8));
+      const dahilTutar = isGift ? 0 : Number((dahilFiyat * qty).toFixed(4));
+      const tutar = isGift ? 0 : Number((fiyat * qty).toFixed(8));
+      const satirIskontoTutar = isGift ? 0 : Number((tutar * (discNum / 100)).toFixed(8));
+      const kdvMatrahi = isGift ? 0 : Number((tutar - satirIskontoTutar).toFixed(8));
+      const netDahilTutar = isGift ? 0 : Number((dahilTutar * (1 - discNum / 100)).toFixed(2));
+      const kdvTutar = isGift ? 0 : Number((netDahilTutar - kdvMatrahi).toFixed(8));
+      return {
+        sCode,
+        sId,
+        qty,
+        vatRate,
+        discNum,
+        iskonto,
+        fiyat,
+        dahilFiyat,
+        tutar,
+        dahilTutar,
+        satirIskontoTutar,
+        kdvMatrahi,
+        kdvTutar,
+        netDahilTutar,
+      };
+    });
+
+    const subtotalNum = Number(computedItems.reduce((sum, r) => sum + r.tutar, 0).toFixed(2));
+    const totalDiscountNum = Number(computedItems.reduce((sum, r) => sum + r.satirIskontoTutar, 0).toFixed(2));
+    const grandTotalNum = Number(computedItems.reduce((sum, r) => sum + r.netDahilTutar, 0).toFixed(2));
+    const totalVatNum = Number(Math.max(0, grandTotalNum - (subtotalNum - totalDiscountNum)).toFixed(2));
+
+    const sqlScript = `
+      BEGIN TRANSACTION;
+      BEGIN TRY
+        DECLARE @fisId bigint;
+        DECLARE @fisTuru int;
+        DECLARE @lokId bigint;
+        DECLARE @dovizId bigint;
+        DECLARE @cariPersonelId bigint;
+        DECLARE @existingCariId bigint;
+        DECLARE @belgeNo nvarchar(50);
+
+        SELECT TOP 1
+          @fisId = ID,
+          @fisTuru = ISNULL(FIS_TURU, 20),
+          @lokId = ISNULL(LOKASYON, 75919),
+          @dovizId = ISNULL(DOVIZ_AD, 1),
+          @cariPersonelId = ISNULL(CARI_PERSONEL, 0),
+          @existingCariId = CARI,
+          @belgeNo = LTRIM(RTRIM(ISNULL(BELGENO, N'${safeDocNo}')))
+        FROM FIS WITH(NOLOCK)
+        WHERE ISNULL(AKTIF, 1) = 1
+          AND FIS_TURU IN (2, 20)
+          AND (
+            UPPER(LTRIM(RTRIM(ISNULL(BELGENO, N'')))) = UPPER(N'${safeDocNo}')
+            OR CAST(ID AS nvarchar(50)) = N'${safeDocNo}'
+          )
+        ORDER BY ID DESC;
+
+        IF @fisId IS NULL
+        BEGIN
+          RAISERROR(N'Güncellenecek fiş veya fatura ERP12 veritabanında bulunamadı.', 16, 1);
+          RETURN;
+        END;
+
+        DECLARE @cariId bigint;
+        IF TRY_CAST(N'${safeCustId}' AS bigint) IS NOT NULL
+          SELECT TOP 1 @cariId = ID FROM CARI WITH(NOLOCK) WHERE ID = TRY_CAST(N'${safeCustId}' AS bigint);
+        IF @cariId IS NULL AND N'${safeCustCode}' <> N''
+          SELECT TOP 1 @cariId = ID FROM CARI WITH(NOLOCK) WHERE LTRIM(RTRIM(KOD)) = N'${safeCustCode}';
+        IF @cariId IS NULL AND N'${safeCustName}' <> N''
+          SELECT TOP 1 @cariId = ID FROM CARI WITH(NOLOCK) WHERE LTRIM(RTRIM(AD)) = N'${safeCustName}';
+        IF @cariId IS NULL
+          SET @cariId = @existingCariId;
+
+        DECLARE @cariAdresId bigint;
+        SELECT TOP 1 @cariAdresId = ID FROM CARI_ADRES WITH(NOLOCK) WHERE CARI = @cariId ORDER BY ID ASC;
+        IF @cariAdresId IS NULL SET @cariAdresId = 0;
+
+        UPDATE FIS
+        SET CARI = @cariId,
+            CARI_ADRES = @cariAdresId,
+            GONDERIM_ADRESI = @cariAdresId,
+            SATIR_TOPLAM = ${subtotalNum},
+            SATIR_ISKONTO_TOPLAM = ${totalDiscountNum},
+            KDV_TOPLAM = ${totalVatNum},
+            GENELTOPLAM = ${grandTotalNum},
+            ACIKLAMA = LEFT(N'${safeNotes}', 250),
+            ISLEM_TARIHI = GETDATE()
+        WHERE ID = @fisId;
+
+        IF OBJECT_ID('dbo.FIS_DETAY_BELGE_DETAY', 'U') IS NOT NULL
+          DELETE FROM FIS_DETAY_BELGE_DETAY WHERE FIS = @fisId;
+
+        DELETE FROM FIS_DETAY WHERE FIS = @fisId;
+
+        DECLARE @detId bigint;
+        SELECT @detId = ISNULL((
+          SELECT MAX(v) FROM (VALUES
+            (ISNULL((SELECT MAX(ID) FROM SEQUNCES WITH(NOLOCK)), 0)),
+            (ISNULL((SELECT MAX(ID) FROM FIS WITH(NOLOCK)), 4892790)),
+            (ISNULL((SELECT MAX(ID) FROM FIS_DETAY WITH(NOLOCK)), 4892790)),
+            (ISNULL((SELECT MAX(ID) FROM FINANS WITH(NOLOCK)), 4892790)),
+            (ISNULL((SELECT MAX(ID) FROM FINANS_DETAY WITH(NOLOCK)), 4892790))
+          ) AS T(v)
+        ), 4892790);
+
+        DECLARE @satirNo bigint;
+        SELECT @satirNo = ISNULL(MAX(TRY_CAST(SATIR AS bigint)), 52000) FROM FIS_DETAY WITH(NOLOCK);
+
+        ${computedItems.map((r, idx) => {
+          return `
+            SET @detId = @detId + 1;
+            SET @satirNo = @satirNo + 1;
+            DECLARE @stokId_${idx} bigint;
+            DECLARE @birimId_${idx} bigint;
+            DECLARE @stokCinsi_${idx} bigint;
+            DECLARE @barkod_${idx} nvarchar(60);
+            DECLARE @stokKod_${idx} nvarchar(60);
+            SELECT TOP 1
+              @stokId_${idx} = S.ID,
+              @stokKod_${idx} = LTRIM(RTRIM(ISNULL(S.KOD, N'${r.sCode}'))),
+              @birimId_${idx} = ISNULL(SSB.STOK_BIRIM, 1012),
+              @stokCinsi_${idx} = ISNULL(S.STOK_CINSI, 1),
+              @barkod_${idx} = ISNULL(B.BARKOD, S.KOD)
+            FROM STOK S WITH(NOLOCK)
+            LEFT JOIN STOK_STOK_BIRIM SSB WITH(NOLOCK) ON SSB.STOK = S.ID AND SSB.VARSAYILAN = 1
+            OUTER APPLY (
+              SELECT TOP 1 BARKOD FROM STOK_BARKOD WITH(NOLOCK)
+              WHERE STOK_STOK_BIRIM = SSB.ID AND AKTIF = 1
+              ORDER BY ID ASC
+            ) B
+            WHERE (N'${r.sCode}' <> N'' AND LTRIM(RTRIM(S.KOD)) = N'${r.sCode}')
+               OR (TRY_CAST(N'${r.sId}' AS bigint) IS NOT NULL AND S.ID = TRY_CAST(N'${r.sId}' AS bigint));
+
+            IF @stokId_${idx} IS NOT NULL
+            BEGIN
+              INSERT INTO FIS_DETAY (
+                ID, FIS, LOKASYON, STOK, STOK_CINSI, STOK_BIRIM,
+                BARKOD, KOLI_BARKODU, DOVIZ_AD, CARPAN, KAB,
+                MIKTAR_FIS, MIKTAR_BEDELSIZ, MIKTAR_GIRIS, MIKTAR_CIKIS,
+                ANLASMA_FIYAT, FIYAT, DAHIL_FIYAT, TUTAR, DAHIL_TUTAR,
+                ISKONTO, ISKONTO_HESAP, OTV_ORAN, OTV_TUTAR, KDV_TOPTAN, TEVKIF,
+                KUR, PUAN, FIYAT_FARKI, SERINO_ZORUNLU, FK_PERSONEL, SATIR,
+                YEREL_KARSI_FIYAT, BELGE_TARIHINDEKI_SON_ALIS_FIYATI, HK_MIKTAR_FIS,
+                FATRALANDIRILMIS_IRSALIYEMI, URETILENMI, FK_VERGI_MUAFIYET_KODU,
+                TOPLAM_SATIR_ISKONTOSU, TOPLAM_FIS_ISKONTOSU, TOPLAM_OTV,
+                TOPLAM_KDV_MATRAHI, TOPLAM_KDV, TOPLAM_TEVKIF, HESAPLANAN_FIYAT,
+                PRIM, FIS_DETAY_SATIR_TURU, LISTE_FIYATI, RECETE_MALIYET_ORANI, RECETE,
+                PARTINO, PARTINO_ZORUNLU, YEREL_FIYAT, FIS_TARIHI, ISLENDI,
+                ACIKLAMA, KOD, JOKER, BAGLI_SATIR, FIS_TURU, MASA,
+                AMBALAJ_BIRIM, AMBALAJ_MIKTAR, AMBALAJ_CARPAN, GTIPNO,
+                POS_PROMASYON, POS_PROMASYON_TOPLAM, FK_STOK_TEVKIF_LESTE,
+                LOKASYON_MALIYETI, MALIYET_ELLE_GIRILDI, ALT_BIRIM_MIKTARI, UTS,
+                ANLASMA_DETAY_ID, STOK_FIYAT_AD, BURUT, FIRE, FIYAT_MANUEL_GIRILDI,
+                FK_IHRACAT_KAB_CINSI, IHRACAT_KAB_NO, IHRACAT_KAB_ADET, SATICIKODU,
+                PARTI_NO_SON_KULLANMA_TARIHI, BUNDLE_DETAY, FK_GIDER_YERI, KT_BUNDLE_FIYAT, SATIR_STOPAJ_TUTAR
+              ) VALUES (
+                @detId, @fisId, @lokId, @stokId_${idx}, @stokCinsi_${idx}, @birimId_${idx},
+                @barkod_${idx}, '', @dovizId, 1, 0,
+                ${r.qty}, 0, 0, ${r.qty},
+                0, ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
+                '${r.iskonto === '0' ? '' : r.iskonto}', ${r.discNum}, 0, 0, ${r.vatRate}, 0,
+                1, 0, 0, 0, @cariPersonelId, @satirNo,
+                0, 0, '',
+                0, 0, 0,
+                ${r.satirIskontoTutar}, 0, 0,
+                ${r.kdvMatrahi}, ${r.kdvTutar}, 0, ${r.fiyat},
+                0, 0, 0, 0, 0,
+                '', 0, ${r.fiyat}, GETDATE(), 0,
+                '', @stokKod_${idx}, '', 0, CAST(@fisTuru AS nvarchar(10)), 0,
+                @birimId_${idx}, ${r.qty}, 1, '',
+                0, 0, 0,
+                0, 0, 0, '',
+                0, 0, 0, 0, 0,
+                0, 0, 0, '',
+                GETDATE(), 0, 0, 0, 0
+              );
+              IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @detId)
+                INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@detId, 'FIS_DETAY', 0);
+            END;
+          `;
+        }).join('\n')}
+
+        UPDATE FINANS
+        SET ISLEM_TARIHI = GETDATE()
+        WHERE FIS = @fisId;
+
+        UPDATE FINANS_DETAY
+        SET KART_BORCLU = @cariId,
+            TUTAR = ${grandTotalNum},
+            CARI_ADRES = @cariAdresId,
+            ACIKLAMA = LEFT(N'${safeNotes}', 250),
+            ISLEM_TARIHI = GETDATE()
+        WHERE FIS = @fisId;
+
+        IF OBJECT_ID('dbo.SEQUNCES_DEGISIKLIK', 'U') IS NOT NULL
+        BEGIN
+          DECLARE @aktifUpdKodPc bigint = 0;
+          DECLARE @aktifUpdKullanici bigint = @cariPersonelId;
+          SELECT TOP 1
+            @aktifUpdKodPc = ISNULL(KOD_PC, 0),
+            @aktifUpdKullanici = CASE WHEN ISNULL(KULLANICI, 0) > 0 THEN KULLANICI ELSE @cariPersonelId END
+          FROM SEQUNCES_DEGISIKLIK WITH(NOLOCK)
+          WHERE ISNULL(KOD_PC, 0) > 0
+          ORDER BY ID DESC;
+
+          INSERT INTO SEQUNCES_DEGISIKLIK (KOD_PC, SEQUNCES, KULLANICI, ISLEM, TARIH, TABLO)
+          VALUES (@aktifUpdKodPc, @fisId, @aktifUpdKullanici, 2, GETDATE(), 'FIS');
+        END;
+
+        COMMIT TRANSACTION;
+        SELECT @belgeNo AS docNo;
+      END TRY
+      BEGIN CATCH
+        ROLLBACK TRANSACTION;
+        DECLARE @errMsgUpd nvarchar(4000) = ERROR_MESSAGE();
+        RAISERROR(@errMsgUpd, 16, 1);
+      END CATCH;
+    `;
+
+    const res = await executeJsonQuery(sqlScript);
+    return {
+      docNo: res[0]?.docNo || targetDocNo,
+      subtotal: subtotalNum,
+      totalDiscount: totalDiscountNum,
+      totalVat: totalVatNum,
+      grandTotal: grandTotalNum,
+    };
   },
 
   // 14. ERP12 AKTİF BANKALAR VE BANKA_POS (POS KARTLARI) LİSTESİNİ ÇEKME

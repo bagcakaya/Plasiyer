@@ -1263,6 +1263,82 @@ app.post('/api/orders', async (req, res) => {
   }
 });
 
+// 3.1 YETKİLİ KULLANICI TARAFINDAN MEVCUT FİŞ VEYA FATURAYI GÜNCELLE
+app.put('/api/orders/:docNo', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ error: 'Yetkisiz belge düzenleme isteği' });
+  }
+  try {
+    const { docNo } = req.params;
+    const { companyCode, order } = req.body || {};
+
+    if (!order || !Array.isArray(order.items) || order.items.length === 0) {
+      return res.status(400).json({ error: 'Geçersiz belge verisi (En az 1 ürün kalemi zorunludur)' });
+    }
+
+    // Yetki kontrolü: Sadece Yönetici (admin / Firma Yetkilisi) veya Yöneticinin yetki verdiği Plasiyer düzenleyebilir
+    const targetCompany = String(companyCode || sqlContext.getStore()?.companyCode || '').trim().toUpperCase();
+    const authCheck = await verifyFirmOrAdminAuth(req, targetCompany || undefined);
+    let hasEditPermission = Boolean(
+      authCheck.isAdmin || authCheck.isCompanyManager || authCheck.canEditDocs
+    );
+
+    if (!hasEditPermission && authCheck.authorized && authCheck.repCode) {
+      try {
+        const sqlAccs = await erpQueries.getPlasiyerAccounts(targetCompany);
+        const matchedSql = sqlAccs.find(
+          (a) => String(a.repCode || '').toUpperCase() === String(authCheck.repCode || '').toUpperCase()
+        );
+        if (matchedSql && (matchedSql.accountRole === 'manager' || matchedSql.canEditDocs)) {
+          hasEditPermission = true;
+        }
+      } catch {
+        // ignore sql permission lookup fallback error
+      }
+    }
+
+    if (!hasEditPermission) {
+      return res.status(403).json({
+        error: 'Fiş ve Fatura düzenleme yetkiniz bulunmamaktadır. Yöneticinizden yetki talep ediniz.',
+      });
+    }
+
+    const result = await withFastCloudTimeout(
+      () => erpQueries.updateErpDocument({ docNo, order }),
+      10000
+    );
+
+    const docLabel = order.documentType === 'invoice' ? 'Satış Faturası' : 'Satış Fişi';
+    broadcastNotification({
+      id: 'notif-doc-upd-' + Date.now(),
+      type: 'new_order',
+      title: `✏️ ${docLabel} Güncellendi`,
+      message: `${result.docNo} nolu ${docLabel.toLowerCase()} güncellendi (Yeni Tutar: ${result.grandTotal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺).`,
+      orderDocNo: result.docNo,
+      amount: result.grandTotal,
+      customerName: order.customerName || order.customerCode,
+      timestamp: new Date().toISOString(),
+      read: false,
+    });
+
+    return res.json({
+      success: true,
+      docNo: result.docNo,
+      subtotal: result.subtotal,
+      totalDiscount: result.totalDiscount,
+      totalVat: result.totalVat,
+      grandTotal: result.grandTotal,
+      message: `${docLabel} ERP12 veritabanında güncellendi.`,
+    });
+  } catch (err) {
+    console.error('Belge güncelleme hatası:', err.message);
+    return res.status(500).json({
+      error: err.message || 'Fiş veya fatura ERP12 veritabanında güncellenemedi.',
+      detail: err.message,
+    });
+  }
+});
+
 // 4. MOBİLDEN GELEN TAHSİLATI ERP12'YE KAYDET & CANLI BİLDİRİM GÖNDER
 app.post('/api/collections', async (req, res) => {
   if (!(await hasValidWriteAuthorization(req))) {
@@ -1622,6 +1698,10 @@ app.get('/api/plasiyers', async (req, res) => {
         allowedRouteRegions: acc.allowedRouteRegions ?? prev?.allowedRouteRegions,
         viewAllStocks: Boolean(acc.viewAllStocks ?? prev?.viewAllStocks),
         allowedStockGroups: acc.allowedStockGroups ?? prev?.allowedStockGroups,
+        canEditDocs:
+          (acc.accountRole || prev?.accountRole) === 'manager'
+            ? acc.canEditDocs ?? prev?.canEditDocs ?? true
+            : Boolean(acc.canEditDocs ?? prev?.canEditDocs),
       });
     }
 
@@ -1725,6 +1805,7 @@ app.post('/api/plasiyers', async (req, res) => {
       allowedRouteRegions,
       viewAllStocks,
       allowedStockGroups,
+      canEditDocs,
     } = req.body || {};
     if (!companyCode || !repCode || !password) {
       return res.status(400).json({
@@ -1763,6 +1844,7 @@ app.post('/api/plasiyers', async (req, res) => {
       allowedRouteRegions,
       viewAllStocks,
       allowedStockGroups,
+      canEditDocs,
     });
     const cloudSaved = regRes.account;
 
@@ -1783,6 +1865,7 @@ app.post('/api/plasiyers', async (req, res) => {
           allowedRouteRegions: cloudSaved?.allowedRouteRegions,
           viewAllStocks: cloudSaved?.viewAllStocks,
           allowedStockGroups: cloudSaved?.allowedStockGroups,
+          canEditDocs: cloudSaved?.canEditDocs ?? canEditDocs,
         });
       sqlSaved =
         companySqlCfg && companySqlCfg.sqlHost

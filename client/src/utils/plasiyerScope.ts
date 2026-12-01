@@ -44,6 +44,7 @@ export interface ActivePlasiyerScope {
   effectiveStockGroups: string[];
   hasCustomStockOverride: boolean;
   forbiddenStockGroups: string[];
+  canEditDocs: boolean;
 }
 
 export function resolveActivePlasiyerScope(
@@ -51,10 +52,25 @@ export function resolveActivePlasiyerScope(
   isCompanyManager: boolean,
   accountsOverride?: PlasiyerAccount[]
 ): ActivePlasiyerScope {
+  const cCode = (currentUser?.companyCode || '').trim().toUpperCase();
+  const rCode = (currentUser?.salesRepCode || currentUser?.code || '').trim().toUpperCase();
+  const allAccounts = accountsOverride || plasiyerAuthService.getLocalAccounts();
+  const matchedAcc = allAccounts.find(
+    (a) =>
+      (!cCode || a.companyCode.toUpperCase() === cCode) &&
+      a.repCode.toUpperCase() === rCode
+  );
+
   if (!currentUser || currentUser.role !== 'plasiyer' || isCompanyManager) {
+    const managerCanEdit =
+      currentUser?.role === 'admin'
+        ? true
+        : isCompanyManager
+        ? matchedAcc?.canEditDocs ?? currentUser?.canEditDocs ?? true
+        : false;
     return {
       isRestrictedPlasiyer: false,
-      repCode: (currentUser?.salesRepCode || currentUser?.code || '').trim().toUpperCase(),
+      repCode: rCode,
       locationName: currentUser?.locationName || '',
       viewAllRoutes: true,
       effectiveRouteRegions: [],
@@ -63,17 +79,9 @@ export function resolveActivePlasiyerScope(
       effectiveStockGroups: [],
       hasCustomStockOverride: false,
       forbiddenStockGroups: [],
+      canEditDocs: managerCanEdit,
     };
   }
-
-  const cCode = (currentUser.companyCode || '').trim().toUpperCase();
-  const rCode = (currentUser.salesRepCode || currentUser.code || '').trim().toUpperCase();
-  const allAccounts = accountsOverride || plasiyerAuthService.getLocalAccounts();
-  const matchedAcc = allAccounts.find(
-    (a) =>
-      (!cCode || a.companyCode.toUpperCase() === cCode) &&
-      a.repCode.toUpperCase() === rCode
-  );
 
   const viewAllRoutes = Boolean(matchedAcc?.viewAllRoutes ?? currentUser.viewAllRoutes ?? false);
   const customRoutes = matchedAcc?.allowedRouteRegions ?? currentUser.allowedRouteRegions;
@@ -99,6 +107,8 @@ export function resolveActivePlasiyerScope(
     .map((g) => String(g || '').trim())
     .filter(Boolean);
 
+  const canEditDocs = Boolean(matchedAcc?.canEditDocs ?? currentUser.canEditDocs ?? false);
+
   return {
     isRestrictedPlasiyer: true,
     repCode: rCode,
@@ -110,7 +120,36 @@ export function resolveActivePlasiyerScope(
     effectiveStockGroups,
     hasCustomStockOverride,
     forbiddenStockGroups,
+    canEditDocs,
   };
+}
+
+export function doesRecordMatchSalesRep(
+  record: { salesRepCode?: string; salesRepName?: string; notes?: string },
+  repCode?: string,
+  repName?: string,
+  erpCariId?: string
+): boolean {
+  const targetCode = String(repCode || '').trim().toUpperCase();
+  const targetErpId = String(erpCariId || '').trim().toUpperCase();
+  const targetName = String(repName || '').trim().toLocaleUpperCase('tr-TR');
+
+  const docCode = String(record.salesRepCode || '').trim().toUpperCase();
+  const docName = String(record.salesRepName || '').trim().toLocaleUpperCase('tr-TR');
+  const docNotes = String(record.notes || '').trim().toLocaleUpperCase('tr-TR');
+
+  if (targetCode && docCode && docCode === targetCode) return true;
+  if (targetErpId && docCode && docCode === targetErpId) return true;
+  if (targetName && docName && docName === targetName) return true;
+  if (
+    targetName &&
+    !docCode &&
+    !docName &&
+    (docNotes === targetName || docNotes.startsWith(`${targetName} -`))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function filterCustomersForPlasiyer(

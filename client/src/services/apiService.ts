@@ -1033,6 +1033,69 @@ export const apiService = {
     }
   },
 
+  // Mevcut Fiş veya Faturayı ERP12 Veritabanında Güncelle (Sadece Yönetici veya Yetkili Plasiyer)
+  async updateOrderDocument(
+    config: ServerConfig,
+    docNo: string,
+    order: Order
+  ): Promise<{
+    success: boolean;
+    docNo: string;
+    subtotal?: number;
+    totalDiscount?: number;
+    totalVat?: number;
+    grandTotal?: number;
+  }> {
+    if (isDemoMode(config)) {
+      await new Promise((r) => setTimeout(r, 200));
+      return {
+        success: true,
+        docNo,
+        subtotal: order.subtotal,
+        totalDiscount: order.totalDiscount,
+        totalVat: order.totalVat,
+        grandTotal: order.grandTotal,
+      };
+    }
+
+    try {
+      const response = await fetch(
+        `${await resolveApiBaseUrlAsync(config, true)}/orders/${encodeURIComponent(docNo)}`,
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            ...buildSqlHeaders(config),
+          },
+          body: JSON.stringify({
+            companyCode: getEffectiveCompanyCode(config),
+            period: config.period || '2026',
+            order,
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(
+          errData.error || errData.detail || `Belge güncellenemedi (HTTP ${response.status})`
+        );
+      }
+
+      const data = await response.json();
+      return {
+        success: true,
+        docNo: data.docNo || docNo,
+        subtotal: data.subtotal,
+        totalDiscount: data.totalDiscount,
+        totalVat: data.totalVat,
+        grandTotal: data.grandTotal,
+      };
+    } catch (err: any) {
+      throw handleFetchError(err);
+    }
+  },
+
   // Canlı Cari Hesap Ekstresi Çek (ERP12 FINANS_DETAY)
   async fetchCustomerStatement(
     config: ServerConfig, 

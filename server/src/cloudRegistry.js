@@ -175,6 +175,12 @@ function normalizeAccount(a) {
   const companyCode = String(a.companyCode || '').trim().toUpperCase();
   const repCode = String(a.repCode || '').trim().toUpperCase();
   const accountRole = a.accountRole === 'manager' ? 'manager' : 'plasiyer';
+  const canEditDocs =
+    accountRole === 'manager'
+      ? a.canEditDocs !== undefined
+        ? Boolean(a.canEditDocs)
+        : true
+      : Boolean(a.canEditDocs);
   return {
     id: `acc-${companyCode}-${repCode}`,
     companyCode,
@@ -195,6 +201,7 @@ function normalizeAccount(a) {
     allowedStockGroups: normalizeStringArray(a.allowedStockGroups),
     erpAssignedStockGroups: normalizeStringArray(a.erpAssignedStockGroups),
     erpForbiddenStockGroups: normalizeStringArray(a.erpForbiddenStockGroups),
+    canEditDocs,
     updatedAt: a.updatedAt || new Date().toISOString(),
   };
 }
@@ -339,8 +346,25 @@ export function verifyAdminAuthHeader(req) {
 
 export async function verifyFirmOrAdminAuth(req, targetCompanyCode) {
   if (verifyAdminAuthHeader(req)) {
-    return { authorized: true, isAdmin: true, accountRole: 'admin' };
+    return { authorized: true, isAdmin: true, accountRole: 'admin', canEditDocs: true };
   }
+
+  const resolveAccountCanEdit = async (cCode, rCode, accountRole) => {
+    try {
+      const store = await readRawStore();
+      const found = store.accounts.find(
+        (a) =>
+          String(a.companyCode || '').toUpperCase() === cCode &&
+          String(a.repCode || '').toUpperCase() === String(rCode || '').toUpperCase()
+      );
+      if (accountRole === 'manager') {
+        return found?.canEditDocs !== undefined ? Boolean(found.canEditDocs) : true;
+      }
+      return Boolean(found?.canEditDocs);
+    } catch {
+      return accountRole === 'manager';
+    }
+  };
 
   const tokenHeader =
     req.headers['x-auth-token'] ||
@@ -353,6 +377,7 @@ export async function verifyFirmOrAdminAuth(req, targetCompanyCode) {
       const cCode = String(claims.companyCode).trim().toUpperCase();
       if (!targetCompanyCode || cCode === String(targetCompanyCode).trim().toUpperCase()) {
         const accountRole = claims.accountRole === 'manager' ? 'manager' : 'plasiyer';
+        const canEditDocs = await resolveAccountCanEdit(cCode, claims.repCode, accountRole);
         return {
           authorized: true,
           isAdmin: false,
@@ -360,6 +385,7 @@ export async function verifyFirmOrAdminAuth(req, targetCompanyCode) {
           repCode: claims.repCode,
           accountRole,
           isCompanyManager: accountRole === 'manager',
+          canEditDocs,
         };
       }
     }
@@ -377,6 +403,7 @@ export async function verifyFirmOrAdminAuth(req, targetCompanyCode) {
         const cCode = String(claims.companyCode).trim().toUpperCase();
         if (!targetCompanyCode || cCode === String(targetCompanyCode).trim().toUpperCase()) {
           const accountRole = claims.accountRole === 'manager' ? 'manager' : 'plasiyer';
+          const canEditDocs = await resolveAccountCanEdit(cCode, claims.repCode, accountRole);
           return {
             authorized: true,
             isAdmin: false,
@@ -384,6 +411,7 @@ export async function verifyFirmOrAdminAuth(req, targetCompanyCode) {
             repCode: claims.repCode,
             accountRole,
             isCompanyManager: accountRole === 'manager',
+            canEditDocs,
           };
         }
       }
@@ -409,6 +437,12 @@ export async function verifyFirmOrAdminAuth(req, targetCompanyCode) {
         repCode: acc.repCode,
         accountRole,
         isCompanyManager: accountRole === 'manager',
+        canEditDocs:
+          accountRole === 'manager'
+            ? acc.canEditDocs !== undefined
+              ? Boolean(acc.canEditDocs)
+              : true
+            : Boolean(acc.canEditDocs),
       };
     }
   } catch {
@@ -585,6 +619,12 @@ export const cloudRegistry = {
           rawAccount?.allowedStockGroups !== undefined
             ? rawAccount.allowedStockGroups
             : existing?.allowedStockGroups,
+        canEditDocs:
+          typeof rawAccount?.canEditDocs === 'boolean'
+            ? rawAccount.canEditDocs
+            : resolvedRole === 'manager'
+            ? existing?.canEditDocs ?? true
+            : Boolean(existing?.canEditDocs),
         updatedAt: new Date().toISOString(),
       });
       delete store.deletedAccounts[key];
@@ -682,6 +722,10 @@ export const cloudRegistry = {
           allowedStockGroups: existing?.allowedStockGroups,
           erpAssignedStockGroups: rawErp.erpAssignedStockGroups || existing?.erpAssignedStockGroups,
           erpForbiddenStockGroups: rawErp.erpForbiddenStockGroups || existing?.erpForbiddenStockGroups,
+          canEditDocs:
+            existing?.accountRole === 'manager'
+              ? existing.canEditDocs ?? true
+              : Boolean(existing?.canEditDocs),
           updatedAt: nowIso,
         });
 
