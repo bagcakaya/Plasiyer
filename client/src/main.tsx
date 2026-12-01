@@ -17,6 +17,22 @@ async function checkLiveServerVersion() {
         await reg.update().catch(() => {});
       }
     }
+
+    const verRes = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (verRes.ok) {
+      const verData = await verRes.json().catch(() => null);
+      const remoteVer = String(verData?.version || '').trim();
+      const localVer =
+        typeof __APP_BUILD_VERSION__ !== 'undefined' ? String(__APP_BUILD_VERSION__).trim() : '';
+      if (remoteVer && localVer && remoteVer !== localVer) {
+        const lastReloadedVer = sessionStorage.getItem('plasiyer_reloaded_ver');
+        if (lastReloadedVer !== remoteVer) {
+          sessionStorage.setItem('plasiyer_reloaded_ver', remoteVer);
+          refreshing = true;
+          window.location.reload();
+        }
+      }
+    }
   } catch {
     // Çevrimdışı veya mobil ağ geçişinde sessizce devam et; açık ekranı asla kapatma
   }

@@ -2393,12 +2393,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         localStorage.setItem('plasiyer_last_sync_time', now.toISOString());
       }
 
-      // 3. Arka planda Service Worker güncellemesini sessizce kontrol et (Mobil veriye geçişte sayfayı veya önbelleği silip ERR_CONNECTION_RESET'e düşürme)
-      if (typeof window !== 'undefined' && navigator.onLine && 'serviceWorker' in navigator) {
-        navigator.serviceWorker
-          .getRegistration()
-          .then((reg) => reg?.update().catch(() => {}))
-          .catch(() => {});
+      // 3. Uygulama sürüm kontrolü (/version.json): Sunucuda yeni arayüz derlemesi varsa Güncelle butonuna basıldığında ekranı da yeni sürüme geçir
+      if (typeof window !== 'undefined' && navigator.onLine) {
+        try {
+          if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistration) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            await reg?.update().catch(() => {});
+          }
+          const verRes = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (verRes.ok) {
+            const verData = await verRes.json().catch(() => null);
+            const remoteVer = String(verData?.version || '').trim();
+            const localVer =
+              typeof __APP_BUILD_VERSION__ !== 'undefined'
+                ? String(__APP_BUILD_VERSION__).trim()
+                : '';
+            if (remoteVer && localVer && remoteVer !== localVer) {
+              sessionStorage.setItem('plasiyer_reloaded_ver', remoteVer);
+              setTimeout(() => {
+                window.location.reload();
+              }, 250);
+            }
+          }
+        } catch {
+          // Ağ kesintisinde açık ekranı koru
+        }
       }
 
       return res;
