@@ -1,3 +1,11 @@
+import { GIB_LOGO_DATA_URL } from '../assets/gibLogoData';
+
+let preloadedGibLogoImg: HTMLImageElement | null = null;
+if (typeof Image !== 'undefined') {
+  preloadedGibLogoImg = new Image();
+  preloadedGibLogoImg.src = GIB_LOGO_DATA_URL;
+}
+
 export interface ReceiptExportPayload {
   printerName?: string;
   paperWidth?: '58mm' | '80mm';
@@ -14,6 +22,7 @@ export interface ReceiptExportPayload {
   invoiceHeader?: {
     title: string;
     subtitle: string;
+    gibLogoBase64?: string;
   };
   metaRows: Array<{ label: string; value: string; boxed?: boolean }>;
   invoiceItems?: Array<{
@@ -604,6 +613,22 @@ function drawArcText(
 }
 
 function drawGibEmblem(ctx: CanvasRenderingContext2D, leftX: number, topY: number, size = 142) {
+  if (
+    preloadedGibLogoImg &&
+    preloadedGibLogoImg.complete &&
+    preloadedGibLogoImg.naturalWidth > 0
+  ) {
+    const natW = preloadedGibLogoImg.naturalWidth;
+    const natH = preloadedGibLogoImg.naturalHeight;
+    const ratio = Math.min(size / natW, size / natH);
+    const drawW = Math.round(natW * ratio);
+    const drawH = Math.round(natH * ratio);
+    const dx = leftX + Math.round((size - drawW) / 2);
+    const dy = topY + Math.round((size - drawH) / 2);
+    ctx.drawImage(preloadedGibLogoImg, dx, dy, drawW, drawH);
+    return;
+  }
+
   const r = size / 2;
   const cx = leftX + r;
   const cy = topY + r;

@@ -33,6 +33,7 @@ import {
   createReceiptPngBlobSync,
   type ReceiptExportPayload,
 } from '../utils/receiptExport';
+import { GIB_LOGO_BASE64, GIB_LOGO_DATA_URL } from '../assets/gibLogoData';
 
 interface ThermalReceiptModalProps {
   isOpen: boolean;
@@ -434,6 +435,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
         invoiceHeader: {
           title: 'E-ARŞİV FATURA',
           subtitle: "GMU-507 Tebliği'ne uygundur.",
+          gibLogoBase64: GIB_LOGO_BASE64,
         },
         metaRows,
         invoiceItems,
@@ -1172,52 +1174,12 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
                 {/* 2. GİB Amblemi + E-ARŞİV FATURA Başlığı */}
                 <div className="flex items-center justify-between gap-2 py-2">
-                  <svg
-                    width="82"
-                    height="82"
-                    viewBox="0 0 120 120"
-                    className="shrink-0 text-black"
-                    aria-label="Gelir İdaresi Başkanlığı"
-                  >
-                    <defs>
-                      <path id="gibTopArc" d="M 14,60 A 46,46 0 1,1 106,60" />
-                      <path id="gibBottomArc" d="M 12,62 A 48,48 0 0,0 108,62" />
-                    </defs>
-                    <circle cx="60" cy="60" r="56" fill="none" stroke="#000000" strokeWidth="2.2" />
-                    <circle cx="60" cy="60" r="38" fill="none" stroke="#000000" strokeWidth="1.4" />
-                    <text
-                      fill="#000000"
-                      fontSize="7.4"
-                      fontWeight="800"
-                      fontFamily="Arial, Helvetica, sans-serif"
-                    >
-                      <textPath href="#gibTopArc" startOffset="50%" textAnchor="middle">
-                        T.C. Hazine ve Maliye Bakanlığı
-                      </textPath>
-                    </text>
-                    <text
-                      fill="#000000"
-                      fontSize="7.8"
-                      fontWeight="800"
-                      fontFamily="Arial, Helvetica, sans-serif"
-                    >
-                      <textPath href="#gibBottomArc" startOffset="50%" textAnchor="middle">
-                        Gelir İdaresi Başkanlığı
-                      </textPath>
-                    </text>
-                    <text
-                      x="58"
-                      y="74"
-                      textAnchor="middle"
-                      fill="#000000"
-                      fontSize="44"
-                      fontWeight="900"
-                      fontStyle="italic"
-                      fontFamily="Georgia, 'Times New Roman', serif"
-                    >
-                      Gi
-                    </text>
-                  </svg>
+                  <img
+                    src={GIB_LOGO_DATA_URL}
+                    alt="T.C. Hazine ve Maliye Bakanlığı Gelir İdaresi Başkanlığı"
+                    className="w-[88px] h-[80px] object-contain shrink-0 select-none"
+                    draggable={false}
+                  />
 
                   <div className="text-right pt-4">
                     <div className="font-extrabold text-[13px] tracking-tight text-black uppercase">

@@ -165,23 +165,39 @@ function Invoke-ReceiptLayout {
     $y += 4.0
 
     # 2. GİB Amblemi (Sol) + E-ARŞİV FATURA Başlığı (Sağ)
-    $sealSize = 48.0
+    $sealSize = 52.0
     if ($draw) {
-      $g.DrawEllipse($penSolid, [float]$left, [float]$y, [float]$sealSize, [float]$sealSize)
-      $g.DrawEllipse($penDot, [float]($left + 6.0), [float]($y + 6.0), [float]($sealSize - 12.0), [float]($sealSize - 12.0))
-      $fGib = New-Object System.Drawing.Font("Georgia", 15.0, ([System.Drawing.FontStyle]::Bold -bor [System.Drawing.FontStyle]::Italic))
-      $gibRect = New-Object System.Drawing.RectangleF($left, ($y + 11.0), $sealSize, 28.0)
-      $g.DrawString("Gi", $fGib, $brushBlack, $gibRect, $sfCenter)
-      $fGib.Dispose()
+      $drewLogoImg = $false
+      if ($data.invoiceHeader -and $data.invoiceHeader.gibLogoBase64) {
+        try {
+          $logoBytes = [System.Convert]::FromBase64String([string]$data.invoiceHeader.gibLogoBase64)
+          $msLogo = New-Object System.IO.MemoryStream(,$logoBytes)
+          $gibBitmap = [System.Drawing.Image]::FromStream($msLogo)
+          $g.DrawImage($gibBitmap, [float]$left, [float]$y, [float]$sealSize, [float]($sealSize * 0.90))
+          $gibBitmap.Dispose()
+          $msLogo.Dispose()
+          $drewLogoImg = $true
+        } catch {
+          $drewLogoImg = $false
+        }
+      }
+      if (-not $drewLogoImg) {
+        $g.DrawEllipse($penSolid, [float]$left, [float]$y, [float]$sealSize, [float]$sealSize)
+        $g.DrawEllipse($penDot, [float]($left + 6.0), [float]($y + 6.0), [float]($sealSize - 12.0), [float]($sealSize - 12.0))
+        $fGib = New-Object System.Drawing.Font("Georgia", 15.0, ([System.Drawing.FontStyle]::Bold -bor [System.Drawing.FontStyle]::Italic))
+        $gibRect = New-Object System.Drawing.RectangleF($left, ($y + 11.0), $sealSize, 28.0)
+        $g.DrawString("Gi", $fGib, $brushBlack, $gibRect, $sfCenter)
+        $fGib.Dispose()
+      }
 
       $invTitle = if ($data.invoiceHeader -and $data.invoiceHeader.title) { [string]$data.invoiceHeader.title } else { "E-ARŞİV FATURA" }
       $invSub = if ($data.invoiceHeader -and $data.invoiceHeader.subtitle) { [string]$data.invoiceHeader.subtitle } else { "GMU-507 Tebliği'ne uygundur." }
-      $tRect = New-Object System.Drawing.RectangleF(($left + 52.0), ($y + 14.0), ($width - 52.0), 18.0)
-      $sRect = New-Object System.Drawing.RectangleF(($left + 52.0), ($y + 29.0), ($width - 52.0), 16.0)
+      $tRect = New-Object System.Drawing.RectangleF(($left + 56.0), ($y + 14.0), ($width - 56.0), 18.0)
+      $sRect = New-Object System.Drawing.RectangleF(($left + 56.0), ($y + 29.0), ($width - 56.0), 16.0)
       $g.DrawString($invTitle, $fDocTitle, $brushBlack, $tRect, $sfRight)
       $g.DrawString($invSub, $fCompanyMeta, $brushBlack, $sRect, $sfRight)
     }
-    $y += $sealSize + 5.0
+    $y += $sealSize + 4.0
 
     # 3. Fatura ve Cari Bilgileri
     if ($data.metaRows) {
