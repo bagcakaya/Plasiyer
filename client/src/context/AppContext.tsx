@@ -2105,14 +2105,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (cust) {
             const newBal = Number(((cust.balance || 0) + cartSummary.grandTotal).toFixed(2));
             await db.customers.update(activeCust.id, { balance: newBal });
-            if (selectedCustomer && selectedCustomer.id === activeCust.id) {
-              setSelectedCustomer({ ...selectedCustomer, balance: newBal });
-            }
           }
         }
 
-        // Seçili ürünleri sepetten çıkar
+        // Seçili ürünleri sepetten çıkar ve aktif cariyi kapatarak yeni cariye hazır hale getir
         setRawCart((prev) => prev.filter((item) => !item.isGift && item.selected === false));
+        if (userRole === 'plasiyer') {
+          selectCustomer(null);
+        }
         soundNotification.playOrderChime();
 
         return {
@@ -2125,8 +2125,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // SİPARİŞ ONAYLA: 1. IndexedDB'ye kaydet
       const orderId = await db.orders.add(newOrder);
 
-      // 2. Yalnızca seçili ürünleri sepetten çıkar; işareti kaldırılan ürünler sepette kalmaya devam etsin
+      // 2. Yalnızca seçili ürünleri sepetten çıkar ve aktif cariyi kapatarak yeni cariye hazır hale getir
       setRawCart((prev) => prev.filter((item) => !item.isGift && item.selected === false));
+      if (userRole === 'plasiyer') {
+        selectCustomer(null);
+      }
 
       // 3. Eğer online isek hemen ERP12'ye gönder ve ERP12 sipariş havuzunu eşitle
       if (isOnline && !isDemoMode(serverConfig)) {

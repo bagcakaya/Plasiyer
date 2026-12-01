@@ -746,17 +746,19 @@ function executeInvoicePass(
 
   y += 14;
 
-  // 2. GİB Amblemi (Solda) + E-ARŞİV FATURA Başlığı (Sağda)
+  // 2. GİB Amblemi (Solda) + FATURA TASLAĞI Başlığı (Sağda)
   const sealSize = 142;
   if (draw) {
     drawGibEmblem(ctx, left, y, sealSize);
-    const headerTitle = payload.invoiceHeader?.title || 'E-ARŞİV FATURA';
-    const headerSub = payload.invoiceHeader?.subtitle || "GMU-507 Tebliği'ne uygundur.";
+    const headerTitle = payload.invoiceHeader?.title || 'FATURA TASLAĞI';
+    const headerSub = payload.invoiceHeader?.subtitle || '';
     ctx.textAlign = 'right';
-    ctx.font = `800 24px ${fontBase}`;
-    ctx.fillText(headerTitle, right, y + 66);
-    ctx.font = `500 18px ${fontBase}`;
-    ctx.fillText(headerSub, right, y + 98);
+    ctx.font = `800 25px ${fontBase}`;
+    ctx.fillText(headerTitle, right, headerSub ? y + 66 : y + 60);
+    if (headerSub) {
+      ctx.font = `500 18px ${fontBase}`;
+      ctx.fillText(headerSub, right, y + 98);
+    }
   }
   y += sealSize + 18;
 
@@ -893,7 +895,7 @@ function executeInvoicePass(
     y += 32;
   }
 
-  // 8. Alt Belge Referans No ve POLATLAR YAZILIM (Görsel-3 kısmı çıkarıldı)
+  // 8. Alt Belge Referans No
   y += 10;
   if (draw) drawSolidLine(ctx, left, right, y, 1.2);
   y += 14;
@@ -907,12 +909,14 @@ function executeInvoicePass(
     y += 30;
   }
 
-  if (draw) {
-    ctx.font = `800 24px ${fontBase}`;
-    ctx.textAlign = 'left';
-    ctx.fillText(payload.bottomBrandText || 'POLATLAR YAZILIM', left, y);
+  if (payload.bottomBrandText) {
+    if (draw) {
+      ctx.font = `800 24px ${fontBase}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(payload.bottomBrandText, left, y);
+    }
+    y += 34;
   }
-  y += 34;
 
   return y + 20;
 }

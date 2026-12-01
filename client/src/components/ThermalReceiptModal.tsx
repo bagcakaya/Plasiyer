@@ -370,9 +370,6 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
       metaRows.push({ label: 'Satış No', value: orderData.tempId || '-' });
       metaRows.push({ label: 'Belge No', value: resolvedDocRef });
       metaRows.push({ label: 'Müşteri', value: resolvedCustomerName });
-      if (resolvedCustomerCode) {
-        metaRows.push({ label: 'Cari Kodu', value: resolvedCustomerCode });
-      }
       if (resolvedCustomerTaxOffice) {
         metaRows.push({ label: 'Müşteri V.D.', value: resolvedCustomerTaxOffice });
       }
@@ -431,10 +428,10 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           cityCountryLine: invoiceCityCountryLine || undefined,
           taxLine: invoiceIssuerTaxLine || undefined,
         },
-        documentTitle: 'E-ARŞİV FATURA',
+        documentTitle: 'FATURA TASLAĞI',
         invoiceHeader: {
-          title: 'E-ARŞİV FATURA',
-          subtitle: "GMU-507 Tebliği'ne uygundur.",
+          title: 'FATURA TASLAĞI',
+          subtitle: '',
           gibLogoBase64: GIB_LOGO_BASE64,
         },
         metaRows,
@@ -450,12 +447,12 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           value: fmtTl(orderEffectiveGrandTotal),
         },
         docRefCode: resolvedDocRef,
-        bottomBrandText: 'POLATLAR YAZILIM',
+        bottomBrandText: '',
         signatures: signaturesConfig,
         footer: {
           primaryText: '',
           secondaryText: '',
-          softwareText: 'POLATLAR YAZILIM',
+          softwareText: '',
         },
       };
     }
@@ -1020,7 +1017,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
   const slipTitle = 
     slipType === 'order' ? (
-      orderData?.documentType === 'invoice' ? 'Satış Faturası' :
+      orderData?.documentType === 'invoice' ? 'Fatura Taslağı' :
       orderData?.documentType === 'receipt' ? 'Satış Fişi' :
       orderData?.saleType === 'hot' ? '🔥 Sıcak Satış Teslim Fişi' : 'Sipariş Bilgi Fişi'
     ) :
@@ -1172,7 +1169,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   )}
                 </div>
 
-                {/* 2. GİB Amblemi + E-ARŞİV FATURA Başlığı */}
+                {/* 2. GİB Amblemi + FATURA TASLAĞI Başlığı */}
                 <div className="flex items-center justify-between gap-2 py-2">
                   <img
                     src={GIB_LOGO_DATA_URL}
@@ -1181,12 +1178,9 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                     draggable={false}
                   />
 
-                  <div className="text-right pt-4">
-                    <div className="font-extrabold text-[13px] tracking-tight text-black uppercase">
-                      E-ARŞİV FATURA
-                    </div>
-                    <div className="text-[11px] font-medium text-black mt-0.5">
-                      GMU-507 Tebliği&apos;ne uygundur.
+                  <div className="text-right">
+                    <div className="font-extrabold text-[14px] tracking-tight text-black uppercase">
+                      FATURA TASLAĞI
                     </div>
                   </div>
                 </div>
@@ -1213,12 +1207,6 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                       {resolvedCustomerName}
                     </span>
                   </div>
-                  {resolvedCustomerCode && (
-                    <div className="flex justify-between gap-2">
-                      <span className="font-medium text-black shrink-0">Cari Kodu</span>
-                      <span className="font-semibold text-black text-right">{resolvedCustomerCode}</span>
-                    </div>
-                  )}
                   {resolvedCustomerTaxOffice && (
                     <div className="flex justify-between gap-2">
                       <span className="font-medium text-black shrink-0">Müşteri V.D.</span>
@@ -1332,13 +1320,10 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   <span>{fmtTrNum(orderEffectiveGrandTotal)} TL</span>
                 </div>
 
-                {/* 8. Alt Belge No ve POLATLAR YAZILIM (Görsel-3 kısmı çıkarıldı) */}
-                <div className="pt-2.5 mt-1 border-t border-black space-y-2 text-left text-black">
+                {/* 8. Alt Belge No */}
+                <div className="pt-2.5 mt-1 border-t border-black text-left text-black">
                   <div className="text-[11px] font-medium tracking-wide">
                     {orderData.erp12DocNo || orderData.invoiceNo || orderData.tempId}
-                  </div>
-                  <div className="text-[14px] font-extrabold uppercase tracking-wide text-black">
-                    POLATLAR YAZILIM
                   </div>
                 </div>
               </>

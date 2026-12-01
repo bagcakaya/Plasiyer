@@ -190,12 +190,15 @@ function Invoke-ReceiptLayout {
         $fGib.Dispose()
       }
 
-      $invTitle = if ($data.invoiceHeader -and $data.invoiceHeader.title) { [string]$data.invoiceHeader.title } else { "E-ARŞİV FATURA" }
-      $invSub = if ($data.invoiceHeader -and $data.invoiceHeader.subtitle) { [string]$data.invoiceHeader.subtitle } else { "GMU-507 Tebliği'ne uygundur." }
-      $tRect = New-Object System.Drawing.RectangleF(($left + 56.0), ($y + 14.0), ($width - 56.0), 18.0)
-      $sRect = New-Object System.Drawing.RectangleF(($left + 56.0), ($y + 29.0), ($width - 56.0), 16.0)
+      $invTitle = if ($data.invoiceHeader -and $data.invoiceHeader.title) { [string]$data.invoiceHeader.title } else { "FATURA TASLAĞI" }
+      $invSub = if ($data.invoiceHeader -and $data.invoiceHeader.subtitle) { [string]$data.invoiceHeader.subtitle } else { "" }
+      $titleY = if ($invSub) { ($y + 14.0) } else { ($y + 18.0) }
+      $tRect = New-Object System.Drawing.RectangleF(($left + 56.0), $titleY, ($width - 56.0), 18.0)
       $g.DrawString($invTitle, $fDocTitle, $brushBlack, $tRect, $sfRight)
-      $g.DrawString($invSub, $fCompanyMeta, $brushBlack, $sRect, $sfRight)
+      if ($invSub) {
+        $sRect = New-Object System.Drawing.RectangleF(($left + 56.0), ($y + 29.0), ($width - 56.0), 16.0)
+        $g.DrawString($invSub, $fCompanyMeta, $brushBlack, $sRect, $sfRight)
+      }
     }
     $y += $sealSize + 4.0
 
@@ -332,12 +335,14 @@ function Invoke-ReceiptLayout {
       $y += $refSz.Height + 3.0
     }
 
-    $brandTxt = if ($data.bottomBrandText) { [string]$data.bottomBrandText } else { "POLATLAR YAZILIM" }
-    $bSz = $g.MeasureString($brandTxt, $fCompanyTitle)
-    if ($draw) {
-      $g.DrawString($brandTxt, $fCompanyTitle, $brushBlack, [float]$left, [float]$y)
+    if ($data.bottomBrandText) {
+      $brandTxt = [string]$data.bottomBrandText
+      $bSz = $g.MeasureString($brandTxt, $fCompanyTitle)
+      if ($draw) {
+        $g.DrawString($brandTxt, $fCompanyTitle, $brushBlack, [float]$left, [float]$y)
+      }
+      $y += $bSz.Height + 4.0
     }
-    $y += $bSz.Height + 4.0
 
     return [int][Math]::Ceiling($y + 12.0)
   }
