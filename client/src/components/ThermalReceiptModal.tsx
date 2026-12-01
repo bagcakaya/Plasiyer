@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '../db';
 import type { 
   Order, 
   CollectionRecord, 
@@ -29,6 +31,7 @@ import {
 import {
   createReceiptPdfBlobSync,
   createReceiptPngBlobSync,
+  type ReceiptExportPayload,
 } from '../utils/receiptExport';
 
 interface ThermalReceiptModalProps {
@@ -56,13 +59,29 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   vanAuditData,
   customerPreviousBalance = 0,
 }) => {
-  const { companyIssuer, serverConfig, currentUser, salesRep } = useApp();
+  const { companyIssuer, serverConfig, currentUser, salesRep, selectedCustomer } = useApp();
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>('80mm');
   const [copiedAlert, setCopiedAlert] = useState<string | null>(null);
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
   const [isSharingImage, setIsSharingImage] = useState<boolean>(false);
   const [isSharingPdf, setIsSharingPdf] = useState<boolean>(false);
   const [printStatusMsg, setPrintStatusMsg] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
+
+  const matchedDbCustomer = useLiveQuery(
+    async () => {
+      if (!orderData?.customerId && !orderData?.customerCode) return null;
+      if (orderData.customerId) {
+        const byId = await db.customers.get(orderData.customerId);
+        if (byId) return byId;
+      }
+      if (orderData.customerCode) {
+        const byCode = await db.customers.where('code').equals(orderData.customerCode).first();
+        if (byCode) return byCode;
+      }
+      return null;
+    },
+    [orderData?.customerId, orderData?.customerCode]
+  );
 
   if (!isOpen) return null;
 
@@ -141,6 +160,45 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   const orderEffectiveVat = normalizedOrderCalc.vatAmount;
   const orderEffectiveGrandTotal = normalizedOrderCalc.grandTotalInclVat;
 
+  const isInvoiceSlip = slipType === 'order' && orderData?.documentType === 'invoice';
+
+  const fallbackCustomer =
+    selectedCustomer &&
+    (selectedCustomer.id === orderData?.customerId ||
+      (selectedCustomer.code && selectedCustomer.code === orderData?.customerCode))
+      ? selectedCustomer
+      : matchedDbCustomer;
+
+  const resolvedCustomerName = (
+    orderData?.customerName ||
+    fallbackCustomer?.name ||
+    'PERAKENDE SATIŞ'
+  ).trim();
+  const resolvedCustomerCode = (orderData?.customerCode || fallbackCustomer?.code || '').trim();
+  const resolvedCustomerTaxOffice = (
+    orderData?.customerTaxOffice ||
+    fallbackCustomer?.taxOffice ||
+    ''
+  ).trim();
+  const resolvedCustomerTaxNumber = (
+    orderData?.customerTaxNumber ||
+    fallbackCustomer?.taxNumber ||
+    ''
+  ).trim();
+  const resolvedCustomerAddress = (
+    orderData?.customerAddress ||
+    [
+      fallbackCustomer?.address,
+      [fallbackCustomer?.district, fallbackCustomer?.city].filter(Boolean).join(' / '),
+    ]
+      .filter(Boolean)
+      .join(' • ') ||
+    ''
+  ).trim();
+
+  const fmtTrNum = (v: number) =>
+    v.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
   const issuerMainTitle = (companyIssuer.brandName || companyIssuer.legalName || 'MERKEZ FİRMA').trim();
   const rawLegalName = (companyIssuer.legalName || '').trim();
   let issuerSubTitle = '';
@@ -162,6 +220,16 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     .filter(Boolean)
     .join(' • ');
 
+  const invoiceCityCountryLine = [companyIssuer.district, companyIssuer.city, 'Türkiye']
+    .filter(Boolean)
+    .join(' / ');
+  const invoiceIssuerTaxLine = [
+    companyIssuer.taxOffice ? `${companyIssuer.taxOffice} Vergi Dairesi` : '',
+    companyIssuer.taxNumber ? `VKN: ${companyIssuer.taxNumber}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   const nowFormatted = new Date().toLocaleString('tr-TR', {
     day: '2-digit',
     month: '2-digit',
@@ -169,6 +237,59 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     hour: '2-digit',
     minute: '2-digit',
   });
+
+  const orderDateTimeFormatted = (() => {
+    if (!orderData?.orderDate) return nowFormatted;
+    const dt = new Date(orderData.orderDate);
+    if (isNaN(dt.getTime())) return nowFormatted;
+    return dt.toLocaleString('tr-TR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  })();
+
+  const orderRepLabel =
+    orderData?.salesRepName?.trim() ||
+    (orderData?.salesRepCode && orderData.salesRepCode !== '0'
+      ? currentUser?.code === orderData.salesRepCode && currentUser?.name
+        ? `${currentUser.name} (${orderData.salesRepCode})`
+        : orderData.salesRepCode
+      : currentUser?.name || salesRep.name || '-');
+
+  const invoiceVatBreakdownRows = (() => {
+    if (!isInvoiceSlip || !orderData) return [];
+    const byRate = new Map<number, number>();
+    let rawInclSum = 0;
+    for (const { item: it, lineInclVat } of normalizedOrderCalc.items) {
+      if (it.isGift) continue;
+      const rate = Number(it.vatRate ?? 20);
+      byRate.set(rate, (byRate.get(rate) || 0) + lineInclVat);
+      rawInclSum += lineInclVat;
+    }
+    const scale =
+      rawInclSum > 0 && Math.abs(rawInclSum - orderEffectiveGrandTotal) > 0.009
+        ? orderEffectiveGrandTotal / rawInclSum
+        : 1;
+    const sortedRates = Array.from(byRate.keys()).sort((a, b) => a - b);
+    const rows = sortedRates.map((rate) => {
+      const incl = Number(((byRate.get(rate) || 0) * scale).toFixed(2));
+      const excl = incl / (1 + rate / 100);
+      const vat = Number(Math.max(0, incl - excl).toFixed(2));
+      return { rate, vat, incl };
+    });
+    if (rows.length > 0) {
+      const vatDiff = Number(
+        (orderEffectiveVat - rows.reduce((s, r) => s + r.vat, 0)).toFixed(2)
+      );
+      if (Math.abs(vatDiff) >= 0.01 && Math.abs(vatDiff) <= 0.05) {
+        rows[rows.length - 1].vat = Number((rows[rows.length - 1].vat + vatDiff).toFixed(2));
+      }
+    }
+    return rows;
+  })();
 
   const paymentLabels: Record<string, string> = {
     nakit: 'NAKİT TAHSİLAT',
@@ -224,8 +345,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
       'Plasiyer İmza',
   };
 
-  // 1 numaralı termal yazıcı için yapılandırılmış fiş verisi oluşturma
-  const buildThermalPrintPayload = () => {
+  // 1 numaralı termal yazıcı ve PDF/PNG paylaşımı için yapılandırılmış belge verisi oluşturma
+  const buildThermalPrintPayload = (): ReceiptExportPayload => {
     const metaRows: Array<{ label: string; value: string; boxed?: boolean }> = [];
     let table: {
       columns: Array<{ header: string; align: 'left' | 'center' | 'right'; widthRatio: number }>;
@@ -240,6 +361,102 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
     const fmtMoney = (v: number) =>
       `${v.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`;
+    const fmtTl = (v: number) => `${fmtTrNum(v)} TL`;
+
+    if (isInvoiceSlip && orderData) {
+      const resolvedDocRef = orderData.erp12DocNo || orderData.invoiceNo || orderData.tempId || '-';
+      metaRows.push({ label: 'Tarih/Saat', value: orderDateTimeFormatted });
+      metaRows.push({ label: 'Satış No', value: orderData.tempId || '-' });
+      metaRows.push({ label: 'Belge No', value: resolvedDocRef });
+      metaRows.push({ label: 'Müşteri', value: resolvedCustomerName });
+      if (resolvedCustomerCode) {
+        metaRows.push({ label: 'Cari Kodu', value: resolvedCustomerCode });
+      }
+      if (resolvedCustomerTaxOffice) {
+        metaRows.push({ label: 'Müşteri V.D.', value: resolvedCustomerTaxOffice });
+      }
+      metaRows.push({
+        label: 'Müşteri VKN/TCKN',
+        value: resolvedCustomerTaxNumber || '11111111111',
+      });
+      if (resolvedCustomerAddress) {
+        metaRows.push({ label: 'Müşteri Adres', value: resolvedCustomerAddress });
+      }
+      if (orderRepLabel && orderRepLabel !== '-') {
+        metaRows.push({ label: 'Plasiyer', value: orderRepLabel });
+      }
+
+      const invoiceItems = normalizedOrderCalc.items.map(({ item: it, lineInclVat }) => {
+        const unitLabel = (it.unit || 'Adet').trim();
+        const rawDisc = Number(it.discountPercent || 0);
+        const safeDisc = rawDisc > 0 && rawDisc < 100 ? rawDisc : 0;
+        const unitPriceVal = it.isGift ? it.originalUnitPrice || it.unitPrice : it.unitPrice;
+        let topLine = `${it.quantity} ${unitLabel} x ${fmtTrNum(unitPriceVal)} TL/${unitLabel}`;
+        if (it.isGift) {
+          topLine += ' (BEDELSİZ HEDİYE)';
+        } else if (safeDisc > 0) {
+          topLine += ` (İsk: %${safeDisc.toLocaleString('tr-TR', { maximumFractionDigits: 2 })})`;
+        }
+        return {
+          topLine,
+          name: it.productName,
+          vatText: `%${Number(it.vatRate ?? 20)}`,
+          totalText: it.isGift ? '0,00' : fmtTrNum(lineInclVat),
+        };
+      });
+
+      const totalDiscountCombined = Number(
+        (orderDiscountAmount + Number(orderData.campaignDiscount || 0)).toFixed(2)
+      );
+      if (totalDiscountCombined > 0) {
+        totals.push({ label: 'ARA TOPLAM', value: fmtTl(orderSubtotal) });
+        totals.push({ label: 'TOPLAM İSKONTO', value: `-${fmtTl(totalDiscountCombined)}` });
+      }
+      totals.push({ label: 'TOPLAM KDV', value: fmtTl(orderEffectiveVat) });
+      totals.push({
+        label: 'TOPLAM',
+        value: fmtTl(orderEffectiveGrandTotal),
+        isGrandTotal: true,
+      });
+
+      return {
+        printerName: '1',
+        paperWidth,
+        layoutType: 'invoice',
+        issuer: {
+          mainTitle: issuerMainTitle,
+          subTitle: issuerSubTitle || undefined,
+          addressLine: companyIssuer.address || undefined,
+          cityCountryLine: invoiceCityCountryLine || undefined,
+          taxLine: invoiceIssuerTaxLine || undefined,
+        },
+        documentTitle: 'E-ARŞİV FATURA',
+        invoiceHeader: {
+          title: 'E-ARŞİV FATURA',
+          subtitle: "GMU-507 Tebliği'ne uygundur.",
+        },
+        metaRows,
+        invoiceItems,
+        totals,
+        vatBreakdown: invoiceVatBreakdownRows.map((vr) => ({
+          rateText: `%${vr.rate}`,
+          vatText: fmtTrNum(vr.vat),
+          totalText: fmtTl(vr.incl),
+        })),
+        paymentLine: {
+          label: resolvedCustomerCode ? 'Açık Hesap (Cari)' : 'Nakit',
+          value: fmtTl(orderEffectiveGrandTotal),
+        },
+        docRefCode: resolvedDocRef,
+        bottomBrandText: 'POLATLAR YAZILIM',
+        signatures: signaturesConfig,
+        footer: {
+          primaryText: '',
+          secondaryText: '',
+          softwareText: 'POLATLAR YAZILIM',
+        },
+      };
+    }
 
     if (slipType === 'order' && orderData) {
       metaRows.push({ label: 'FİŞ NO:', value: orderData.tempId || '-' });
@@ -253,20 +470,13 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           boxed: true,
         });
       }
-      metaRows.push({ label: 'TARİH/SAAT:', value: nowFormatted });
-      metaRows.push({ label: 'MÜŞTERİ:', value: orderData.customerName || '-' });
-      metaRows.push({ label: 'CARİ KOD:', value: orderData.customerCode || '-' });
+      metaRows.push({ label: 'TARİH/SAAT:', value: orderDateTimeFormatted });
+      metaRows.push({ label: 'MÜŞTERİ:', value: resolvedCustomerName || '-' });
+      metaRows.push({ label: 'CARİ KOD:', value: resolvedCustomerCode || '-' });
       metaRows.push({
         label: 'İSKONTO ORANI:',
         value: `%${orderDiscountRate.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}`,
       });
-      const orderRepLabel =
-        orderData.salesRepName?.trim() ||
-        (orderData.salesRepCode && orderData.salesRepCode !== '0'
-          ? currentUser?.code === orderData.salesRepCode && currentUser?.name
-            ? `${currentUser.name} (${orderData.salesRepCode})`
-            : orderData.salesRepCode
-          : currentUser?.name || salesRep.name || '-');
       metaRows.push({ label: 'PLASİYER:', value: orderRepLabel });
 
       table = {
@@ -670,7 +880,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
       (slipType === 'end_of_day' && endOfDayData?.date) ||
       new Date().toISOString().slice(0, 10);
     const cleanDoc = String(rawDoc).trim().replace(/[^a-zA-Z0-9_-]/g, '-');
-    return `Fis-${cleanDoc}`;
+    return isInvoiceSlip ? `Fatura-${cleanDoc}` : `Fis-${cleanDoc}`;
   };
 
   const triggerBrowserFileDownload = (blob: Blob, fileName: string) => {
@@ -927,8 +1137,251 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
               width: paperWidth === '58mm' ? '300px' : '380px',
               fontFamily: "Arial, Helvetica, Tahoma, sans-serif",
             }}
-            className="bg-white text-black font-bold p-5 shadow-lg rounded-sm text-xs leading-relaxed border-t-4 border-black select-none print:shadow-none print:border-none"
+            className={`bg-white text-black p-5 shadow-lg rounded-sm text-xs leading-relaxed select-none print:shadow-none print:border-none ${
+              isInvoiceSlip ? 'font-medium border border-slate-200' : 'font-bold border-t-4 border-black'
+            }`}
           >
+            {isInvoiceSlip && orderData ? (
+              <>
+                {/* 1. Düzenleyen Firma Üst Bilgisi (Görsel-1 Düzeni) */}
+                <div className="text-center space-y-0.5 pb-2">
+                  <h2 className="font-extrabold text-[15px] uppercase tracking-wide leading-snug break-words text-black">
+                    {issuerMainTitle}
+                  </h2>
+                  {issuerSubTitle && (
+                    <p className="text-xs font-bold text-black leading-snug break-words">
+                      {issuerSubTitle}
+                    </p>
+                  )}
+                  {companyIssuer.address && (
+                    <p className="text-[11px] font-medium text-black leading-snug break-words">
+                      {companyIssuer.address}
+                    </p>
+                  )}
+                  {invoiceCityCountryLine && (
+                    <p className="text-[11px] font-medium text-black leading-snug break-words">
+                      {invoiceCityCountryLine}
+                    </p>
+                  )}
+                  {invoiceIssuerTaxLine && (
+                    <p className="text-[11px] font-medium text-black leading-snug break-words">
+                      {invoiceIssuerTaxLine}
+                    </p>
+                  )}
+                </div>
+
+                {/* 2. GİB Amblemi + E-ARŞİV FATURA Başlığı */}
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <svg
+                    width="82"
+                    height="82"
+                    viewBox="0 0 120 120"
+                    className="shrink-0 text-black"
+                    aria-label="Gelir İdaresi Başkanlığı"
+                  >
+                    <defs>
+                      <path id="gibTopArc" d="M 14,60 A 46,46 0 1,1 106,60" />
+                      <path id="gibBottomArc" d="M 12,62 A 48,48 0 0,0 108,62" />
+                    </defs>
+                    <circle cx="60" cy="60" r="56" fill="none" stroke="#000000" strokeWidth="2.2" />
+                    <circle cx="60" cy="60" r="38" fill="none" stroke="#000000" strokeWidth="1.4" />
+                    <text
+                      fill="#000000"
+                      fontSize="7.4"
+                      fontWeight="800"
+                      fontFamily="Arial, Helvetica, sans-serif"
+                    >
+                      <textPath href="#gibTopArc" startOffset="50%" textAnchor="middle">
+                        T.C. Hazine ve Maliye Bakanlığı
+                      </textPath>
+                    </text>
+                    <text
+                      fill="#000000"
+                      fontSize="7.8"
+                      fontWeight="800"
+                      fontFamily="Arial, Helvetica, sans-serif"
+                    >
+                      <textPath href="#gibBottomArc" startOffset="50%" textAnchor="middle">
+                        Gelir İdaresi Başkanlığı
+                      </textPath>
+                    </text>
+                    <text
+                      x="58"
+                      y="74"
+                      textAnchor="middle"
+                      fill="#000000"
+                      fontSize="44"
+                      fontWeight="900"
+                      fontStyle="italic"
+                      fontFamily="Georgia, 'Times New Roman', serif"
+                    >
+                      Gi
+                    </text>
+                  </svg>
+
+                  <div className="text-right pt-4">
+                    <div className="font-extrabold text-[13px] tracking-tight text-black uppercase">
+                      E-ARŞİV FATURA
+                    </div>
+                    <div className="text-[11px] font-medium text-black mt-0.5">
+                      GMU-507 Tebliği&apos;ne uygundur.
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Fatura ve Cari Bilgileri */}
+                <div className="py-2 text-[11px] space-y-1 text-black border-b border-black">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium text-black shrink-0">Tarih/Saat</span>
+                    <span className="font-semibold text-black text-right">{orderDateTimeFormatted}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium text-black shrink-0">Satış No</span>
+                    <span className="font-semibold text-black text-right">{orderData.tempId}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium text-black shrink-0">Belge No</span>
+                    <span className="font-semibold text-black text-right">
+                      {orderData.erp12DocNo || orderData.invoiceNo || orderData.tempId}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium text-black shrink-0">Müşteri</span>
+                    <span className="font-bold text-black text-right break-words">
+                      {resolvedCustomerName}
+                    </span>
+                  </div>
+                  {resolvedCustomerCode && (
+                    <div className="flex justify-between gap-2">
+                      <span className="font-medium text-black shrink-0">Cari Kodu</span>
+                      <span className="font-semibold text-black text-right">{resolvedCustomerCode}</span>
+                    </div>
+                  )}
+                  {resolvedCustomerTaxOffice && (
+                    <div className="flex justify-between gap-2">
+                      <span className="font-medium text-black shrink-0">Müşteri V.D.</span>
+                      <span className="font-semibold text-black text-right">
+                        {resolvedCustomerTaxOffice}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium text-black shrink-0">Müşteri VKN/TCKN</span>
+                    <span className="font-semibold text-black text-right">
+                      {resolvedCustomerTaxNumber || '11111111111'}
+                    </span>
+                  </div>
+                  {resolvedCustomerAddress && (
+                    <div className="flex justify-between gap-2">
+                      <span className="font-medium text-black shrink-0">Müşteri Adres</span>
+                      <span className="font-medium text-black text-right break-words max-w-[215px]">
+                        {resolvedCustomerAddress}
+                      </span>
+                    </div>
+                  )}
+                  {orderRepLabel && orderRepLabel !== '-' && (
+                    <div className="flex justify-between gap-2">
+                      <span className="font-medium text-black shrink-0">Plasiyer</span>
+                      <span className="font-semibold text-black text-right">{orderRepLabel}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Stok ve Tutar Kalemleri (Görsel-1 Formatı) */}
+                <div className="py-2 border-b border-black space-y-2 text-black">
+                  {normalizedOrderCalc.items.map(({ item: it, lineInclVat }, idx) => {
+                    const unitLabel = (it.unit || 'Adet').trim();
+                    const rawDisc = Number(it.discountPercent || 0);
+                    const safeDisc = rawDisc > 0 && rawDisc < 100 ? rawDisc : 0;
+                    const unitPriceVal = it.isGift ? it.originalUnitPrice || it.unitPrice : it.unitPrice;
+                    return (
+                      <div key={idx} className="space-y-0.5">
+                        <div className="text-[10px] font-medium text-black pl-1">
+                          {it.quantity} {unitLabel} x {fmtTrNum(unitPriceVal)} TL/{unitLabel}
+                          {it.isGift
+                            ? ' (BEDELSİZ HEDİYE)'
+                            : safeDisc > 0
+                            ? ` (İsk: %${safeDisc.toLocaleString('tr-TR', { maximumFractionDigits: 2 })})`
+                            : ''}
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2 text-[11.5px]">
+                          <span className="font-semibold text-black break-words flex-1 pr-1">
+                            {it.productName}
+                          </span>
+                          <span className="font-medium text-black shrink-0 w-10 text-center">
+                            %{Number(it.vatRate ?? 20)}
+                          </span>
+                          <span className="font-semibold text-black shrink-0 min-w-[68px] text-right">
+                            {it.isGift ? '0,00' : fmtTrNum(lineInclVat)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* 5. Toplam KDV ve Genel Toplam */}
+                <div className="py-2 border-b border-black space-y-1 text-[11.5px] text-black">
+                  {(orderDiscountAmount > 0 || Number(orderData.campaignDiscount || 0) > 0) && (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="font-medium">ARA TOPLAM</span>
+                        <span className="font-semibold">{fmtTrNum(orderSubtotal)} TL</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="font-medium">TOPLAM İSKONTO</span>
+                        <span className="font-semibold">
+                          -{fmtTrNum(orderDiscountAmount + Number(orderData.campaignDiscount || 0))} TL
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="font-medium">TOPLAM KDV</span>
+                    <span className="font-semibold">{fmtTrNum(orderEffectiveVat)} TL</span>
+                  </div>
+                  <div className="flex justify-between text-[13px] font-extrabold pt-0.5">
+                    <span>TOPLAM</span>
+                    <span>{fmtTrNum(orderEffectiveGrandTotal)} TL</span>
+                  </div>
+                </div>
+
+                {/* 6. KDV Oranı Dağılım Tablosu */}
+                {invoiceVatBreakdownRows.length > 0 && (
+                  <div className="py-2 border-b border-black text-[11px] text-black space-y-1">
+                    <div className="grid grid-cols-3 font-medium">
+                      <span className="text-left">KDV Oranı</span>
+                      <span className="text-right pr-3">KDV</span>
+                      <span className="text-right">Toplam</span>
+                    </div>
+                    {invoiceVatBreakdownRows.map((vr) => (
+                      <div key={vr.rate} className="grid grid-cols-3 font-medium">
+                        <span className="text-left">%{vr.rate}</span>
+                        <span className="text-right pr-3">{fmtTrNum(vr.vat)}</span>
+                        <span className="text-right">{fmtTrNum(vr.incl)} TL</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* 7. Ödeme / Cari Hesap Satırı */}
+                <div className="py-2 text-[11.5px] font-bold text-black flex justify-between">
+                  <span>{resolvedCustomerCode ? 'Açık Hesap (Cari)' : 'Nakit'}</span>
+                  <span>{fmtTrNum(orderEffectiveGrandTotal)} TL</span>
+                </div>
+
+                {/* 8. Alt Belge No ve POLATLAR YAZILIM (Görsel-3 kısmı çıkarıldı) */}
+                <div className="pt-2.5 mt-1 border-t border-black space-y-2 text-left text-black">
+                  <div className="text-[11px] font-medium tracking-wide">
+                    {orderData.erp12DocNo || orderData.invoiceNo || orderData.tempId}
+                  </div>
+                  <div className="text-[14px] font-extrabold uppercase tracking-wide text-black">
+                    POLATLAR YAZILIM
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
             {/* Firma Başlığı */}
             <div className="text-center pb-3 border-b-2 border-dashed border-black space-y-0.5">
               <div className="flex justify-center mb-1">
@@ -965,12 +1418,11 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             {/* Belge Türü Başlığı */}
             <div className="text-center py-2.5 my-1 border-b-2 border-dashed border-black">
               <span className="font-black text-xs uppercase tracking-wider px-2.5 py-1 border-2 border-black text-black inline-block">
-                {slipType === 'order' ? (orderData?.saleType === 'hot' ? '🔥 SICAK SATIŞ TESLİM FİŞİ' : 'SİPARİŞ BİLGİ FİŞİ') :
-                 slipType === 'collection' ? 'TAHSİLAT MAKBUZU' :
-                 slipType === 'return' ? 'SAHA İADE / DEĞİŞİM FİŞİ' :
-                 slipType === 'van_loading' ? 'ARAÇ MAL YÜKLEME TRANSFER FİŞİ' :
-                 slipType === 'van_audit' ? 'ARAÇ GÜN SONU SAYIM TUTANAĞI' :
-                 'GÜN SONU Z RAPORU'}
+                {slipType === 'order'
+                  ? orderData?.saleType === 'hot' && orderData?.documentType !== 'receipt'
+                    ? '🔥 SICAK SATIŞ TESLİM FİŞİ'
+                    : documentBoxTitle
+                  : documentBoxTitle}
               </span>
             </div>
 
@@ -996,15 +1448,15 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   )}
                   <div className="flex justify-between gap-2">
                     <span className="font-bold text-black shrink-0">TARİH/SAAT:</span>
-                    <span className="font-bold text-black text-right">{nowFormatted}</span>
+                    <span className="font-bold text-black text-right">{orderDateTimeFormatted}</span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="font-bold text-black shrink-0">MÜŞTERİ:</span>
-                    <span className="font-black text-black text-right break-words">{orderData.customerName}</span>
+                    <span className="font-black text-black text-right break-words">{resolvedCustomerName}</span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="font-bold text-black shrink-0">CARİ KOD:</span>
-                    <span className="font-bold text-black text-right">{orderData.customerCode}</span>
+                    <span className="font-bold text-black text-right">{resolvedCustomerCode || '-'}</span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="font-bold text-black shrink-0">İSKONTO ORANI:</span>
@@ -1013,12 +1465,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   <div className="flex justify-between gap-2">
                     <span className="font-bold text-black shrink-0">PLASİYER:</span>
                     <span className="font-bold text-black text-right">
-                      {orderData.salesRepName?.trim() ||
-                        (orderData.salesRepCode && orderData.salesRepCode !== '0'
-                          ? currentUser?.code === orderData.salesRepCode && currentUser?.name
-                            ? `${currentUser.name} (${orderData.salesRepCode})`
-                            : orderData.salesRepCode
-                          : currentUser?.name || salesRep.name || '-')}
+                      {orderRepLabel}
                     </span>
                   </div>
                 </>
@@ -1510,6 +1957,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
               <p className="font-bold text-black">Fatura ve resmi sevk irsaliyesi yerine geçmez.</p>
               <p className="text-[8px] font-bold text-black">Polatlar Yazılım</p>
             </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -1588,7 +2037,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             ) : (
               <>
                 <Printer className="w-4 h-4" />
-                <span>Yazdır / Fiş Çıkar</span>
+                <span>{isInvoiceSlip ? 'Yazdır / Fatura Çıkar' : 'Yazdır / Fiş Çıkar'}</span>
               </>
             )}
           </button>

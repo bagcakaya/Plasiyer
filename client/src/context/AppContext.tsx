@@ -112,7 +112,13 @@ interface AppContextType {
     deliveryDate?: string,
     notes?: string,
     documentType?: 'order' | 'receipt' | 'invoice'
-  ) => Promise<{ success: boolean; orderId?: number; erp12DocNo?: string; error?: string }>;
+  ) => Promise<{
+    success: boolean;
+    orderId?: number;
+    erp12DocNo?: string;
+    savedOrder?: Order;
+    error?: string;
+  }>;
   
   // Navigation / Tab
   activeTab: 'customers' | 'catalog' | 'cart' | 'orders' | 'routes' | 'settings' | 'van_stock';
@@ -2036,12 +2042,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : '');
       const activeRepName = (currentUser?.name || salesRep.name || '').trim();
 
+      const customerLoc = [activeCust?.district, activeCust?.city].filter(Boolean).join(' / ');
+      const customerFullAddress = [activeCust?.address, customerLoc].filter(Boolean).join(' • ');
+
       const newOrder: Order = {
         tempId,
         documentType,
         customerId: activeCust?.id || '',
         customerCode: activeCust?.code || '',
         customerName: activeCust?.name || 'PERAKENDE SATIŞ',
+        customerTaxNumber: activeCust?.taxNumber || undefined,
+        customerTaxOffice: activeCust?.taxOffice || undefined,
+        customerAddress: customerFullAddress || undefined,
         salesRepCode: activeRepCode,
         salesRepName: activeRepName || undefined,
         orderDate: now.toISOString(),
@@ -2076,6 +2088,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // FİŞ OLUŞTUR veya FATURA OLUŞTUR: Sadece ERP12'ye gönder (Plasiyer yerel siparişlerine kaydetme)
       if (isDirectErpDoc) {
         const erpRes = await apiService.sendOrder(serverConfig, newOrder);
+        const resolvedDocNo = erpRes.docNo || tempId;
+        const completedOrder: Order = {
+          ...newOrder,
+          erp12DocNo: resolvedDocNo,
+          ...(documentType === 'invoice' ? { invoiceNo: resolvedDocNo } : {}),
+          status: 'synced',
+          syncedAt: new Date().toISOString(),
+        };
 
         if (activeCust?.id) {
           const cust = await db.customers.get(activeCust.id);
@@ -2094,7 +2114,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         return {
           success: true,
-          erp12DocNo: erpRes.docNo || tempId,
+          erp12DocNo: resolvedDocNo,
+          savedOrder: completedOrder,
         };
       }
 
@@ -2114,7 +2135,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      return { success: true, orderId };
+      const freshSaved = (await db.orders.get(orderId)) || { ...newOrder, id: orderId };
+      return {
+        success: true,
+        orderId,
+        erp12DocNo: freshSaved.erp12DocNo,
+        savedOrder: freshSaved,
+      };
     } catch (err: any) {
       return { success: false, error: err.message || 'İşlem kaydedilirken bir hata oluştu.' };
     }

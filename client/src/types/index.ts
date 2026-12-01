@@ -105,6 +105,9 @@ export interface Order {
   customerId: string;
   customerCode: string;
   customerName: string;
+  customerTaxNumber?: string;
+  customerTaxOffice?: string;
+  customerAddress?: string;
   salesRepCode: string;
   salesRepName?: string;
   orderDate: string; // ISO
@@ -233,6 +236,9 @@ export interface CollectionRecord {
   customerId: string;
   customerCode: string;
   customerName: string;
+  customerTaxNumber?: string;
+  customerTaxOffice?: string;
+  customerAddress?: string;
   salesRepCode: string;
   salesRepName?: string;
   amount: number;
@@ -387,6 +393,9 @@ export interface VisitRecord {
   customerId: string;
   customerCode: string;
   customerName: string;
+  customerTaxNumber?: string;
+  customerTaxOffice?: string;
+  customerAddress?: string;
   salesRepCode: string;
   visitDate: string; // YYYY-MM-DD
   dayOfWeek: number; // 1: Pazartesi .. 6: Cumartesi
@@ -461,6 +470,9 @@ export interface ReturnRecord {
   customerId: string;
   customerCode: string;
   customerName: string;
+  customerTaxNumber?: string;
+  customerTaxOffice?: string;
+  customerAddress?: string;
   salesRepCode: string;
   salesRepName?: string;
   items: ReturnItem[];

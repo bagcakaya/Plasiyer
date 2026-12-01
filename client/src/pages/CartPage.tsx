@@ -281,6 +281,8 @@ export const CartPage: React.FC = () => {
       return;
     }
 
+    const previousCustomerBalance = activeCustomer?.balance || 0;
+
     setIsSubmitting(true);
     setSubmittingDocType(docType);
     setErrorMessage(null);
@@ -290,10 +292,22 @@ export const CartPage: React.FC = () => {
     setSubmittingDocType(null);
 
     if (result.success) {
-      let savedOrder: Order | null = null;
-      if (docType === 'order' && result.orderId) {
+      let savedOrder: Order | null = result.savedOrder || null;
+      if (!savedOrder && result.orderId) {
         savedOrder = (await db.orders.get(result.orderId)) || null;
       }
+      setOrderNotes('');
+
+      // Fatura Oluştur (Görsel-1) veya Fiş Oluştur (Görsel-4) dendiğinde doğrudan ilgili belge önizlemesini ekranda aç
+      if ((docType === 'invoice' || docType === 'receipt') && savedOrder) {
+        openPrintSlip({
+          type: 'order',
+          orderData: savedOrder,
+          customerPreviousBalance: previousCustomerBalance,
+        });
+        return;
+      }
+
       setOrderSuccessModal({
         show: true,
         orderId: result.orderId,
@@ -301,7 +315,6 @@ export const CartPage: React.FC = () => {
         savedOrder,
         docType,
       });
-      setOrderNotes('');
     } else {
       setErrorMessage(result.error || 'İşlem kaydedilirken bir hata oluştu.');
     }

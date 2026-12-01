@@ -1,15 +1,38 @@
 export interface ReceiptExportPayload {
   printerName?: string;
   paperWidth?: '58mm' | '80mm';
+  layoutType?: 'standard' | 'invoice';
   issuer: {
     mainTitle: string;
     subTitle?: string;
     addressLine?: string;
+    cityCountryLine?: string;
     phoneLine?: string;
     taxLine?: string;
   };
   documentTitle: string;
+  invoiceHeader?: {
+    title: string;
+    subtitle: string;
+  };
   metaRows: Array<{ label: string; value: string; boxed?: boolean }>;
+  invoiceItems?: Array<{
+    topLine: string;
+    name: string;
+    vatText: string;
+    totalText: string;
+  }>;
+  vatBreakdown?: Array<{
+    rateText: string;
+    vatText: string;
+    totalText: string;
+  }>;
+  paymentLine?: {
+    label: string;
+    value: string;
+  };
+  docRefCode?: string;
+  bottomBrandText?: string;
   table?: {
     columns: Array<{ header: string; align: 'left' | 'center' | 'right'; widthRatio: number }>;
     rows: Array<{ cells: string[]; subText?: string }>;
@@ -550,19 +573,339 @@ function executeReceiptPass(
   return y + 24;
 }
 
+function drawArcText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  cy: number,
+  radius: number,
+  startAngle: number,
+  endAngle: number,
+  bottomSide = false
+) {
+  const chars = Array.from(text);
+  if (chars.length === 0) return;
+  const step = chars.length > 1 ? (endAngle - startAngle) / (chars.length - 1) : 0;
+  ctx.save();
+  ctx.fillStyle = '#000000';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  chars.forEach((ch, i) => {
+    const angle = startAngle + step * i;
+    const x = cx + Math.cos(angle) * radius;
+    const y = cy + Math.sin(angle) * radius;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(bottomSide ? angle - Math.PI / 2 : angle + Math.PI / 2);
+    ctx.fillText(ch, 0, 0);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+function drawGibEmblem(ctx: CanvasRenderingContext2D, leftX: number, topY: number, size = 142) {
+  const r = size / 2;
+  const cx = leftX + r;
+  const cy = topY + r;
+
+  ctx.save();
+  ctx.strokeStyle = '#000000';
+  ctx.fillStyle = '#000000';
+
+  // Dış ve iç çemberler
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 2, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 22, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Çember içi yazılar
+  ctx.font = '800 9px Arial, Helvetica, sans-serif';
+  drawArcText(
+    ctx,
+    'T.C. Hazine ve Maliye Bakanlığı',
+    cx,
+    cy,
+    r - 12,
+    -Math.PI * 0.92,
+    -Math.PI * 0.08,
+    false
+  );
+  drawArcText(
+    ctx,
+    'Gelir İdaresi Başkanlığı',
+    cx,
+    cy,
+    r - 12,
+    Math.PI * 0.85,
+    Math.PI * 0.15,
+    true
+  );
+
+  // Merkez stilize "Gi" amblemi
+  ctx.font = 'italic 900 54px Georgia, "Times New Roman", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('Gi', cx - 2, cy + 3);
+
+  ctx.restore();
+}
+
+function executeInvoicePass(
+  ctx: CanvasRenderingContext2D,
+  payload: ReceiptExportPayload,
+  canvasWidth: number,
+  draw: boolean
+): number {
+  const padX = 34;
+  const contentW = canvasWidth - padX * 2;
+  const left = padX;
+  const right = padX + contentW;
+  const centerX = canvasWidth / 2;
+  const fontBase = 'Arial, Helvetica, sans-serif';
+
+  let y = 32;
+
+  if (draw) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvasWidth, ctx.canvas.height);
+    ctx.fillStyle = '#000000';
+    ctx.textBaseline = 'top';
+  }
+
+  // 1. Üst Merkez Firma Bilgileri
+  if (payload.issuer?.mainTitle) {
+    ctx.font = `800 25px ${fontBase}`;
+    const lines = wrapTextLines(ctx, payload.issuer.mainTitle, contentW);
+    for (const ln of lines) {
+      if (draw) {
+        ctx.textAlign = 'center';
+        ctx.fillText(ln, centerX, y);
+      }
+      y += 30;
+    }
+  }
+
+  if (payload.issuer?.subTitle) {
+    ctx.font = `700 19px ${fontBase}`;
+    const lines = wrapTextLines(ctx, payload.issuer.subTitle, contentW);
+    for (const ln of lines) {
+      if (draw) {
+        ctx.textAlign = 'center';
+        ctx.fillText(ln, centerX, y);
+      }
+      y += 24;
+    }
+  }
+
+  for (const metaLine of [
+    payload.issuer?.addressLine,
+    payload.issuer?.cityCountryLine,
+    payload.issuer?.taxLine,
+  ]) {
+    if (!metaLine) continue;
+    ctx.font = `500 18px ${fontBase}`;
+    const lines = wrapTextLines(ctx, metaLine, contentW);
+    for (const ln of lines) {
+      if (draw) {
+        ctx.textAlign = 'center';
+        ctx.fillText(ln, centerX, y);
+      }
+      y += 24;
+    }
+  }
+
+  y += 14;
+
+  // 2. GİB Amblemi (Solda) + E-ARŞİV FATURA Başlığı (Sağda)
+  const sealSize = 142;
+  if (draw) {
+    drawGibEmblem(ctx, left, y, sealSize);
+    const headerTitle = payload.invoiceHeader?.title || 'E-ARŞİV FATURA';
+    const headerSub = payload.invoiceHeader?.subtitle || "GMU-507 Tebliği'ne uygundur.";
+    ctx.textAlign = 'right';
+    ctx.font = `800 24px ${fontBase}`;
+    ctx.fillText(headerTitle, right, y + 66);
+    ctx.font = `500 18px ${fontBase}`;
+    ctx.fillText(headerSub, right, y + 98);
+  }
+  y += sealSize + 18;
+
+  // 3. Fatura ve Cari Bilgileri
+  for (const row of payload.metaRows || []) {
+    ctx.font = `500 19px ${fontBase}`;
+    const labelW = ctx.measureText(row.label).width;
+    const maxValW = Math.max(180, contentW - labelW - 20);
+    ctx.font = `600 19px ${fontBase}`;
+    const valLines = wrapTextLines(ctx, row.value, maxValW);
+
+    if (draw) {
+      ctx.font = `500 19px ${fontBase}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(row.label, left, y);
+
+      ctx.font = `600 19px ${fontBase}`;
+      ctx.textAlign = 'right';
+      valLines.forEach((ln, idx) => {
+        ctx.fillText(ln, right, y + idx * 23);
+      });
+    }
+    y += Math.max(27, valLines.length * 23 + 4);
+  }
+
+  y += 6;
+  if (draw) drawSolidLine(ctx, left, right, y, 1.5);
+  y += 12;
+
+  // 4. Stok ve Tutar Kalemleri (Görsel-1 Formatı)
+  const nameMaxW = Math.round(contentW * 0.60);
+  const vatColX = left + Math.round(contentW * 0.72);
+  for (const it of payload.invoiceItems || []) {
+    ctx.font = `500 16px ${fontBase}`;
+    const topLines = wrapTextLines(ctx, it.topLine, contentW);
+    if (draw) {
+      ctx.textAlign = 'left';
+      topLines.forEach((ln, idx) => {
+        ctx.fillText(ln, left + 4, y + idx * 20);
+      });
+    }
+    y += topLines.length * 20 + 2;
+
+    ctx.font = `600 20px ${fontBase}`;
+    const nameLines = wrapTextLines(ctx, it.name, nameMaxW);
+    if (draw) {
+      ctx.textAlign = 'left';
+      nameLines.forEach((ln, idx) => {
+        ctx.fillText(ln, left, y + idx * 24);
+      });
+      ctx.font = `500 20px ${fontBase}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(it.vatText, vatColX, y);
+
+      ctx.font = `600 20px ${fontBase}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(it.totalText, right, y);
+    }
+    y += Math.max(28, nameLines.length * 24 + 6);
+  }
+
+  y += 4;
+  if (draw) drawSolidLine(ctx, left, right, y, 1.5);
+  y += 12;
+
+  // 5. Toplamlar (TOPLAM KDV & TOPLAM)
+  for (const tot of payload.totals || []) {
+    if (tot.isGrandTotal) {
+      y += 2;
+      if (draw) {
+        ctx.font = `800 23px ${fontBase}`;
+        ctx.textAlign = 'left';
+        ctx.fillText(tot.label, left, y);
+        ctx.textAlign = 'right';
+        ctx.fillText(tot.value, right, y);
+      }
+      y += 32;
+    } else {
+      if (draw) {
+        ctx.font = `500 20px ${fontBase}`;
+        ctx.textAlign = 'left';
+        ctx.fillText(tot.label, left, y);
+        ctx.font = `600 20px ${fontBase}`;
+        ctx.textAlign = 'right';
+        ctx.fillText(tot.value, right, y);
+      }
+      y += 28;
+    }
+  }
+
+  y += 4;
+  if (draw) drawSolidLine(ctx, left, right, y, 1.5);
+  y += 12;
+
+  // 6. KDV Oranı Dağılım Tablosu
+  if (payload.vatBreakdown && payload.vatBreakdown.length > 0) {
+    const kdvValX = left + Math.round(contentW * 0.68);
+    if (draw) {
+      ctx.font = `500 19px ${fontBase}`;
+      ctx.textAlign = 'left';
+      ctx.fillText('KDV Oranı', left, y);
+      ctx.textAlign = 'right';
+      ctx.fillText('KDV', kdvValX, y);
+      ctx.fillText('Toplam', right, y);
+    }
+    y += 26;
+
+    for (const vr of payload.vatBreakdown) {
+      if (draw) {
+        ctx.font = `500 19px ${fontBase}`;
+        ctx.textAlign = 'left';
+        ctx.fillText(vr.rateText, left, y);
+        ctx.textAlign = 'right';
+        ctx.fillText(vr.vatText, kdvValX, y);
+        ctx.fillText(vr.totalText, right, y);
+      }
+      y += 26;
+    }
+
+    y += 4;
+    if (draw) drawSolidLine(ctx, left, right, y, 1.5);
+    y += 12;
+  }
+
+  // 7. Ödeme / Cari Satırı
+  if (payload.paymentLine) {
+    if (draw) {
+      ctx.font = `700 20px ${fontBase}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(payload.paymentLine.label, left, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(payload.paymentLine.value, right, y);
+    }
+    y += 32;
+  }
+
+  // 8. Alt Belge Referans No ve POLATLAR YAZILIM (Görsel-3 kısmı çıkarıldı)
+  y += 10;
+  if (draw) drawSolidLine(ctx, left, right, y, 1.2);
+  y += 14;
+
+  if (payload.docRefCode) {
+    if (draw) {
+      ctx.font = `500 19px ${fontBase}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(payload.docRefCode, left, y);
+    }
+    y += 30;
+  }
+
+  if (draw) {
+    ctx.font = `800 24px ${fontBase}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(payload.bottomBrandText || 'POLATLAR YAZILIM', left, y);
+  }
+  y += 34;
+
+  return y + 20;
+}
+
 export function renderReceiptToCanvas(payload: ReceiptExportPayload): HTMLCanvasElement {
   const canvasWidth = 720;
   const measureCanvas = document.createElement('canvas');
   measureCanvas.width = canvasWidth;
   measureCanvas.height = 200;
   const measureCtx = measureCanvas.getContext('2d')!;
-  const totalHeight = Math.max(400, Math.ceil(executeReceiptPass(measureCtx, payload, canvasWidth, false)));
+  const passFn = payload.layoutType === 'invoice' ? executeInvoicePass : executeReceiptPass;
+  const totalHeight = Math.max(400, Math.ceil(passFn(measureCtx, payload, canvasWidth, false)));
 
   const canvas = document.createElement('canvas');
   canvas.width = canvasWidth;
   canvas.height = totalHeight;
   const ctx = canvas.getContext('2d')!;
-  executeReceiptPass(ctx, payload, canvasWidth, true);
+  passFn(ctx, payload, canvasWidth, true);
   return canvas;
 }
 

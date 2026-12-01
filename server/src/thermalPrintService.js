@@ -128,6 +128,204 @@ function Invoke-ReceiptLayout {
   $centerX = $left + ($width / 2.0)
   $y = 6.0
 
+  if ($data.layoutType -eq "invoice") {
+    # 1. Üst Firma Bilgileri (Görsel-1 Düzeni)
+    if ($data.issuer) {
+      if ($data.issuer.mainTitle) {
+        $txt = [string]$data.issuer.mainTitle
+        $sz = $g.MeasureString($txt, $fCompanyTitle, [int]$width, $sfCenter)
+        if ($draw) {
+          $rect = New-Object System.Drawing.RectangleF($left, $y, $width, ($sz.Height + 4.0))
+          $g.DrawString($txt, $fCompanyTitle, $brushBlack, $rect, $sfCenter)
+        }
+        $y += $sz.Height + 1.5
+      }
+      if ($data.issuer.subTitle) {
+        $txt = [string]$data.issuer.subTitle
+        $sz = $g.MeasureString($txt, $fCompanySub, [int]$width, $sfCenter)
+        if ($draw) {
+          $rect = New-Object System.Drawing.RectangleF($left, $y, $width, ($sz.Height + 4.0))
+          $g.DrawString($txt, $fCompanySub, $brushBlack, $rect, $sfCenter)
+        }
+        $y += $sz.Height + 1.5
+      }
+      foreach ($metaLine in @($data.issuer.addressLine, $data.issuer.cityCountryLine, $data.issuer.taxLine)) {
+        if ($metaLine) {
+          $txt = [string]$metaLine
+          $sz = $g.MeasureString($txt, $fCompanyMeta, [int]$width, $sfCenter)
+          if ($draw) {
+            $rect = New-Object System.Drawing.RectangleF($left, $y, $width, ($sz.Height + 4.0))
+            $g.DrawString($txt, $fCompanyMeta, $brushBlack, $rect, $sfCenter)
+          }
+          $y += $sz.Height + 1.0
+        }
+      }
+    }
+
+    $y += 4.0
+
+    # 2. GİB Amblemi (Sol) + E-ARŞİV FATURA Başlığı (Sağ)
+    $sealSize = 48.0
+    if ($draw) {
+      $g.DrawEllipse($penSolid, [float]$left, [float]$y, [float]$sealSize, [float]$sealSize)
+      $g.DrawEllipse($penDot, [float]($left + 6.0), [float]($y + 6.0), [float]($sealSize - 12.0), [float]($sealSize - 12.0))
+      $fGib = New-Object System.Drawing.Font("Georgia", 15.0, ([System.Drawing.FontStyle]::Bold -bor [System.Drawing.FontStyle]::Italic))
+      $gibRect = New-Object System.Drawing.RectangleF($left, ($y + 11.0), $sealSize, 28.0)
+      $g.DrawString("Gi", $fGib, $brushBlack, $gibRect, $sfCenter)
+      $fGib.Dispose()
+
+      $invTitle = if ($data.invoiceHeader -and $data.invoiceHeader.title) { [string]$data.invoiceHeader.title } else { "E-ARŞİV FATURA" }
+      $invSub = if ($data.invoiceHeader -and $data.invoiceHeader.subtitle) { [string]$data.invoiceHeader.subtitle } else { "GMU-507 Tebliği'ne uygundur." }
+      $tRect = New-Object System.Drawing.RectangleF(($left + 52.0), ($y + 14.0), ($width - 52.0), 18.0)
+      $sRect = New-Object System.Drawing.RectangleF(($left + 52.0), ($y + 29.0), ($width - 52.0), 16.0)
+      $g.DrawString($invTitle, $fDocTitle, $brushBlack, $tRect, $sfRight)
+      $g.DrawString($invSub, $fCompanyMeta, $brushBlack, $sRect, $sfRight)
+    }
+    $y += $sealSize + 5.0
+
+    # 3. Fatura ve Cari Bilgileri
+    if ($data.metaRows) {
+      foreach ($row in $data.metaRows) {
+        $lbl = [string]$row.label
+        $val = [string]$row.value
+        $lblSz = $g.MeasureString($lbl, $fMetaLabel)
+        $valMaxW = [Math]::Max(130.0, ($width - $lblSz.Width - 4.0))
+        $valSz = $g.MeasureString($val, $fMetaVal, [int]$valMaxW, $sfRight)
+        $rowH = [Math]::Max($lblSz.Height, $valSz.Height)
+        if ($draw) {
+          $g.DrawString($lbl, $fMetaLabel, $brushBlack, [float]$left, [float]$y)
+          $vRect = New-Object System.Drawing.RectangleF(($right - $valMaxW), $y, $valMaxW, ($valSz.Height + 4.0))
+          $g.DrawString($val, $fMetaVal, $brushBlack, $vRect, $sfRight)
+        }
+        $y += $rowH + 2.0
+      }
+    }
+
+    $y += 2.5
+    if ($draw) { $g.DrawLine($penSolid, $left, $y, $right, $y) }
+    $y += 4.0
+
+    # 4. Stok ve Tutar Kalemleri
+    if ($data.invoiceItems) {
+      $nameW = [float]($width * 0.58)
+      $vatX = [float]($left + ($width * 0.62))
+      $vatW = [float]($width * 0.14)
+      foreach ($it in $data.invoiceItems) {
+        $topLine = [string]$it.topLine
+        $topSz = $g.MeasureString($topLine, $fTableSub, [int]$width, $sfLeft)
+        if ($draw) {
+          $tpRect = New-Object System.Drawing.RectangleF(($left + 2.0), $y, ($width - 2.0), ($topSz.Height + 3.0))
+          $g.DrawString($topLine, $fTableSub, $brushBlack, $tpRect, $sfLeft)
+        }
+        $y += $topSz.Height + 1.0
+
+        $nm = [string]$it.name
+        $vt = [string]$it.vatText
+        $tt = [string]$it.totalText
+        $nmSz = $g.MeasureString($nm, $fTableCell, [int]$nameW, $sfLeft)
+        if ($draw) {
+          $nmRect = New-Object System.Drawing.RectangleF($left, $y, $nameW, ($nmSz.Height + 4.0))
+          $vtRect = New-Object System.Drawing.RectangleF($vatX, $y, $vatW, ($nmSz.Height + 4.0))
+          $ttRect = New-Object System.Drawing.RectangleF($left, $y, $width, ($nmSz.Height + 4.0))
+          $g.DrawString($nm, $fTableCell, $brushBlack, $nmRect, $sfLeft)
+          $g.DrawString($vt, $fTableCell, $brushBlack, $vtRect, $sfCenterNoWrap)
+          $g.DrawString($tt, $fTableCell, $brushBlack, $ttRect, $sfRightNoWrap)
+        }
+        $y += $nmSz.Height + 3.0
+      }
+    }
+
+    $y += 2.0
+    if ($draw) { $g.DrawLine($penSolid, $left, $y, $right, $y) }
+    $y += 4.0
+
+    # 5. Toplamlar
+    if ($data.totals) {
+      foreach ($tRow in $data.totals) {
+        $lbl = [string]$tRow.label
+        $val = [string]$tRow.value
+        $fontUse = if ($tRow.isGrandTotal) { $fGrandTotal } else { $fTotalRow }
+        $sz = $g.MeasureString($lbl, $fontUse)
+        if ($draw) {
+          $g.DrawString($lbl, $fontUse, $brushBlack, [float]$left, [float]$y)
+          $vRect = New-Object System.Drawing.RectangleF($left, $y, $width, ($sz.Height + 4.0))
+          $g.DrawString($val, $fontUse, $brushBlack, $vRect, $sfRightNoWrap)
+        }
+        $y += $sz.Height + 2.5
+      }
+    }
+
+    $y += 2.0
+    if ($draw) { $g.DrawLine($penSolid, $left, $y, $right, $y) }
+    $y += 4.0
+
+    # 6. KDV Oranı Dağılım Tablosu
+    if ($data.vatBreakdown -and $data.vatBreakdown.Count -gt 0) {
+      $kdvRight = [float]($left + ($width * 0.68))
+      $hSz = $g.MeasureString("KDV Oranı", $fTableHead)
+      if ($draw) {
+        $g.DrawString("KDV Oranı", $fTableHead, $brushBlack, [float]$left, [float]$y)
+        $kRect = New-Object System.Drawing.RectangleF($left, $y, ($kdvRight - $left), ($hSz.Height + 3.0))
+        $tRect = New-Object System.Drawing.RectangleF($left, $y, $width, ($hSz.Height + 3.0))
+        $g.DrawString("KDV", $fTableHead, $brushBlack, $kRect, $sfRightNoWrap)
+        $g.DrawString("Toplam", $fTableHead, $brushBlack, $tRect, $sfRightNoWrap)
+      }
+      $y += $hSz.Height + 2.0
+
+      foreach ($vr in $data.vatBreakdown) {
+        $rSz = $g.MeasureString([string]$vr.rateText, $fTableCell)
+        if ($draw) {
+          $g.DrawString([string]$vr.rateText, $fTableCell, $brushBlack, [float]$left, [float]$y)
+          $kRect = New-Object System.Drawing.RectangleF($left, $y, ($kdvRight - $left), ($rSz.Height + 3.0))
+          $tRect = New-Object System.Drawing.RectangleF($left, $y, $width, ($rSz.Height + 3.0))
+          $g.DrawString([string]$vr.vatText, $fTableCell, $brushBlack, $kRect, $sfRightNoWrap)
+          $g.DrawString([string]$vr.totalText, $fTableCell, $brushBlack, $tRect, $sfRightNoWrap)
+        }
+        $y += $rSz.Height + 2.0
+      }
+
+      $y += 2.0
+      if ($draw) { $g.DrawLine($penSolid, $left, $y, $right, $y) }
+      $y += 4.0
+    }
+
+    # 7. Ödeme / Cari Satırı
+    if ($data.paymentLine) {
+      $pLbl = [string]$data.paymentLine.label
+      $pVal = [string]$data.paymentLine.value
+      $pSz = $g.MeasureString($pLbl, $fTotalRow)
+      if ($draw) {
+        $g.DrawString($pLbl, $fTotalRow, $brushBlack, [float]$left, [float]$y)
+        $pRect = New-Object System.Drawing.RectangleF($left, $y, $width, ($pSz.Height + 4.0))
+        $g.DrawString($pVal, $fTotalRow, $brushBlack, $pRect, $sfRightNoWrap)
+      }
+      $y += $pSz.Height + 4.0
+    }
+
+    # 8. Alt Belge No ve POLATLAR YAZILIM (Görsel-3 kısmı çıkarıldı)
+    $y += 2.0
+    if ($draw) { $g.DrawLine($penSolid, $left, $y, $right, $y) }
+    $y += 4.0
+
+    if ($data.docRefCode) {
+      $refTxt = [string]$data.docRefCode
+      $refSz = $g.MeasureString($refTxt, $fMetaLabel)
+      if ($draw) {
+        $g.DrawString($refTxt, $fMetaLabel, $brushBlack, [float]$left, [float]$y)
+      }
+      $y += $refSz.Height + 3.0
+    }
+
+    $brandTxt = if ($data.bottomBrandText) { [string]$data.bottomBrandText } else { "POLATLAR YAZILIM" }
+    $bSz = $g.MeasureString($brandTxt, $fCompanyTitle)
+    if ($draw) {
+      $g.DrawString($brandTxt, $fCompanyTitle, $brushBlack, [float]$left, [float]$y)
+    }
+    $y += $bSz.Height + 4.0
+
+    return [int][Math]::Ceiling($y + 12.0)
+  }
+
   # 1. Bina İkonu (Üst Merkez)
   $iconW = 22.0
   $iconH = 18.0

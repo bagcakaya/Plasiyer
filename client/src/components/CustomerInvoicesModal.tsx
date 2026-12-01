@@ -6,7 +6,8 @@ import {
   FileCheck, 
   Search, 
   AlertTriangle, 
-  Plus
+  Plus,
+  Printer
 } from 'lucide-react';
 import type { Customer } from '../types';
 import { useApp } from '../context/AppContext';
@@ -24,7 +25,7 @@ export const CustomerInvoicesModal: React.FC<CustomerInvoicesModalProps> = ({
   onClose,
   onStartOrder,
 }) => {
-  const { companyIssuer } = useApp();
+  const { companyIssuer, openPrintSlip, salesRep } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unpaid' | 'overdue' | 'paid'>('all');
   const [expandedInvoiceId, setExpandedInvoiceId] = useState<string | null>(null);
@@ -293,6 +294,56 @@ export const CustomerInvoicesModal: React.FC<CustomerInvoicesModalProps> = ({
                         <div className="flex justify-between text-slate-900 dark:text-white font-extrabold text-sm pt-1 border-t border-slate-200 dark:border-slate-800">
                           <span>Genel Toplam:</span>
                           <span className="text-indigo-600 dark:text-indigo-400">{formatCurrency(inv.grandTotal)}</span>
+                        </div>
+                        <div className="pt-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              openPrintSlip({
+                                type: 'order',
+                                orderData: {
+                                  id: 9998,
+                                  tempId: inv.invoiceNo,
+                                  documentType: 'invoice',
+                                  erp12DocNo: inv.invoiceNo,
+                                  invoiceNo: inv.invoiceNo,
+                                  invoiceStatus: 'invoiced',
+                                  customerId: customer.id,
+                                  customerCode: customer.code,
+                                  customerName: customer.name,
+                                  customerTaxNumber: customer.taxNumber,
+                                  customerTaxOffice: customer.taxOffice,
+                                  customerAddress: [customer.address, [customer.district, customer.city].filter(Boolean).join(' / ')].filter(Boolean).join(' • '),
+                                  salesRepCode: customer.salesRepCode && customer.salesRepCode !== '0' ? customer.salesRepCode : salesRep.code,
+                                  orderDate: new Date().toISOString(),
+                                  subtotal: inv.amount,
+                                  totalDiscount: 0,
+                                  totalVat: inv.vat,
+                                  grandTotal: inv.grandTotal,
+                                  createdAt: new Date().toISOString(),
+                                  status: 'synced',
+                                  items: inv.items.map((it, idx) => ({
+                                    productId: `INV-P-${idx}`,
+                                    productCode: `STK-${idx}`,
+                                    productName: it.name,
+                                    unit: 'Adet',
+                                    quantity: it.quantity,
+                                    unitPrice: it.unitPrice,
+                                    discountPercent: 0,
+                                    vatRate: 20,
+                                    netPrice: it.unitPrice,
+                                    totalAmount: it.total,
+                                    vatAmount: Number((it.total - it.total / 1.2).toFixed(2)),
+                                    grandTotal: it.total,
+                                  })),
+                                },
+                              });
+                            }}
+                            className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Faturayı Görüntüle / Yazdır</span>
+                          </button>
                         </div>
                       </div>
                     </div>
