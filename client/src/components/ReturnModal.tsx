@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
+import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 import type { Product, ReturnItem, ReturnReason } from '../types';
 import { 
   X, 
@@ -12,7 +13,8 @@ import {
   AlertTriangle, 
   Printer, 
   ScanBarcode, 
-  ShoppingBag 
+  ShoppingBag,
+  User
 } from 'lucide-react';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
@@ -32,14 +34,32 @@ export const ReturnModal: React.FC = () => {
     closeReturnModal, 
     createReturn, 
     openPrintSlip,
-    calculateCustomerPrice 
+    calculateCustomerPrice,
+    currentUser,
+    isCompanyManager
   } = useApp();
 
-  const customers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
   const products = useLiveQuery(() => db.products.toArray(), []) || [];
 
-  // Müşteri seçimi
+  const customers = useMemo(
+    () => filterCustomersForPlasiyer(rawCustomers, currentUser, isCompanyManager),
+    [rawCustomers, currentUser, isCompanyManager]
+  );
+
+  // Müşteri seçimi ve arama
   const [selectedCustId, setSelectedCustId] = useState<string>('');
+  const [custSearch, setCustSearch] = useState<string>('');
+  const [isCustDropdownOpen, setIsCustDropdownOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isReturnModalOpen) {
+      setSelectedCustId('');
+      setCustSearch('');
+      setIsCustDropdownOpen(false);
+      setErrorMessage(null);
+    }
+  }, [isReturnModalOpen]);
   
   // Ürün ekleme formu
   const [productSearch, setProductSearch] = useState<string>('');
@@ -62,6 +82,19 @@ export const ReturnModal: React.FC = () => {
     if (selectedCustId) return customers.find((c) => c.id === selectedCustId) || null;
     return null;
   }, [returnTargetCustomer, selectedCustId, customers]);
+
+  // Cari arama filtreleme (Türkçe karakter duyarlı)
+  const filteredCustomers = useMemo(() => {
+    const q = custSearch.trim().toLocaleLowerCase('tr-TR');
+    if (!q) return customers.slice(0, 30);
+    return customers
+      .filter(
+        (c) =>
+          c.name.toLocaleLowerCase('tr-TR').includes(q) ||
+          c.code.toLocaleLowerCase('tr-TR').includes(q)
+      )
+      .slice(0, 30);
+  }, [custSearch, customers]);
 
   // Ürün arama filtreleme
   const filteredProducts = useMemo(() => {
@@ -254,43 +287,114 @@ export const ReturnModal: React.FC = () => {
             </div>
           )}
 
-          {/* Müşteri (Cari) Bilgisi veya Seçimi */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+          {/* Müşteri (Cari) Bilgisi veya Arama Kutucuklu Seçimi */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
               İade Alınan Müşteri (Cari Hesap):
             </label>
             {activeCustomer ? (
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <div>
-                  <div className="font-extrabold text-sm text-slate-900 dark:text-white">
-                    {activeCustomer.name}
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-extrabold text-sm text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span className="truncate">{activeCustomer.name}</span>
                   </div>
                   <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
                     Kod: {activeCustomer.code} • Liste {activeCustomer.priceList}
                   </div>
                 </div>
-                <div className="text-right">
-                  <span className="text-[10px] text-slate-400 block font-medium">Güncel Bakiye</span>
-                  <span className={`text-xs font-black ${
-                    activeCustomer.balance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
-                  }`}>
-                    {formatCurrency(activeCustomer.balance)}
-                  </span>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="text-right">
+                    <span className="text-[10px] text-slate-400 block font-medium">Güncel Bakiye</span>
+                    <span className={`text-xs font-black ${
+                      activeCustomer.balance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+                    }`}>
+                      {formatCurrency(activeCustomer.balance)}
+                    </span>
+                  </div>
+                  {!returnTargetCustomer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCustId('');
+                        setCustSearch('');
+                        setIsCustDropdownOpen(true);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-rose-600 dark:text-rose-400 transition"
+                    >
+                      Değiştir
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (
-              <select
-                value={selectedCustId}
-                onChange={(e) => setSelectedCustId(e.target.value)}
-                className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500"
-              >
-                <option value="">-- Lütfen Cari Hesap Seçin --</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.code}) - {formatCurrency(c.balance)}
-                  </option>
-                ))}
-              </select>
+              <div className="relative space-y-1.5">
+                <div className="relative">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Cari adı veya cari kodu yazarak arayın..."
+                    value={custSearch}
+                    onFocus={() => setIsCustDropdownOpen(true)}
+                    onChange={(e) => {
+                      setCustSearch(e.target.value);
+                      setIsCustDropdownOpen(true);
+                    }}
+                    className="w-full pl-9 pr-8 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                  {custSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustSearch('');
+                        setIsCustDropdownOpen(true);
+                      }}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {(isCustDropdownOpen || custSearch.trim().length > 0) && (
+                  <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800 shadow-lg">
+                    {filteredCustomers.length === 0 ? (
+                      <div className="p-3 text-center text-xs text-slate-400">
+                        Aranan kriterde cari hesap bulunamadı.
+                      </div>
+                    ) : (
+                      filteredCustomers.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCustId(c.id);
+                            setCustSearch('');
+                            setIsCustDropdownOpen(false);
+                          }}
+                          className="w-full text-left px-3 py-2 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center justify-between gap-2 text-xs transition"
+                        >
+                          <div className="min-w-0 pr-2">
+                            <span className="font-bold text-slate-900 dark:text-white block truncate">
+                              {c.name}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400">{c.code}</span>
+                          </div>
+                          <span
+                            className={`font-bold shrink-0 font-mono text-[11px] ${
+                              c.balance > 0
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            {formatCurrency(c.balance)}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
