@@ -500,6 +500,16 @@ export interface EndOfDayReport {
     totalVat: number;
     totalNet: number;
   };
+  receiptsSummary?: {
+    count: number;
+    totalDiscount: number;
+    totalAmount: number;
+  };
+  invoicesSummary?: {
+    count: number;
+    totalDiscount: number;
+    totalAmount: number;
+  };
   collectionsSummary: {
     totalAmount: number;
     cashAmount: number;

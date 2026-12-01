@@ -671,10 +671,20 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
       sections = [
         {
-          title: '1. SİPARİŞ PERFORMANSI',
+          title: '1. BELGE & SATIŞ İCMALİ',
           rows: [
-            { label: 'Sipariş Sayısı:', value: `${endOfDayData.ordersSummary.count} Adet` },
-            { label: 'Net Sipariş Cirosu:', value: fmtMoney(endOfDayData.ordersSummary.totalNet) },
+            {
+              label: `Sipariş Toplam (${endOfDayData.ordersSummary.count} Adet):`,
+              value: fmtMoney(endOfDayData.ordersSummary.totalNet),
+            },
+            {
+              label: `Fiş Toplamı (${endOfDayData.receiptsSummary?.count || 0} Adet):`,
+              value: fmtMoney(endOfDayData.receiptsSummary?.totalAmount || 0),
+            },
+            {
+              label: `Fatura Toplamı (${endOfDayData.invoicesSummary?.count || 0} Adet):`,
+              value: fmtMoney(endOfDayData.invoicesSummary?.totalAmount || 0),
+            },
           ],
         },
         {
@@ -693,21 +703,12 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
               value: `${fmtMoney(endOfDayData.collectionsSummary.checkAmount)} (${endOfDayData.collectionsSummary.checkCount} Adet)`,
             },
             {
+              label: 'Havale / EFT:',
+              value: `${fmtMoney(endOfDayData.collectionsSummary.transferAmount)} (${endOfDayData.collectionsSummary.transferCount} Adet)`,
+            },
+            {
               label: 'Toplam Tahsilat:',
               value: fmtMoney(endOfDayData.collectionsSummary.totalAmount),
-            },
-          ],
-        },
-        {
-          title: '3. RUT & ZİYARETLER',
-          rows: [
-            {
-              label: 'Ziyaret / Planlanan:',
-              value: `${endOfDayData.visitsSummary.completed} / ${endOfDayData.visitsSummary.totalPlanned} (%${endOfDayData.visitsSummary.successRate})`,
-            },
-            {
-              label: 'Sipariş Alınan Müşteri:',
-              value: `${endOfDayData.visitsSummary.withOrder} Cari`,
             },
           ],
         },
@@ -1667,14 +1668,18 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             {slipType === 'end_of_day' && endOfDayData && (
               <div className="py-2 border-b-2 border-dashed border-black space-y-2 text-[10px] text-black font-bold">
                 <div>
-                  <span className="font-black block border-b border-black pb-0.5 mb-1">1. SİPARİŞ PERFORMANSI</span>
+                  <span className="font-black block border-b border-black pb-0.5 mb-1">1. BELGE & SATIŞ İCMALİ</span>
                   <div className="flex justify-between">
-                    <span>Sipariş Sayısı:</span>
-                    <span className="font-black">{endOfDayData.ordersSummary.count} Adet</span>
+                    <span>Sipariş Toplam ({endOfDayData.ordersSummary.count} Adet):</span>
+                    <span className="font-black">{endOfDayData.ordersSummary.totalNet.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Net Sipariş Cirosu:</span>
-                    <span className="font-black">{endOfDayData.ordersSummary.totalNet.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
+                    <span>Fiş Toplamı ({endOfDayData.receiptsSummary?.count || 0} Adet):</span>
+                    <span className="font-black">{(endOfDayData.receiptsSummary?.totalAmount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Fatura Toplamı ({endOfDayData.invoicesSummary?.count || 0} Adet):</span>
+                    <span className="font-black">{(endOfDayData.invoicesSummary?.totalAmount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
                   </div>
                 </div>
 
@@ -1692,21 +1697,13 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                     <span>Müşteri Çeki:</span>
                     <span>{endOfDayData.collectionsSummary.checkAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺ ({endOfDayData.collectionsSummary.checkCount} Adet)</span>
                   </div>
+                  <div className="flex justify-between">
+                    <span>Havale / EFT:</span>
+                    <span>{endOfDayData.collectionsSummary.transferAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺ ({endOfDayData.collectionsSummary.transferCount} Adet)</span>
+                  </div>
                   <div className="flex justify-between font-black pt-0.5 border-t border-dotted border-black">
                     <span>Toplam Tahsilat:</span>
                     <span>{endOfDayData.collectionsSummary.totalAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺</span>
-                  </div>
-                </div>
-
-                <div>
-                  <span className="font-black block border-b border-black pb-0.5 mb-1">3. RUT & ZİYARETLER</span>
-                  <div className="flex justify-between">
-                    <span>Ziyaret Edilen / Planlanan:</span>
-                    <span>{endOfDayData.visitsSummary.completed} / {endOfDayData.visitsSummary.totalPlanned} (%{endOfDayData.visitsSummary.successRate})</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Sipariş Alınan Müşteri:</span>
-                    <span>{endOfDayData.visitsSummary.withOrder} Cari</span>
                   </div>
                 </div>
               </div>

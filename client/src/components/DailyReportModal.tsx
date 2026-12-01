@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
-import type { EndOfDayReport } from '../types';
+import { syncService } from '../services/syncService';
+import type { EndOfDayReport, Order } from '../types';
 import { 
   X, 
   Calendar, 
@@ -10,9 +11,45 @@ import {
   Share2, 
   TrendingUp, 
   Banknote, 
-  MapPin, 
-  RotateCcw
+  Receipt, 
+  FileCheck
 } from 'lucide-react';
+
+const toLocalDateStr = (d: Date = new Date()): string => {
+  const yr = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${yr}-${mo}-${day}`;
+};
+
+const extractItemLocalDate = (isoOrDateStr?: string): string => {
+  if (!isoOrDateStr) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(isoOrDateStr)) return isoOrDateStr;
+  const parsed = new Date(isoOrDateStr);
+  if (!isNaN(parsed.getTime())) {
+    return toLocalDateStr(parsed);
+  }
+  return isoOrDateStr.slice(0, 10);
+};
+
+const getOrderSubCategory = (o: Order): 'orders' | 'receipts' | 'invoices' => {
+  const docUpper = String(o.erp12DocNo || o.tempId || '').trim().toUpperCase();
+  if (
+    o.documentType === 'receipt' ||
+    docUpper.startsWith('FIS-') ||
+    docUpper.startsWith('STS FS-')
+  ) {
+    return 'receipts';
+  }
+  if (
+    o.documentType === 'invoice' ||
+    docUpper.startsWith('FTR-') ||
+    docUpper.startsWith('STS FTRS-')
+  ) {
+    return 'invoices';
+  }
+  return 'orders';
+};
 
 export const DailyReportModal: React.FC = () => {
   const { 
@@ -24,9 +61,14 @@ export const DailyReportModal: React.FC = () => {
     openPrintSlip 
   } = useApp();
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
-  const [activeTab, setActiveTab] = useState<'summary' | 'orders' | 'collections' | 'visits' | 'returns'>('summary');
+  const [selectedDate, setSelectedDate] = useState<string>(() => toLocalDateStr());
+
+  useEffect(() => {
+    if (isDailyReportModalOpen) {
+      setSelectedDate(toLocalDateStr());
+      syncService.pullOrdersFromERP(serverConfig);
+    }
+  }, [isDailyReportModalOpen, serverConfig]);
 
   // Canlı verileri IndexedDB'den çek
   const orders = useLiveQuery(() => db.orders.toArray(), []) || [];
@@ -34,38 +76,69 @@ export const DailyReportModal: React.FC = () => {
   const visits = useLiveQuery(() => db.visits.toArray(), []) || [];
   const returns = useLiveQuery(() => db.returns.toArray(), []) || [];
 
-  // Seçilen güne ait verileri filtrele
-  const dayOrders = useMemo(() => {
-    return orders.filter((o) => (o.orderDate || o.createdAt).startsWith(selectedDate));
+  // Seçilen güne ait belgeleri filtrele ve türlerine ayır (Sipariş / Fiş / Fatura)
+  const dayDocs = useMemo(() => {
+    return orders.filter((o) => extractItemLocalDate(o.createdAt || o.orderDate) === selectedDate);
   }, [orders, selectedDate]);
 
+  const dayPureOrders = useMemo(
+    () => dayDocs.filter((o) => getOrderSubCategory(o) === 'orders'),
+    [dayDocs]
+  );
+
+  const dayReceipts = useMemo(
+    () => dayDocs.filter((o) => getOrderSubCategory(o) === 'receipts'),
+    [dayDocs]
+  );
+
+  const dayInvoices = useMemo(
+    () => dayDocs.filter((o) => getOrderSubCategory(o) === 'invoices'),
+    [dayDocs]
+  );
+
   const dayCollections = useMemo(() => {
-    return collections.filter((c) => c.createdAt.startsWith(selectedDate));
+    return collections.filter((c) => extractItemLocalDate(c.createdAt) === selectedDate);
   }, [collections, selectedDate]);
 
   const dayVisits = useMemo(() => {
-    const selDateObj = new Date(selectedDate);
+    const selDateObj = new Date(selectedDate + 'T00:00:00');
     const dayOfWeek = selDateObj.getDay() === 0 ? 1 : Math.min(selDateObj.getDay(), 6);
     return visits.filter((v) => v.visitDate === selectedDate || v.dayOfWeek === dayOfWeek);
   }, [visits, selectedDate]);
 
   const dayReturns = useMemo(() => {
-    return returns.filter((r) => r.createdAt.startsWith(selectedDate));
+    return returns.filter((r) => extractItemLocalDate(r.createdAt) === selectedDate);
   }, [returns, selectedDate]);
 
   // Gün Sonu Rapor Özeti Hesaplamaları
   const reportData: EndOfDayReport = useMemo(() => {
-    // 1. Sipariş İcmali
+    // 1. Sipariş İcmali (Sadece Siparişler)
     let totalGross = 0;
     let totalDiscount = 0;
     let totalVat = 0;
     let totalNet = 0;
 
-    dayOrders.forEach((o) => {
+    dayPureOrders.forEach((o) => {
       totalGross += o.subtotal || 0;
       totalDiscount += o.totalDiscount || 0;
       totalVat += o.totalVat || 0;
       totalNet += o.grandTotal || 0;
+    });
+
+    // 1B. Satış Fişleri İcmali
+    let receiptsTotal = 0;
+    let receiptsDiscount = 0;
+    dayReceipts.forEach((o) => {
+      receiptsTotal += o.grandTotal || 0;
+      receiptsDiscount += o.totalDiscount || 0;
+    });
+
+    // 1C. Satış Faturaları İcmali
+    let invoicesTotal = 0;
+    let invoicesDiscount = 0;
+    dayInvoices.forEach((o) => {
+      invoicesTotal += o.grandTotal || 0;
+      invoicesDiscount += o.totalDiscount || 0;
     });
 
     // 2. Tahsilat İcmali
@@ -122,11 +195,21 @@ export const DailyReportModal: React.FC = () => {
       salesRepName: salesRep.name,
       generatedAt: new Date().toISOString(),
       ordersSummary: {
-        count: dayOrders.length,
+        count: dayPureOrders.length,
         totalGross: Math.round(totalGross * 100) / 100,
         totalDiscount: Math.round(totalDiscount * 100) / 100,
         totalVat: Math.round(totalVat * 100) / 100,
         totalNet: Math.round(totalNet * 100) / 100,
+      },
+      receiptsSummary: {
+        count: dayReceipts.length,
+        totalDiscount: Math.round(receiptsDiscount * 100) / 100,
+        totalAmount: Math.round(receiptsTotal * 100) / 100,
+      },
+      invoicesSummary: {
+        count: dayInvoices.length,
+        totalDiscount: Math.round(invoicesDiscount * 100) / 100,
+        totalAmount: Math.round(invoicesTotal * 100) / 100,
       },
       collectionsSummary: {
         totalAmount: Math.round(totalCol * 100) / 100,
@@ -153,7 +236,7 @@ export const DailyReportModal: React.FC = () => {
       },
       netCashBalance: Math.round(cashAmt * 100) / 100,
     };
-  }, [dayOrders, dayCollections, dayVisits, dayReturns, selectedDate, salesRep]);
+  }, [dayPureOrders, dayReceipts, dayInvoices, dayCollections, dayVisits, dayReturns, selectedDate, salesRep]);
 
   const formatCurrency = (val: number) => {
     return new Intl.NumberFormat('tr-TR', {
@@ -175,6 +258,11 @@ export const DailyReportModal: React.FC = () => {
   // WhatsApp ile Paylaşım Metni
   const handleWhatsAppShare = () => {
     const issuerTitle = (companyIssuer.brandName || companyIssuer.legalName || serverConfig.companyCode).trim();
+    const receiptsCount = reportData.receiptsSummary?.count || 0;
+    const receiptsTotal = reportData.receiptsSummary?.totalAmount || 0;
+    const invoicesCount = reportData.invoicesSummary?.count || 0;
+    const invoicesTotal = reportData.invoicesSummary?.totalAmount || 0;
+
     const text = 
       `*📊 ${issuerTitle} - GÜN SONU PLASİYER RAPORU (Z RAPORU)*\n` +
       `----------------------------------------\n` +
@@ -182,24 +270,16 @@ export const DailyReportModal: React.FC = () => {
       `*Plasiyer:* ${salesRep.name} (${salesRep.code})\n` +
       `*Firma / Dönem:* ${issuerTitle} / ${serverConfig.period}\n` +
       `----------------------------------------\n` +
-      `📦 *SİPARİŞ PERFORMANSI:*\n` +
-      `• Toplam Sipariş: ${reportData.ordersSummary.count} Adet\n` +
-      `• Net Sipariş Cirosu: ${formatCurrency(reportData.ordersSummary.totalNet)}\n` +
-      `• Toplam İskonto: ${formatCurrency(reportData.ordersSummary.totalDiscount)}\n\n` +
+      `📦 *BELGE & SATIŞ ÖZETİ:*\n` +
+      `• Sipariş Toplam: ${formatCurrency(reportData.ordersSummary.totalNet)} (${reportData.ordersSummary.count} Adet)\n` +
+      `• Fiş Toplamı: ${formatCurrency(receiptsTotal)} (${receiptsCount} Adet)\n` +
+      `• Fatura Toplamı: ${formatCurrency(invoicesTotal)} (${invoicesCount} Adet)\n\n` +
       `💵 *KASA & TAHSİLAT DÖKÜMÜ:*\n` +
       `• Nakit Tahsilat: ${formatCurrency(reportData.collectionsSummary.cashAmount)} (${reportData.collectionsSummary.cashCount} Adet)\n` +
       `• Kredi Kartı / POS: ${formatCurrency(reportData.collectionsSummary.posAmount)} (${reportData.collectionsSummary.posCount} Adet)\n` +
       `• Müşteri Çeki: ${formatCurrency(reportData.collectionsSummary.checkAmount)} (${reportData.collectionsSummary.checkCount} Adet)\n` +
       `• Havale / EFT: ${formatCurrency(reportData.collectionsSummary.transferAmount)} (${reportData.collectionsSummary.transferCount} Adet)\n` +
-      `• *Toplam Saha Tahsilatı:* ${formatCurrency(reportData.collectionsSummary.totalAmount)}\n\n` +
-      `🚗 *RUT & ZİYARET PERFORMANSI:*\n` +
-      `• Planlanan Ziyaret: ${reportData.visitsSummary.totalPlanned} Cari\n` +
-      `• Tamamlanan: ${reportData.visitsSummary.completed} Cari (%${reportData.visitsSummary.successRate})\n` +
-      `• Sipariş Alınan: ${reportData.visitsSummary.withOrder} Cari\n` +
-      `• Siparişsiz Kapanan: ${reportData.visitsSummary.withoutOrder} Cari\n\n` +
-      `🔄 *SAHA İADE & DEĞİŞİM:*\n` +
-      `• İade Fişi Sayısı: ${reportData.returnsSummary.count} Adet\n` +
-      `• Toplam İade Tutarı: ${formatCurrency(reportData.returnsSummary.totalAmount)}\n` +
+      `• *Toplam Tahsilat:* ${formatCurrency(reportData.collectionsSummary.totalAmount)}\n` +
       `----------------------------------------\n` +
       `💰 *GÜN SONU FİİLİ NAKİT KASA:* ${formatCurrency(reportData.netCashBalance)}\n` +
       `_Rapor Saati: ${new Date().toLocaleTimeString('tr-TR')}_`;
@@ -270,10 +350,10 @@ export const DailyReportModal: React.FC = () => {
         <div className="p-4 overflow-y-auto space-y-4 flex-1 text-xs">
           {/* 4 Ana KPI Kartı */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {/* 1. Sipariş Cirosu */}
+            {/* 1. Sipariş Toplam */}
             <div className="p-3 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60">
               <div className="flex items-center justify-between text-blue-600 dark:text-blue-400 mb-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider">Sipariş Cirosu</span>
+                <span className="text-[10px] font-bold tracking-wider">SİPARİŞ TOPLAM</span>
                 <TrendingUp className="w-3.5 h-3.5" />
               </div>
               <div className="text-base font-black text-slate-900 dark:text-white leading-tight">
@@ -284,45 +364,45 @@ export const DailyReportModal: React.FC = () => {
               </div>
             </div>
 
-            {/* 2. Toplam Tahsilat */}
+            {/* 2. Fiş Toplamı */}
+            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
+              <div className="flex items-center justify-between text-amber-600 dark:text-amber-400 mb-1">
+                <span className="text-[10px] font-bold tracking-wider">FİŞ TOPLAMI</span>
+                <Receipt className="w-3.5 h-3.5" />
+              </div>
+              <div className="text-base font-black text-amber-600 dark:text-amber-400 leading-tight">
+                {formatCurrency(reportData.receiptsSummary?.totalAmount || 0)}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                {reportData.receiptsSummary?.count || 0} Fiş Kesildi
+              </div>
+            </div>
+
+            {/* 3. Fatura Toplamı */}
+            <div className="p-3 rounded-2xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/60">
+              <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1">
+                <span className="text-[10px] font-bold tracking-wider">FATURA TOPLAMI</span>
+                <FileCheck className="w-3.5 h-3.5" />
+              </div>
+              <div className="text-base font-black text-purple-600 dark:text-purple-400 leading-tight">
+                {formatCurrency(reportData.invoicesSummary?.totalAmount || 0)}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                {reportData.invoicesSummary?.count || 0} Fatura Kesildi
+              </div>
+            </div>
+
+            {/* 4. Tahsilat */}
             <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60">
               <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider">Saha Tahsilatı</span>
+                <span className="text-[10px] font-bold tracking-wider">TAHSİLAT</span>
                 <Banknote className="w-3.5 h-3.5" />
               </div>
               <div className="text-base font-black text-emerald-600 dark:text-emerald-400 leading-tight">
                 {formatCurrency(reportData.collectionsSummary.totalAmount)}
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
-                Nakit: {formatCurrency(reportData.collectionsSummary.cashAmount)}
-              </div>
-            </div>
-
-            {/* 3. Rut / Ziyaret Başarısı */}
-            <div className="p-3 rounded-2xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/60">
-              <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider">Ziyaret Oranı</span>
-                <MapPin className="w-3.5 h-3.5" />
-              </div>
-              <div className="text-base font-black text-purple-600 dark:text-purple-400 leading-tight">
-                %{reportData.visitsSummary.successRate}
-              </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
-                {reportData.visitsSummary.completed} / {reportData.visitsSummary.totalPlanned} Ziyaret Edildi
-              </div>
-            </div>
-
-            {/* 4. Saha İadeleri */}
-            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
-              <div className="flex items-center justify-between text-rose-600 dark:text-rose-400 mb-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider">Saha İadesi</span>
-                <RotateCcw className="w-3.5 h-3.5" />
-              </div>
-              <div className="text-base font-black text-rose-600 dark:text-rose-400 leading-tight">
-                {formatCurrency(reportData.returnsSummary.totalAmount)}
-              </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
-                {reportData.returnsSummary.count} Fiş Kesildi
+                {dayCollections.length} Tahsilat • Nakit: {formatCurrency(reportData.collectionsSummary.cashAmount)}
               </div>
             </div>
           </div>
@@ -374,200 +454,38 @@ export const DailyReportModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Sekmeler: Siparişler, Tahsilatlar, Ziyaretler, İadeler */}
+          {/* Sadece İcmal Özeti */}
           <div>
-            <div className="flex gap-1 border-b border-slate-200 dark:border-slate-800 pb-1 overflow-x-auto text-xs">
-              <button
-                onClick={() => setActiveTab('summary')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition ${
-                  activeTab === 'summary'
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
+            <div className="flex gap-1 border-b border-slate-200 dark:border-slate-800 pb-1 text-xs">
+              <span className="px-3 py-1.5 rounded-xl font-bold bg-slate-900 dark:bg-white text-white dark:text-slate-900">
                 İcmal Özeti
-              </button>
-              <button
-                onClick={() => setActiveTab('orders')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1 ${
-                  activeTab === 'orders'
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span>Siparişler</span>
-                <span className="text-[10px] opacity-80">({dayOrders.length})</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('collections')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1 ${
-                  activeTab === 'collections'
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span>Tahsilatlar</span>
-                <span className="text-[10px] opacity-80">({dayCollections.length})</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('visits')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1 ${
-                  activeTab === 'visits'
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span>Ziyaretler</span>
-                <span className="text-[10px] opacity-80">({dayVisits.length})</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('returns')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1 ${
-                  activeTab === 'returns'
-                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span>İadeler</span>
-                <span className="text-[10px] opacity-80">({dayReturns.length})</span>
-              </button>
+              </span>
             </div>
 
-            {/* Sekme İçerikleri */}
-            <div className="pt-2.5">
-              {activeTab === 'summary' && (
-                <div className="space-y-2 text-xs">
-                  <div className="p-3 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                    <h3 className="font-extrabold text-slate-900 dark:text-white mb-2">Günlük Yönetici İcmali</h3>
-                    <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                      <span className="text-slate-500">Alınan Sipariş Adedi:</span>
-                      <strong className="text-slate-900 dark:text-white">{reportData.ordersSummary.count} Sipariş</strong>
-                    </div>
-                    <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                      <span className="text-slate-500">Net Sipariş Cirosu:</span>
-                      <strong className="text-blue-600 dark:text-blue-400 font-mono">{formatCurrency(reportData.ordersSummary.totalNet)}</strong>
-                    </div>
-                    <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                      <span className="text-slate-500">Toplam Tahsilat Tutarı:</span>
-                      <strong className="text-emerald-600 dark:text-emerald-400 font-mono">{formatCurrency(reportData.collectionsSummary.totalAmount)}</strong>
-                    </div>
-                    <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                      <span className="text-slate-500">Fiili Teslim Edilecek Nakit Kasa:</span>
-                      <strong className="text-emerald-700 dark:text-emerald-300 font-mono text-sm">{formatCurrency(reportData.netCashBalance)}</strong>
-                    </div>
-                    <div className="flex justify-between py-1">
-                      <span className="text-slate-500">Rut Gerçekleşme Oranı:</span>
-                      <strong className="text-purple-600 dark:text-purple-400">%{reportData.visitsSummary.successRate} ({reportData.visitsSummary.completed} / {reportData.visitsSummary.totalPlanned})</strong>
-                    </div>
-                  </div>
+            <div className="pt-2.5 space-y-2 text-xs">
+              <div className="p-3 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <h3 className="font-extrabold text-slate-900 dark:text-white mb-2">Günlük Yönetici İcmali</h3>
+                <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                  <span className="text-slate-500">Sipariş Toplam ({reportData.ordersSummary.count} Adet):</span>
+                  <strong className="text-blue-600 dark:text-blue-400 font-mono">{formatCurrency(reportData.ordersSummary.totalNet)}</strong>
                 </div>
-              )}
-
-              {activeTab === 'orders' && (
-                <div className="space-y-2">
-                  {dayOrders.length === 0 ? (
-                    <div className="p-6 text-center text-slate-400">Bugün alınan sipariş bulunmuyor.</div>
-                  ) : (
-                    dayOrders.map((o) => (
-                      <div key={o.id || o.tempId} className="p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-bold text-slate-900 dark:text-white">{o.customerName}</div>
-                          <div className="text-[10px] font-mono text-slate-400">
-                            {o.tempId} • {o.items?.length || 0} Kalem • {new Date(o.createdAt || o.orderDate).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="font-extrabold text-blue-600 dark:text-blue-400 font-mono">{formatCurrency(o.grandTotal)}</div>
-                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${o.status === 'synced' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                            {o.status === 'synced' ? 'ERP Aktarıldı' : 'Bekliyor'}
-                          </span>
-                        </div>
-                      </div>
-                    ))
-                  )}
+                <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                  <span className="text-slate-500">Fiş Toplamı ({reportData.receiptsSummary?.count || 0} Adet):</span>
+                  <strong className="text-amber-600 dark:text-amber-400 font-mono">{formatCurrency(reportData.receiptsSummary?.totalAmount || 0)}</strong>
                 </div>
-              )}
-
-              {activeTab === 'collections' && (
-                <div className="space-y-2">
-                  {dayCollections.length === 0 ? (
-                    <div className="p-6 text-center text-slate-400">Bugün alınan tahsilat bulunmuyor.</div>
-                  ) : (
-                    dayCollections.map((c) => (
-                      <div key={c.id || c.tempId} className="p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-bold text-slate-900 dark:text-white">{c.customerName}</div>
-                          <div className="text-[10px] font-mono text-slate-400">
-                            {c.receiptNo} • {c.paymentMethod.toUpperCase()} • {new Date(c.createdAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="font-extrabold text-emerald-600 dark:text-emerald-400 font-mono">{formatCurrency(c.amount)}</div>
-                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${c.syncStatus === 'synced' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                            {c.syncStatus === 'synced' ? 'ERP Aktarıldı' : 'Bekliyor'}
-                          </span>
-                        </div>
-                      </div>
-                    ))
-                  )}
+                <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                  <span className="text-slate-500">Fatura Toplamı ({reportData.invoicesSummary?.count || 0} Adet):</span>
+                  <strong className="text-purple-600 dark:text-purple-400 font-mono">{formatCurrency(reportData.invoicesSummary?.totalAmount || 0)}</strong>
                 </div>
-              )}
-
-              {activeTab === 'visits' && (
-                <div className="space-y-2">
-                  {dayVisits.length === 0 ? (
-                    <div className="p-6 text-center text-slate-400">Bugün için planlanmış ziyaret bulunmuyor.</div>
-                  ) : (
-                    dayVisits.map((v) => (
-                      <div key={v.id || v.customerId} className="p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-bold text-slate-900 dark:text-white">{v.customerName}</div>
-                          <div className="text-[10px] text-slate-400">
-                            Durum: <strong className={v.status === 'completed' ? 'text-emerald-600' : 'text-slate-500'}>
-                              {v.status === 'completed' ? 'Ziyaret Tamamlandı' : 'Bekliyor'}
-                            </strong>
-                            {v.noOrderReason && <span className="ml-1.5 italic text-amber-600">({v.noOrderReason})</span>}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          {v.orderCreated ? (
-                            <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">Sipariş Alındı</span>
-                          ) : v.status === 'completed' ? (
-                            <span className="text-[10px] font-medium text-slate-500">Siparişsiz</span>
-                          ) : (
-                            <span className="text-[10px] text-slate-400">Bekliyor</span>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
+                <div className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                  <span className="text-slate-500">Toplam Tahsilat Tutarı:</span>
+                  <strong className="text-emerald-600 dark:text-emerald-400 font-mono">{formatCurrency(reportData.collectionsSummary.totalAmount)}</strong>
                 </div>
-              )}
-
-              {activeTab === 'returns' && (
-                <div className="space-y-2">
-                  {dayReturns.length === 0 ? (
-                    <div className="p-6 text-center text-slate-400">Bugün alınan iade bulunmuyor.</div>
-                  ) : (
-                    dayReturns.map((r) => (
-                      <div key={r.id || r.tempId} className="p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                        <div>
-                          <div className="font-bold text-slate-900 dark:text-white">{r.customerName}</div>
-                          <div className="text-[10px] font-mono text-slate-400">
-                            {r.receiptNo} • {r.items?.length || 0} Kalem
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="font-extrabold text-rose-600 dark:text-rose-400 font-mono">{formatCurrency(r.grandTotal)}</div>
-                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${r.syncStatus === 'synced' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                            {r.syncStatus === 'synced' ? 'ERP Aktarıldı' : 'Bekliyor'}
-                          </span>
-                        </div>
-                      </div>
-                    ))
-                  )}
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Fiili Teslim Edilecek Nakit Kasa:</span>
+                  <strong className="text-emerald-700 dark:text-emerald-300 font-mono text-sm">{formatCurrency(reportData.netCashBalance)}</strong>
                 </div>
-              )}
+              </div>
             </div>
           </div>
         </div>
