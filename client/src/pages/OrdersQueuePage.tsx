@@ -4,24 +4,21 @@ import { db } from '../db';
 import { useApp } from '../context/AppContext';
 import { syncService } from '../services/syncService';
 import type { Order, ReturnRecord } from '../types';
-import { 
-  Clock, 
-  CheckCircle2, 
-  AlertCircle, 
-  RefreshCw, 
-  FileText, 
-  Calendar, 
-  ChevronRight, 
+import {
+  Clock,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  FileText,
+  Calendar,
+  ChevronRight,
   X,
   ShoppingBag,
   Printer,
-  Banknote,
   Plus,
-  CreditCard,
-  Building,
-  ArrowDownLeft,
   FileCheck,
-  RotateCcw
+  RotateCcw,
+  Receipt,
 } from 'lucide-react';
 import { InvoiceOrderModal } from '../components/InvoiceOrderModal';
 
@@ -49,24 +46,42 @@ const formatShortDateTR = (yyyyMmDd: string): string => {
   return `${parts[2]}.${parts[1]}.${parts[0]}`;
 };
 
+const getOrderSubCategory = (o: Order): 'orders' | 'receipts' | 'invoices' => {
+  const docUpper = String(o.erp12DocNo || o.tempId || '').trim().toUpperCase();
+  if (
+    o.documentType === 'receipt' ||
+    docUpper.startsWith('FIS-') ||
+    docUpper.startsWith('STS FS-')
+  ) {
+    return 'receipts';
+  }
+  if (
+    o.documentType === 'invoice' ||
+    docUpper.startsWith('FTR-') ||
+    docUpper.startsWith('STS FTRS-')
+  ) {
+    return 'invoices';
+  }
+  return 'orders';
+};
+
 export const OrdersQueuePage: React.FC = () => {
-  const { 
-    isSyncing, 
-    triggerSync, 
-    userRole, 
-    currentCustomerUser, 
+  const {
+    isSyncing,
+    triggerSync,
+    userRole,
+    currentCustomerUser,
     setActiveTab,
     openPrintSlip,
-    openCollectionModal,
     openReturnModal,
-    serverConfig
+    serverConfig,
   } = useApp();
 
   useEffect(() => {
     syncService.pullOrdersFromERP(serverConfig);
   }, [serverConfig]);
 
-  const [activeTabSub, setActiveTabSub] = useState<'orders' | 'collections' | 'returns'>('orders');
+  const [activeTabSub, setActiveTabSub] = useState<'orders' | 'receipts' | 'invoices' | 'returns'>('orders');
   const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'synced'>('all');
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom'>('today');
   const [startDate, setStartDate] = useState<string>(() => toLocalDateStr());
@@ -104,15 +119,9 @@ export const OrdersQueuePage: React.FC = () => {
     }
   };
 
-  // IndexedDB'deki siparişleri çek
+  // IndexedDB'deki sipariş, fiş ve fatura kayıtlarını çek
   const rawOrders = useLiveQuery(
     () => db.orders.orderBy('createdAt').reverse().toArray(),
-    []
-  );
-
-  // IndexedDB'deki tahsilatları çek
-  const rawCollections = useLiveQuery(
-    () => db.collections.orderBy('createdAt').reverse().toArray(),
     []
   );
 
@@ -130,15 +139,28 @@ export const OrdersQueuePage: React.FC = () => {
     );
   }
 
-  // Müşteri modundaysa sadece kendi siparişlerini filtrele
-  const allOrders = userRole === 'customer' && currentCustomerUser
-    ? rawOrders.filter(o => o.customerId === currentCustomerUser.id || o.customerCode === currentCustomerUser.code)
-    : rawOrders;
+  // Müşteri modundaysa sadece kendi kayıtlarını filtrele
+  const scopedAllDocs =
+    userRole === 'customer' && currentCustomerUser
+      ? rawOrders.filter(
+          (o) =>
+            o.customerId === currentCustomerUser.id ||
+            o.customerCode === currentCustomerUser.code
+        )
+      : rawOrders;
 
-  const allCollections = rawCollections || [];
-  const allReturns = userRole === 'customer' && currentCustomerUser
-    ? (rawReturns || []).filter(r => r.customerId === currentCustomerUser.id || r.customerCode === currentCustomerUser.code)
-    : (rawReturns || []);
+  const allPureOrders = scopedAllDocs.filter((o) => getOrderSubCategory(o) === 'orders');
+  const allReceiptDocs = scopedAllDocs.filter((o) => getOrderSubCategory(o) === 'receipts');
+  const allInvoiceDocs = scopedAllDocs.filter((o) => getOrderSubCategory(o) === 'invoices');
+
+  const allReturns =
+    userRole === 'customer' && currentCustomerUser
+      ? (rawReturns || []).filter(
+          (r) =>
+            r.customerId === currentCustomerUser.id ||
+            r.customerCode === currentCustomerUser.code
+        )
+      : rawReturns || [];
 
   const matchesDateRange = (isoOrDateStr?: string): boolean => {
     if (datePreset === 'all' || (!startDate && !endDate)) return true;
@@ -149,8 +171,9 @@ export const OrdersQueuePage: React.FC = () => {
     return true;
   };
 
-  const orders = allOrders.filter((o) => matchesDateRange(o.createdAt || o.orderDate));
-  const collections = allCollections.filter((c) => matchesDateRange(c.createdAt));
+  const pureOrders = allPureOrders.filter((o) => matchesDateRange(o.createdAt || o.orderDate));
+  const receiptDocs = allReceiptDocs.filter((o) => matchesDateRange(o.createdAt || o.orderDate));
+  const invoiceDocs = allInvoiceDocs.filter((o) => matchesDateRange(o.createdAt || o.orderDate));
   const returns = allReturns.filter((r) => matchesDateRange(r.createdAt));
 
   const activeDateRangeLabel =
@@ -160,15 +183,16 @@ export const OrdersQueuePage: React.FC = () => {
       ? formatShortDateTR(startDate)
       : `${formatShortDateTR(startDate)} - ${formatShortDateTR(endDate)}`;
 
-  const filteredOrders = orders.filter((o) => {
+  const activeDocList =
+    activeTabSub === 'receipts'
+      ? receiptDocs
+      : activeTabSub === 'invoices'
+      ? invoiceDocs
+      : pureOrders;
+
+  const filteredDocs = activeDocList.filter((o) => {
     if (activeFilter === 'pending') return o.status === 'pending' || o.status === 'failed';
     if (activeFilter === 'synced') return o.status === 'synced';
-    return true;
-  });
-
-  const filteredCollections = collections.filter((c) => {
-    if (activeFilter === 'pending') return c.syncStatus === 'pending' || c.syncStatus === 'failed';
-    if (activeFilter === 'synced') return c.syncStatus === 'synced';
     return true;
   });
 
@@ -178,18 +202,40 @@ export const OrdersQueuePage: React.FC = () => {
     return true;
   });
 
-  const pendingOrdersCount = orders.filter((o) => o.status === 'pending' || o.status === 'failed').length;
-  const pendingColsCount = collections.filter((c) => c.syncStatus === 'pending' || c.syncStatus === 'failed').length;
+  const pendingOrdersCount = pureOrders.filter((o) => o.status === 'pending' || o.status === 'failed').length;
+  const pendingReceiptsCount = receiptDocs.filter((o) => o.status === 'pending' || o.status === 'failed').length;
+  const pendingInvoicesCount = invoiceDocs.filter((o) => o.status === 'pending' || o.status === 'failed').length;
   const pendingReturnsCount = returns.filter((r) => r.syncStatus === 'pending' || r.syncStatus === 'failed').length;
-  const totalPending = pendingOrdersCount + pendingColsCount + pendingReturnsCount;
+  const totalPending =
+    pendingOrdersCount + pendingReceiptsCount + pendingInvoicesCount + pendingReturnsCount;
 
-  // Tahsilat Toplamları
-  const totalCollectedAmount = collections.reduce((acc, c) => acc + (c.amount || 0), 0);
-  const totalCash = collections.filter((c) => c.paymentMethod === 'nakit').reduce((acc, c) => acc + c.amount, 0);
-  const totalCard = collections.filter((c) => c.paymentMethod === 'kredi_karti').reduce((acc, c) => acc + c.amount, 0);
-  const totalCheckBank = collections.filter((c) => c.paymentMethod === 'cek' || c.paymentMethod === 'havale').reduce((acc, c) => acc + c.amount, 0);
+  const activeAllTotalCount =
+    activeTabSub === 'orders'
+      ? allPureOrders.length
+      : activeTabSub === 'receipts'
+      ? allReceiptDocs.length
+      : activeTabSub === 'invoices'
+      ? allInvoiceDocs.length
+      : allReturns.length;
 
-  // İade Toplamı
+  const activeCurrentTotalCount =
+    activeTabSub === 'returns' ? returns.length : activeDocList.length;
+
+  const activePendingCount =
+    activeTabSub === 'orders'
+      ? pendingOrdersCount
+      : activeTabSub === 'receipts'
+      ? pendingReceiptsCount
+      : activeTabSub === 'invoices'
+      ? pendingInvoicesCount
+      : pendingReturnsCount;
+
+  const activeSyncedCount =
+    activeTabSub === 'returns'
+      ? returns.filter((r) => r.syncStatus === 'synced').length
+      : activeDocList.filter((o) => o.status === 'synced').length;
+
+  const totalActiveDocsAmount = activeDocList.reduce((acc, o) => acc + (o.grandTotal || 0), 0);
   const totalReturnAmount = returns.reduce((acc, r) => acc + (r.grandTotal || 0), 0);
 
   const formatCurrency = (val: number) => {
@@ -211,13 +257,6 @@ export const OrdersQueuePage: React.FC = () => {
     });
   };
 
-  const paymentLabels: Record<string, { label: string; icon: any; color: string }> = {
-    nakit: { label: 'Nakit', icon: Banknote, color: 'text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/70 border-emerald-200 dark:border-emerald-900/60' },
-    kredi_karti: { label: 'POS / Kart', icon: CreditCard, color: 'text-indigo-700 dark:text-indigo-300 bg-indigo-100 dark:bg-indigo-950/70 border-indigo-200 dark:border-indigo-900/60' },
-    havale: { label: 'Havale/EFT', icon: Building, color: 'text-sky-700 dark:text-sky-300 bg-sky-100 dark:bg-sky-950/70 border-sky-200 dark:border-sky-900/60' },
-    cek: { label: 'Müşteri Çeki', icon: FileText, color: 'text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/70 border-amber-200 dark:border-amber-900/60' },
-  };
-
   const returnReasonLabels: Record<string, string> = {
     hasarli_kusurlu: 'Hasarlı / Kusurlu',
     skt_gecmis: 'SKT Geçmiş',
@@ -227,58 +266,80 @@ export const OrdersQueuePage: React.FC = () => {
     diger: 'Diğer',
   };
 
+  const buildOrderForPrint = (order: Order): Order => {
+    const cat = getOrderSubCategory(order);
+    return {
+      ...order,
+      documentType:
+        cat === 'invoices' ? 'invoice' : cat === 'receipts' ? 'receipt' : 'order',
+    };
+  };
+
   return (
     <div className="p-3 md:p-6 pb-36 md:pb-12 space-y-4 max-w-7xl mx-auto text-slate-900 dark:text-slate-100 animate-fadeIn w-full">
-      {/* Plasiyer için Üst Sekmeler: Siparişler vs. Tahsilatlar vs. İadeler */}
+      {/* Üst Sekmeler: Sipariş | Fiş | Fatura | İade */}
       {userRole === 'plasiyer' && (
-        <div className="grid grid-cols-3 p-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-2xl text-xs font-bold shadow-inner">
+        <div className="grid grid-cols-4 gap-1 p-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-2xl text-[11px] sm:text-xs font-bold shadow-inner">
           <button
             type="button"
             onClick={() => setActiveTabSub('orders')}
-            className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all ${
+            className={`py-2.5 px-1 rounded-xl flex items-center justify-center gap-1 transition-all ${
               activeTabSub === 'orders'
                 ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <FileText className="w-3.5 h-3.5" />
-            <span className="truncate">Sipariş ({orders.length})</span>
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Sipariş ({pureOrders.length})</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveTabSub('collections')}
-            className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all ${
-              activeTabSub === 'collections'
+            onClick={() => setActiveTabSub('receipts')}
+            className={`py-2.5 px-1 rounded-xl flex items-center justify-center gap-1 transition-all ${
+              activeTabSub === 'receipts'
                 ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Banknote className="w-3.5 h-3.5" />
-            <span className="truncate">Kasa ({collections.length})</span>
+            <Receipt className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Fiş ({receiptDocs.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTabSub('invoices')}
+            className={`py-2.5 px-1 rounded-xl flex items-center justify-center gap-1 transition-all ${
+              activeTabSub === 'invoices'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <FileCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Fatura ({invoiceDocs.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTabSub('returns')}
-            className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all ${
+            className={`py-2.5 px-1 rounded-xl flex items-center justify-center gap-1 transition-all ${
               activeTabSub === 'returns'
                 ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">İade ({returns.length})</span>
           </button>
         </div>
       )}
 
-      {/* Tarih Aralığı & Gün Seçimi Filtresi (Varsayılan: Bugün) */}
+      {/* Tarih Aralığı & Gün Seçimi Filtresi */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs space-y-2.5 transition">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800 dark:text-slate-100">
             <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            <span>Sipariş Tarihi Filtresi</span>
+            <span>Rapor Tarihi Filtresi</span>
           </div>
           <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/70 border border-blue-200/70 dark:border-blue-800/60 px-2.5 py-0.5 rounded-full">
             {datePreset === 'today' ? `Bugün (${activeDateRangeLabel})` : activeDateRangeLabel}
@@ -293,7 +354,7 @@ export const OrdersQueuePage: React.FC = () => {
               { id: 'yesterday', label: 'Dün' },
               { id: 'week', label: 'Son 7 Gün' },
               { id: 'month', label: 'Bu Ay' },
-              { id: 'all', label: `Tümü (${allOrders.length})` },
+              { id: 'all', label: `Tümü (${activeAllTotalCount})` },
             ] as const
           ).map((p) => {
             const isActive = datePreset === p.id;
@@ -355,25 +416,32 @@ export const OrdersQueuePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Durum & Bilgi Kartı */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex items-center justify-between transition">
+      {/* Durum & Özet Kartı */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs flex items-center justify-between gap-3 transition">
         <div>
           <span className="text-xs text-slate-500 dark:text-slate-400 block font-medium">
             {userRole === 'customer'
               ? 'B2B Sipariş Takip Havuzu'
               : activeTabSub === 'orders'
-              ? 'Saha Sipariş Havuzu'
-              : activeTabSub === 'collections'
-              ? 'Saha Tahsilat & Kasa'
+              ? 'Saha Sipariş Raporu'
+              : activeTabSub === 'receipts'
+              ? 'Satış Fişleri Raporu'
+              : activeTabSub === 'invoices'
+              ? 'Satış Faturaları Raporu'
               : 'Saha İade & Değişim Fişleri'}
           </span>
-          <div className="flex items-center gap-2 mt-0.5">
+          <div className="flex items-center gap-2 mt-0.5 flex-wrap">
             <span className="text-lg font-bold text-slate-900 dark:text-white">
               {activeTabSub === 'orders'
-                ? `${orders.length} Sipariş`
-                : activeTabSub === 'collections'
-                ? `${collections.length} Tahsilat`
+                ? `${pureOrders.length} Sipariş`
+                : activeTabSub === 'receipts'
+                ? `${receiptDocs.length} Satış Fişi`
+                : activeTabSub === 'invoices'
+                ? `${invoiceDocs.length} Satış Faturası`
                 : `${returns.length} İade Fişi`}
+            </span>
+            <span className="text-xs font-extrabold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-full">
+              {formatCurrency(activeTabSub === 'returns' ? totalReturnAmount : totalActiveDocsAmount)}
             </span>
             {totalPending > 0 && userRole === 'plasiyer' && (
               <span className="bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 text-xs font-bold px-2 py-0.5 rounded-full flex items-center gap-1 border border-rose-200 dark:border-rose-900/60">
@@ -384,17 +452,7 @@ export const OrdersQueuePage: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {activeTabSub === 'collections' && userRole === 'plasiyer' && (
-            <button
-              onClick={() => openCollectionModal()}
-              className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 rounded-xl shadow-xs transition active:scale-95"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Tahsilat Yap</span>
-            </button>
-          )}
-
+        <div className="flex items-center gap-2 shrink-0">
           {activeTabSub === 'returns' && userRole === 'plasiyer' && (
             <button
               onClick={() => openReturnModal()}
@@ -418,59 +476,7 @@ export const OrdersQueuePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Tahsilat Modunda İstatistik Özet Kartları */}
-      {activeTabSub === 'collections' && userRole === 'plasiyer' && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block">Toplam Kasa</span>
-            <span className="text-sm font-black text-slate-900 dark:text-white mt-0.5 block">
-              {formatCurrency(totalCollectedAmount)}
-            </span>
-          </div>
-
-          <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-emerald-600 dark:text-emerald-400 block">Nakit</span>
-            <span className="text-sm font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 block">
-              {formatCurrency(totalCash)}
-            </span>
-          </div>
-
-          <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-indigo-600 dark:text-indigo-400 block">POS / Kart</span>
-            <span className="text-sm font-bold text-indigo-700 dark:text-indigo-300 mt-0.5 block">
-              {formatCurrency(totalCard)}
-            </span>
-          </div>
-
-          <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-amber-600 dark:text-amber-400 block">Çek & Havale</span>
-            <span className="text-sm font-bold text-amber-700 dark:text-amber-300 mt-0.5 block">
-              {formatCurrency(totalCheckBank)}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* İade Modunda İstatistik Özet Kartları */}
-      {activeTabSub === 'returns' && userRole === 'plasiyer' && (
-        <div className="grid grid-cols-2 gap-2">
-          <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-rose-500 dark:text-rose-400 block">Toplam İade Bedeli</span>
-            <span className="text-sm font-black text-rose-600 dark:text-rose-400 mt-0.5 block">
-              {formatCurrency(totalReturnAmount)}
-            </span>
-          </div>
-
-          <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block">İade Fiş Sayısı</span>
-            <span className="text-sm font-black text-slate-900 dark:text-white mt-0.5 block">
-              {returns.length} Fiş
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Filtre Tabları */}
+      {/* Durum Filtre Tabları */}
       <div className="grid grid-cols-3 gap-1 bg-slate-200/70 dark:bg-slate-800/60 p-1 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400">
         <button
           onClick={() => setActiveFilter('all')}
@@ -478,7 +484,7 @@ export const OrdersQueuePage: React.FC = () => {
             activeFilter === 'all' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold shadow-xs' : ''
           }`}
         >
-          Tümü ({activeTabSub === 'orders' ? orders.length : activeTabSub === 'collections' ? collections.length : returns.length})
+          Tümü ({activeCurrentTotalCount})
         </button>
         <button
           onClick={() => setActiveFilter('pending')}
@@ -486,7 +492,7 @@ export const OrdersQueuePage: React.FC = () => {
             activeFilter === 'pending' ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 font-bold shadow-xs' : ''
           }`}
         >
-          Bekleyen ({activeTabSub === 'orders' ? pendingOrdersCount : activeTabSub === 'collections' ? pendingColsCount : pendingReturnsCount})
+          Bekleyen ({activePendingCount})
         </button>
         <button
           onClick={() => setActiveFilter('synced')}
@@ -494,22 +500,36 @@ export const OrdersQueuePage: React.FC = () => {
             activeFilter === 'synced' ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 font-bold shadow-xs' : ''
           }`}
         >
-          Onaylanan ({activeTabSub === 'orders' ? orders.filter(o => o.status === 'synced').length : activeTabSub === 'collections' ? collections.filter(c => c.syncStatus === 'synced').length : returns.filter(r => r.syncStatus === 'synced').length})
+          Onaylanan ({activeSyncedCount})
         </button>
       </div>
 
-      {/* SİPARİŞ LİSTESİ */}
-      {activeTabSub === 'orders' && (
+      {/* SİPARİŞ / FİŞ / FATURA LİSTESİ (Her sekme yalnızca kendi belgelerini gösterir) */}
+      {(activeTabSub === 'orders' || activeTabSub === 'receipts' || activeTabSub === 'invoices') && (
         <div className="space-y-2.5 md:space-y-0 md:grid md:grid-cols-2 xl:grid-cols-3 md:gap-3.5">
-          {filteredOrders.length === 0 ? (
+          {filteredDocs.length === 0 ? (
             <div className="md:col-span-2 xl:col-span-3 bg-white dark:bg-slate-900 rounded-2xl p-8 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-2.5">
-              <FileText className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-1" />
+              {activeTabSub === 'receipts' ? (
+                <Receipt className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-1" />
+              ) : activeTabSub === 'invoices' ? (
+                <FileCheck className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-1" />
+              ) : (
+                <FileText className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-1" />
+              )}
               <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
-                {datePreset === 'today'
+                {activeTabSub === 'receipts'
+                  ? datePreset === 'today'
+                    ? `Bugün (${activeDateRangeLabel}) için kayıtlı satış fişi bulunmuyor.`
+                    : `Seçilen tarih aralığında (${activeDateRangeLabel}) satış fişi bulunmuyor.`
+                  : activeTabSub === 'invoices'
+                  ? datePreset === 'today'
+                    ? `Bugün (${activeDateRangeLabel}) için kayıtlı satış faturası bulunmuyor.`
+                    : `Seçilen tarih aralığında (${activeDateRangeLabel}) satış faturası bulunmuyor.`
+                  : datePreset === 'today'
                   ? `Bugün (${activeDateRangeLabel}) için kayıtlı sipariş bulunmuyor.`
                   : `Seçilen tarih aralığında (${activeDateRangeLabel}) sipariş bulunmuyor.`}
               </p>
-              {datePreset !== 'all' && allOrders.length > 0 && (
+              {datePreset !== 'all' && activeAllTotalCount > 0 && (
                 <div className="pt-1">
                   <button
                     type="button"
@@ -517,7 +537,9 @@ export const OrdersQueuePage: React.FC = () => {
                     className="bg-blue-50 dark:bg-blue-950/70 hover:bg-blue-100 dark:hover:bg-blue-900/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold px-4 py-2 rounded-xl inline-flex items-center gap-1.5 transition active:scale-95"
                   >
                     <Calendar className="w-3.5 h-3.5" />
-                    <span>Geçmiş Tüm Siparişleri Göster ({allOrders.length})</span>
+                    <span>
+                      Tüm Kayıtları Göster ({activeAllTotalCount})
+                    </span>
                   </button>
                 </div>
               )}
@@ -532,25 +554,26 @@ export const OrdersQueuePage: React.FC = () => {
               )}
             </div>
           ) : (
-            filteredOrders.map((order) => {
+            filteredDocs.map((order) => {
               const isPending = order.status === 'pending';
               const isFailed = order.status === 'failed';
               const isSynced = order.status === 'synced';
+              const cat = getOrderSubCategory(order);
 
               return (
                 <div
-                  key={order.id || order.tempId}
-                  onClick={() => setInspectOrder(order)}
+                  key={order.id || `${cat}-${order.tempId}-${order.erp12DocNo || ''}`}
+                  onClick={() => setInspectOrder(buildOrderForPrint(order))}
                   className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 shadow-xs transition cursor-pointer active:scale-[0.99] space-y-2"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {order.documentType === 'receipt' ? (
+                        {cat === 'receipts' ? (
                           <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-900/60 px-1.5 py-0.5 rounded">
                             Satış Fişi
                           </span>
-                        ) : order.documentType === 'invoice' ? (
+                        ) : cat === 'invoices' ? (
                           <span className="text-[10px] font-extrabold text-indigo-700 dark:text-indigo-300 bg-indigo-100 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-900/60 px-1.5 py-0.5 rounded flex items-center gap-0.5">
                             <FileCheck className="w-3 h-3" />
                             <span>Satış Faturası</span>
@@ -563,12 +586,12 @@ export const OrdersQueuePage: React.FC = () => {
                         <span className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
                           {order.tempId}
                         </span>
-                        {order.erp12DocNo && (
+                        {order.erp12DocNo && order.erp12DocNo !== order.tempId && (
                           <span className="text-[10px] font-mono font-bold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-950/70 border border-blue-200 dark:border-blue-900/60 px-1.5 py-0.5 rounded">
                             {order.erp12DocNo}
                           </span>
                         )}
-                        {order.invoiceStatus === 'invoiced' && order.documentType !== 'invoice' && (
+                        {cat === 'orders' && order.invoiceStatus === 'invoiced' && (
                           <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-100 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-900/60 px-1.5 py-0.5 rounded flex items-center gap-0.5">
                             <FileCheck className="w-3 h-3" />
                             <span>Faturalandı</span>
@@ -584,7 +607,7 @@ export const OrdersQueuePage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Durum & Fiyat */}
+                    {/* Durum & Tutar */}
                     <div className="shrink-0 text-right">
                       {isSynced && (
                         <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-900/60 px-2 py-0.5 rounded-full">
@@ -613,25 +636,28 @@ export const OrdersQueuePage: React.FC = () => {
 
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span>{order.items.length} Kalem Ürün</span>
-                    
+
                     <div className="flex items-center gap-2">
-                      {/* Termal Fiş Yazdır Butonu */}
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          openPrintSlip({ type: 'order', orderData: order });
+                          openPrintSlip({ type: 'order', orderData: buildOrderForPrint(order) });
                         }}
                         className="flex items-center gap-1 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-2.5 py-1 rounded-lg text-xs font-semibold transition active:scale-95"
-                        title="Termal Fiş Çıkar"
+                        title={cat === 'invoices' ? 'Fatura Görüntüle / Yazdır' : 'Fiş Görüntüle / Yazdır'}
                       >
                         <Printer className="w-3.5 h-3.5 text-indigo-500" />
-                        <span>Fiş Yazdır</span>
+                        <span>{cat === 'invoices' ? 'Fatura Yazdır' : 'Fiş Yazdır'}</span>
                       </button>
 
-                      <div className={`flex items-center gap-0.5 font-semibold ${
-                        userRole === 'customer' ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-600 dark:text-blue-400'
-                      }`}>
+                      <div
+                        className={`flex items-center gap-0.5 font-semibold ${
+                          userRole === 'customer'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-blue-600 dark:text-blue-400'
+                        }`}
+                      >
                         <span>Detay</span>
                         <ChevronRight className="w-3.5 h-3.5" />
                       </div>
@@ -644,141 +670,35 @@ export const OrdersQueuePage: React.FC = () => {
         </div>
       )}
 
-      {/* TAHSİLATLAR LİSTESİ */}
-      {activeTabSub === 'collections' && (
-        <div className="space-y-2.5 md:space-y-0 md:grid md:grid-cols-2 xl:grid-cols-3 md:gap-3.5">
-          {filteredCollections.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-              <Banknote className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
-              <p className="text-sm font-semibold">Bu filtrede tahsilat kaydı bulunmuyor.</p>
-              <button
-                onClick={() => openCollectionModal()}
-                className="mt-3 bg-emerald-600 text-white text-xs font-bold px-4 py-2 rounded-xl inline-flex items-center gap-1.5 shadow-sm active:scale-95 transition"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>İlk Tahsilatı Yap</span>
-              </button>
-            </div>
-          ) : (
-            filteredCollections.map((col) => {
-              const isPending = col.syncStatus === 'pending';
-              const isFailed = col.syncStatus === 'failed';
-              const isSynced = col.syncStatus === 'synced';
-              const methodConfig = paymentLabels[col.paymentMethod] || { label: col.paymentMethod, icon: Banknote, color: 'text-slate-700 bg-slate-100' };
-              const IconComp = methodConfig.icon;
-
-              return (
-                <div
-                  key={col.id || col.tempId}
-                  className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 shadow-xs transition space-y-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
-                          {col.receiptNo}
-                        </span>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${methodConfig.color}`}>
-                          <IconComp className="w-3 h-3" />
-                          <span>{methodConfig.label}</span>
-                        </span>
-                        {col.erpDocNo && (
-                          <span className="text-[10px] font-mono font-bold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-950/70 border border-blue-200 dark:border-blue-900/60 px-1.5 py-0.5 rounded">
-                            {col.erpDocNo}
-                          </span>
-                        )}
-                      </div>
-
-                      <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-1 truncate">
-                        {col.customerName}
-                      </h3>
-                      <div className="text-xs text-slate-400 dark:text-slate-500 mt-0.5 flex items-center gap-1">
-                        <Calendar className="w-3 h-3" />
-                        <span>{formatDate(col.createdAt)}</span>
-                      </div>
-
-                      {col.paymentMethod === 'kredi_karti' && (col.posBankName || col.posCardName) && (
-                        <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-1 font-semibold">
-                          POS: {col.posBankName} • {col.posCardName}
-                          {col.posLocationName ? ` (${col.posLocationName})` : ''}
-                        </p>
-                      )}
-
-                      {col.paymentMethod === 'cek' && col.checkNo && (
-                        <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-1 font-medium">
-                          Çek: {col.checkBank} • No: {col.checkNo} • Vade: {col.checkDueDate}
-                        </p>
-                      )}
-
-                      {col.notes && (
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 italic">
-                          "{col.notes}"
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Tutar & Senkron */}
-                    <div className="shrink-0 text-right">
-                      {isSynced && (
-                        <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-900/60 px-2 py-0.5 rounded-full">
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>ERP Aktarıldı</span>
-                        </span>
-                      )}
-                      {isPending && (
-                        <span className="flex items-center gap-1 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-900/60 px-2 py-0.5 rounded-full">
-                          <Clock className="w-3 h-3" />
-                          <span>Bekliyor</span>
-                        </span>
-                      )}
-                      {isFailed && (
-                        <span className="flex items-center gap-1 text-[11px] font-bold text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-900/60 px-2 py-0.5 rounded-full">
-                          <AlertCircle className="w-3 h-3" />
-                          <span>Hata</span>
-                        </span>
-                      )}
-
-                      <div className="text-base font-black text-emerald-600 dark:text-emerald-400 mt-1.5 flex items-center justify-end gap-0.5">
-                        <ArrowDownLeft className="w-4 h-4" />
-                        <span>{formatCurrency(col.amount)}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                    <span className="text-slate-400 text-[11px]">Plasiyer: {col.salesRepCode}</span>
-
-                    <button
-                      type="button"
-                      onClick={() => openPrintSlip({ type: 'collection', collectionData: col })}
-                      className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3 py-1.5 rounded-xl font-bold transition active:scale-95"
-                    >
-                      <Printer className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>Makbuz Yazdır</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
-
       {/* İADELER LİSTESİ */}
       {activeTabSub === 'returns' && (
         <div className="space-y-2.5 md:space-y-0 md:grid md:grid-cols-2 xl:grid-cols-3 md:gap-3.5">
           {filteredReturns.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+            <div className="md:col-span-2 xl:col-span-3 bg-white dark:bg-slate-900 rounded-2xl p-8 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
               <RotateCcw className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
               <p className="text-sm font-semibold">Bu filtrede iade kaydı bulunmuyor.</p>
+              {datePreset !== 'all' && allReturns.length > 0 && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('all')}
+                    className="bg-blue-50 dark:bg-blue-950/70 hover:bg-blue-100 dark:hover:bg-blue-900/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold px-4 py-2 rounded-xl inline-flex items-center gap-1.5 transition active:scale-95"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Tüm İadeleri Göster ({allReturns.length})</span>
+                  </button>
+                </div>
+              )}
               {userRole === 'plasiyer' && (
-                <button
-                  onClick={() => openReturnModal()}
-                  className="mt-3 bg-rose-600 text-white text-xs font-bold px-4 py-2 rounded-xl inline-flex items-center gap-1.5 shadow-sm active:scale-95 transition"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>İlk İadeyi Al</span>
-                </button>
+                <div className="pt-2">
+                  <button
+                    onClick={() => openReturnModal()}
+                    className="mt-1 bg-rose-600 text-white text-xs font-bold px-4 py-2 rounded-xl inline-flex items-center gap-1.5 shadow-sm active:scale-95 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>İlk İadeyi Al</span>
+                  </button>
+                </div>
               )}
             </div>
           ) : (
@@ -882,7 +802,7 @@ export const OrdersQueuePage: React.FC = () => {
         </div>
       )}
 
-      {/* Sipariş Detay Modalı */}
+      {/* Sipariş / Fiş / Fatura Detay Modalı */}
       {inspectOrder && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
           <div className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[85vh] overflow-y-auto p-4 space-y-4 shadow-2xl border border-slate-200 dark:border-slate-800">
@@ -890,7 +810,7 @@ export const OrdersQueuePage: React.FC = () => {
             <div className="flex items-start justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
-                  {inspectOrder.tempId}
+                  {inspectOrder.erp12DocNo || inspectOrder.tempId}
                 </span>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1">
                   {inspectOrder.customerName}
@@ -909,7 +829,9 @@ export const OrdersQueuePage: React.FC = () => {
 
             {/* Ürün Listesi */}
             <div className="space-y-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block">Sipariş Kalemleri</span>
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block">
+                Belge Kalemleri
+              </span>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-xl overflow-hidden">
                 {inspectOrder.items.map((item, idx) => (
                   <div key={idx} className="p-2.5 flex items-center justify-between text-xs bg-slate-50/50 dark:bg-slate-855/40">
@@ -946,55 +868,61 @@ export const OrdersQueuePage: React.FC = () => {
               </div>
               <div className="flex justify-between font-black text-sm pt-2 border-t border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white">
                 <span>Genel Toplam:</span>
-                <span className="text-base text-emerald-600 dark:text-emerald-400 font-black">{formatCurrency(inspectOrder.grandTotal)}</span>
+                <span className="text-base text-emerald-600 dark:text-emerald-400 font-black">
+                  {formatCurrency(inspectOrder.grandTotal)}
+                </span>
               </div>
             </div>
 
-            {/* Faturalandırma Durumu ve Butonu */}
-            <div className="p-3.5 rounded-2xl border text-xs flex items-center justify-between bg-slate-50 dark:bg-slate-800/60 border-slate-100 dark:border-slate-750">
-              <div>
-                <span className="text-slate-400 block text-[10px] uppercase font-bold">Fatura Durumu</span>
-                {inspectOrder.invoiceStatus === 'invoiced' ? (
-                  <div className="flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400 font-bold mt-0.5">
-                    <FileCheck className="w-4 h-4" />
-                    <span>Faturası Kesildi ({inspectOrder.invoiceNo})</span>
-                  </div>
-                ) : (
-                  <span className="text-amber-600 dark:text-amber-400 font-semibold mt-0.5 block">
-                    ⏳ Fatura Sevk Onayı Bekliyor
-                  </span>
+            {/* Yalnızca Sipariş kayıtlarında Faturalandırma Durumu */}
+            {getOrderSubCategory(inspectOrder) === 'orders' && (
+              <div className="p-3.5 rounded-2xl border text-xs flex items-center justify-between bg-slate-50 dark:bg-slate-800/60 border-slate-100 dark:border-slate-750">
+                <div>
+                  <span className="text-slate-400 block text-[10px] uppercase font-bold">Fatura Durumu</span>
+                  {inspectOrder.invoiceStatus === 'invoiced' ? (
+                    <div className="flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400 font-bold mt-0.5">
+                      <FileCheck className="w-4 h-4" />
+                      <span>Faturası Kesildi ({inspectOrder.invoiceNo || inspectOrder.erp12DocNo})</span>
+                    </div>
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400 font-semibold mt-0.5 block">
+                      ⏳ Fatura Sevk Onayı Bekliyor
+                    </span>
+                  )}
+                </div>
+
+                {userRole === 'plasiyer' && inspectOrder.invoiceStatus !== 'invoiced' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ord = inspectOrder;
+                      setInspectOrder(null);
+                      setInvoicingOrder(ord);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition active:scale-95"
+                  >
+                    <FileCheck className="w-3.5 h-3.5" />
+                    <span>Faturalaştır</span>
+                  </button>
                 )}
               </div>
-
-              {userRole === 'plasiyer' && inspectOrder.invoiceStatus !== 'invoiced' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const ord = inspectOrder;
-                    setInspectOrder(null);
-                    setInvoicingOrder(ord);
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition active:scale-95"
-                >
-                  <FileCheck className="w-3.5 h-3.5" />
-                  <span>Faturalaştır</span>
-                </button>
-              )}
-            </div>
+            )}
 
             {/* Butonlar */}
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => {
-                  const ord = inspectOrder;
+                  const ord = buildOrderForPrint(inspectOrder);
                   setInspectOrder(null);
                   openPrintSlip({ type: 'order', orderData: ord });
                 }}
                 className="flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 rounded-xl transition active:scale-95 shadow-xs"
               >
                 <Printer className="w-4 h-4" />
-                <span>Fiş Yazdır</span>
+                <span>
+                  {getOrderSubCategory(inspectOrder) === 'invoices' ? 'Fatura Yazdır' : 'Fiş Yazdır'}
+                </span>
               </button>
 
               <button
@@ -1080,17 +1008,17 @@ export const OrdersQueuePage: React.FC = () => {
               <span className="text-slate-400 text-[10px] uppercase font-bold">Aktarım Durumu</span>
               {inspectReturn.syncStatus === 'synced' ? (
                 <span className="text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <CheckCircle2 className="w-3 h-3" />
                   <span>Aktarıldı ({inspectReturn.erpDocNo || 'FINANS'})</span>
                 </span>
               ) : inspectReturn.syncStatus === 'failed' ? (
                 <span className="text-rose-600 dark:text-rose-400 font-bold flex items-center gap-1">
-                  <AlertCircle className="w-3.5 h-3.5" />
+                  <AlertCircle className="w-3 h-3" />
                   <span>Hata: {inspectReturn.errorMessage || 'Bağlantı hatası'}</span>
                 </span>
               ) : (
                 <span className="text-amber-600 dark:text-amber-400 font-bold flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5" />
+                  <Clock className="w-3 h-3" />
                   <span>Sırada Bekliyor</span>
                 </span>
               )}
@@ -1133,4 +1061,3 @@ export const OrdersQueuePage: React.FC = () => {
     </div>
   );
 };
-

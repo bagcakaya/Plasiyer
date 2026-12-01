@@ -3436,9 +3436,9 @@ export const erpQueries = {
     return created;
   },
 
-  // 13. ERP12 SIPARIS TABLOSUNDAKİ SİPARİŞLERİ VE DETAYLARINI PLASİYER SİPARİŞ HAVUZUNA ÇEKME
+  // 13. ERP12 SIPARIS VE FIS (SATIŞ FİŞİ & SATIŞ FATURASI) KAYITLARINI RAPORLAR HAVUZUNA ÇEKME
   async getOrders() {
-    const [sipRows, sipDetRows] = await Promise.all([
+    const [sipRows, sipDetRows, fisRows, fisDetRows] = await Promise.all([
       executeJsonQuery(`
         SELECT TOP 100
           CAST(S.ID AS varchar(30)) AS erpId,
@@ -3449,6 +3449,9 @@ export const erpQueries = {
           CAST(S.CARI AS varchar(30)) AS customerId,
           LTRIM(RTRIM(ISNULL(C.KOD, ''))) AS customerCode,
           LTRIM(RTRIM(ISNULL(C.AD, ''))) AS customerName,
+          LTRIM(RTRIM(ISNULL(C.VERGI_DAIRESI, ''))) AS customerTaxOffice,
+          LTRIM(RTRIM(ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')))) AS customerTaxNumber,
+          LTRIM(RTRIM(ISNULL(CA.ADRES, ''))) AS customerAddress,
           CAST(ISNULL(CP.PERSONEL_NO, S.CARI_PERSONEL) AS varchar(30)) AS salesRepCode,
           LTRIM(RTRIM(ISNULL(P.AD, ''))) AS salesRepName,
           ISNULL(S.SATIR_TOPLAM, 0) AS subtotal,
@@ -3460,6 +3463,7 @@ export const erpQueries = {
           LTRIM(RTRIM(ISNULL(L.AD, 'Merkez'))) AS locationName
         FROM SIPARIS S WITH(NOLOCK)
         LEFT JOIN CARI C WITH(NOLOCK) ON C.ID = S.CARI
+        LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.CARI = C.ID AND CA.VARSAYILAN = 1
         LEFT JOIN CARI P WITH(NOLOCK) ON P.ID = S.CARI_PERSONEL AND P.CARI_TUR = 2
         LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = S.CARI_PERSONEL
         LEFT JOIN LOKASYON L WITH(NOLOCK) ON L.ID = S.LOKASYON
@@ -3491,14 +3495,70 @@ export const erpQueries = {
         LEFT JOIN STOK_BIRIM SB WITH(NOLOCK) ON SB.ID = SD.STOK_BIRIM
         ORDER BY SD.ID ASC
       `).catch(() => []),
+      executeJsonQuery(`
+        SELECT TOP 100
+          CAST(F.ID AS varchar(30)) AS erpId,
+          CASE WHEN F.FIS_TURU = 2 THEN 'invoice' ELSE 'receipt' END AS documentType,
+          LTRIM(RTRIM(ISNULL(F.BELGENO, ''))) AS docNo,
+          CONVERT(varchar(23), ISNULL(F.ISLEM_TARIHI, F.FIS_TARIHI), 126) AS orderDateIso,
+          CONVERT(varchar(10), ISNULL(F.FIS_TARIHI, GETDATE()), 120) AS deliveryDate,
+          CAST(F.CARI AS varchar(30)) AS customerId,
+          LTRIM(RTRIM(ISNULL(C.KOD, ''))) AS customerCode,
+          LTRIM(RTRIM(ISNULL(C.AD, ''))) AS customerName,
+          LTRIM(RTRIM(ISNULL(C.VERGI_DAIRESI, ''))) AS customerTaxOffice,
+          LTRIM(RTRIM(ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')))) AS customerTaxNumber,
+          LTRIM(RTRIM(ISNULL(CA.ADRES, ''))) AS customerAddress,
+          CAST(ISNULL(CP.PERSONEL_NO, F.CARI_PERSONEL) AS varchar(30)) AS salesRepCode,
+          LTRIM(RTRIM(ISNULL(P.AD, ''))) AS salesRepName,
+          ISNULL(F.SATIR_TOPLAM, 0) AS subtotal,
+          ISNULL(F.SATIR_ISKONTO_TOPLAM, 0) AS totalDiscount,
+          ISNULL(F.KDV_TOPLAM, 0) AS totalVat,
+          ISNULL(F.GENELTOPLAM, 0) AS grandTotal,
+          LTRIM(RTRIM(ISNULL(F.ACIKLAMA, ''))) AS notes,
+          LTRIM(RTRIM(ISNULL(L.AD, 'Merkez'))) AS locationName
+        FROM FIS F WITH(NOLOCK)
+        LEFT JOIN CARI C WITH(NOLOCK) ON C.ID = F.CARI
+        LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.CARI = C.ID AND CA.VARSAYILAN = 1
+        LEFT JOIN CARI P WITH(NOLOCK) ON P.ID = F.CARI_PERSONEL AND P.CARI_TUR = 2
+        LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = F.CARI_PERSONEL
+        LEFT JOIN LOKASYON L WITH(NOLOCK) ON L.ID = F.LOKASYON
+        WHERE ISNULL(F.AKTIF, 1) = 1
+          AND F.FIS_TURU IN (2, 20)
+        ORDER BY F.ID DESC
+      `).catch(() => []),
+      executeJsonQuery(`
+        SELECT
+          CAST(FD.FIS AS varchar(30)) AS erpId,
+          CAST(FD.STOK AS varchar(30)) AS productId,
+          LTRIM(RTRIM(ISNULL(FD.KOD, ISNULL(ST.KOD, '')))) AS productCode,
+          LTRIM(RTRIM(ISNULL(ST.AD, ISNULL(FD.KOD, 'Ürün')))) AS productName,
+          LTRIM(RTRIM(ISNULL(SB.AD, 'ADET'))) AS unit,
+          ISNULL(FD.MIKTAR_FIS, 1) AS quantity,
+          ISNULL(FD.DAHIL_FIYAT, ISNULL(FD.FIYAT, 0)) AS unitPrice,
+          ISNULL(FD.ISKONTO_HESAP, 0) AS discountPercent,
+          ISNULL(FD.KDV_TOPTAN, 20) AS vatRate,
+          ISNULL(FD.DAHIL_TUTAR, 0) AS totalAmount,
+          ISNULL(FD.TOPLAM_KDV, 0) AS vatAmount,
+          ISNULL(FD.DAHIL_TUTAR, 0) AS grandTotal
+        FROM FIS_DETAY FD WITH(NOLOCK)
+        INNER JOIN (
+          SELECT TOP 100 ID FROM FIS WITH(NOLOCK)
+          WHERE ISNULL(AKTIF, 1) = 1 AND FIS_TURU IN (2, 20)
+          ORDER BY ID DESC
+        ) F ON F.ID = FD.FIS
+        LEFT JOIN STOK ST WITH(NOLOCK) ON ST.ID = FD.STOK
+        LEFT JOIN STOK_BIRIM SB WITH(NOLOCK) ON SB.ID = FD.STOK_BIRIM
+        ORDER BY FD.ID ASC
+      `).catch(() => []),
     ]);
 
-    const itemsByOrderId = new Map();
-    if (Array.isArray(sipDetRows)) {
-      for (const det of sipDetRows) {
+    const buildItemsMap = (detRows) => {
+      const map = new Map();
+      if (!Array.isArray(detRows)) return map;
+      for (const det of detRows) {
         const oid = String(det.erpId || '').trim();
         if (!oid) continue;
-        if (!itemsByOrderId.has(oid)) itemsByOrderId.set(oid, []);
+        if (!map.has(oid)) map.set(oid, []);
         const qty = Number(det.quantity || 1);
         const unitPrice = Number(det.unitPrice || 0);
         const disc = Number(det.discountPercent || 0);
@@ -3506,7 +3566,7 @@ export const erpQueries = {
         const grandTotal = Number(det.grandTotal || Number((netPrice * qty).toFixed(2)));
         const vatRate = Number(det.vatRate ?? 20);
         const vatAmount = Number(det.vatAmount || Number((grandTotal - grandTotal / (1 + vatRate / 100)).toFixed(2)));
-        itemsByOrderId.get(oid).push({
+        map.get(oid).push({
           productId: String(det.productId || det.productCode || ''),
           productCode: String(det.productCode || ''),
           productName: String(det.productName || det.productCode || 'Ürün'),
@@ -3521,11 +3581,21 @@ export const erpQueries = {
           grandTotal,
         });
       }
-    }
+      return map;
+    };
 
-    return (sipRows || []).map((row) => {
+    const itemsByOrderId = buildItemsMap(sipDetRows);
+    const itemsByFisId = buildItemsMap(fisDetRows);
+
+    const mapHeaderRow = (row, itemsMap, fallbackPrefix) => {
       const erpId = String(row.erpId || '').trim();
-      const docNo = String(row.docNo || `ERP-${erpId}`).trim();
+      const docType =
+        row.documentType === 'invoice'
+          ? 'invoice'
+          : row.documentType === 'receipt'
+          ? 'receipt'
+          : 'order';
+      const docNo = String(row.docNo || `${fallbackPrefix}-${erpId}`).trim();
       const rawIso = String(row.orderDateIso || '').trim();
       const orderDate = rawIso
         ? rawIso.includes('+') || rawIso.endsWith('Z')
@@ -3534,21 +3604,24 @@ export const erpQueries = {
         : new Date().toISOString();
       const locName = String(row.locationName || 'Merkez').trim();
       const isHot = locName.toUpperCase() !== 'MERKEZ';
-      const isInvoiced = Number(row.fisId || 0) > 0;
+      const isInvoiced = docType === 'invoice' || Number(row.fisId || 0) > 0;
 
       return {
         tempId: docNo,
         erp12DocNo: docNo,
-        documentType: 'order',
+        documentType: docType,
         customerId: String(row.customerId || ''),
         customerCode: String(row.customerCode || ''),
         customerName: String(row.customerName || 'CARİ'),
+        customerTaxOffice: String(row.customerTaxOffice || '').trim() || undefined,
+        customerTaxNumber: String(row.customerTaxNumber || '').trim() || undefined,
+        customerAddress: String(row.customerAddress || '').trim() || undefined,
         salesRepCode: String(row.salesRepCode && row.salesRepCode !== '0' ? row.salesRepCode : ''),
         salesRepName: String(row.salesRepName || '').trim() || undefined,
         orderDate,
         deliveryDate: String(row.deliveryDate || orderDate.slice(0, 10)),
         notes: String(row.notes || ''),
-        items: itemsByOrderId.get(erpId) || [],
+        items: itemsMap.get(erpId) || [],
         subtotal: Number(row.subtotal || 0),
         totalDiscount: Number(row.totalDiscount || 0),
         totalVat: Number(row.totalVat || 0),
@@ -3557,10 +3630,18 @@ export const erpQueries = {
         vanPlate: isHot ? locName : undefined,
         status: 'synced',
         invoiceStatus: isInvoiced ? 'invoiced' : 'pending',
+        invoiceNo: docType === 'invoice' ? docNo : undefined,
         createdAt: orderDate,
         syncedAt: orderDate,
       };
-    });
+    };
+
+    const mappedOrders = (sipRows || []).map((r) => mapHeaderRow(r, itemsByOrderId, 'ERP'));
+    const mappedFis = (fisRows || []).map((r) => mapHeaderRow(r, itemsByFisId, 'FIS'));
+
+    return [...mappedOrders, ...mappedFis].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
   },
 
   // 14. ERP12 AKTİF BANKALAR VE BANKA_POS (POS KARTLARI) LİSTESİNİ ÇEKME

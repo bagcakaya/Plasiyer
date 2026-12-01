@@ -2097,6 +2097,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           syncedAt: new Date().toISOString(),
         };
 
+        const savedDocId = await db.orders.add(completedOrder);
+        completedOrder.id = savedDocId;
+
         if (activeCust?.id) {
           const cust = await db.customers.get(activeCust.id);
           if (cust) {

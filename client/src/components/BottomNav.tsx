@@ -33,7 +33,7 @@ export const BottomNav: React.FC = () => {
     },
     {
       id: 'orders' as const,
-      label: 'Sipariş',
+      label: 'Raporlar',
       icon: Clock,
       badge: pendingOrdersCount > 0 ? pendingOrdersCount : undefined,
       badgeColor: 'bg-rose-600',

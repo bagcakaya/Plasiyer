@@ -12,7 +12,6 @@ import {
   FileCheck, 
   ShoppingCart, 
   Banknote, 
-  Calendar, 
   CheckCircle2, 
   FileText, 
   Building, 
@@ -232,37 +231,6 @@ export const CustomersPage: React.FC = () => {
     return (parts[0][0] + parts[1][0]).toUpperCase();
   };
 
-  // Cari bazlı finansal simülasyon / gerçek veri hesaplama
-  const getCustomerFinancials = (cust: Customer) => {
-    const balance = cust.balance || 0;
-    
-    // Vadesi Geçmiş Ödemeler
-    let overdueAmount = 0;
-    let overdueDays = 0;
-    if (balance > 0) {
-      overdueAmount = Math.round(balance * 0.35 * 100) / 100;
-      overdueDays = overdueAmount > 5000 ? 18 : 7;
-    }
-
-    // Son Tahsilat
-    let lastCollectionAmount = 0;
-    let lastCollectionDate = '';
-    if (balance > 0) {
-      lastCollectionAmount = Math.round((balance * 0.45 + 1200) * 100) / 100;
-      lastCollectionDate = '14 Ekim 2026 (Nakit)';
-    } else {
-      lastCollectionAmount = 15000;
-      lastCollectionDate = '22 Ekim 2026 (Havale)';
-    }
-
-    return {
-      overdueAmount,
-      overdueDays,
-      lastCollectionAmount,
-      lastCollectionDate,
-    };
-  };
-
   return (
     <div className="w-full flex-1 min-h-0 h-full flex flex-col bg-slate-100 dark:bg-slate-950 p-2 sm:p-3 text-slate-900 dark:text-slate-100 overflow-hidden">
       {/* Güncelleme Bildirim Toast Bandı */}
@@ -364,7 +332,6 @@ export const CustomersPage: React.FC = () => {
             }`}
           >
             {visibleCustomers.map((cust, idx) => {
-              const fin = getCustomerFinancials(cust);
               const initials = getInitials(cust.name);
               const isSelected = selectedCustomer?.id === cust.id;
               const isExpanded = expandedCustomerId === cust.id;
@@ -510,59 +477,12 @@ export const CustomersPage: React.FC = () => {
                   {/* GÖRSEL-1 ÇEKMECE İÇERİĞİ (Yalnızca Çekmece Açıldığında Görünür) */}
                   {isExpanded && (
                     <>
-                      {/* Finansal Bilgiler (Karşılıklı Şık Satırlar) */}
+                      {/* Ekstre Bilgileri */}
                       <div className="my-auto py-1 sm:py-2 min-h-0 animate-fadeIn">
-                        <div className="bg-slate-50 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3 space-y-2.5 shadow-inner">
-                          {/* 1. Vadesi Geçmiş Ödemeler */}
-                          <div className="flex items-center justify-between pb-2 border-b border-slate-200/60 dark:border-slate-800/60">
-                            <div className="flex items-center gap-2.5">
-                              <div className="w-7 h-7 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold shrink-0">
-                                <Calendar className="w-3.5 h-3.5" />
-                              </div>
-                              <div>
-                                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
-                                  Vadesi Geçmiş Ödemeler
-                                </span>
-                                <span className="text-[10px] text-slate-400">
-                                  {fin.overdueAmount > 0 ? `${fin.overdueDays} gün gecikmede` : 'Gecikmiş borç yok'}
-                                </span>
-                              </div>
-                            </div>
-                            <span
-                              className={`text-xs sm:text-sm font-black ${
-                                fin.overdueAmount > 0
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                              }`}
-                            >
-                              {formatCurrency(fin.overdueAmount)}
-                            </span>
-                          </div>
-
-                          {/* 2. Son Tahsilat */}
-                          <div className="flex items-center justify-between pb-2 border-b border-slate-200/60 dark:border-slate-800/60">
-                            <div className="flex items-center gap-2.5">
-                              <div className="w-7 h-7 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                              </div>
-                              <div>
-                                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
-                                  Son Tahsilat
-                                </span>
-                                <span className="text-[10px] text-slate-400 truncate max-w-[160px] block">
-                                  {fin.lastCollectionDate}
-                                </span>
-                              </div>
-                            </div>
-                            <span className="text-xs sm:text-sm font-black text-emerald-600 dark:text-emerald-400">
-                              {formatCurrency(fin.lastCollectionAmount)}
-                            </span>
-                          </div>
-
-                          {/* 3. Ekstre Bilgileri (Tıklanabilir Bakiye ve Detay) */}
+                        <div className="bg-slate-50 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3 shadow-inner">
                           <div 
                             onClick={() => setStatementCustomer(cust)}
-                            className="flex items-center justify-between pt-0.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-900/60 -mx-1 px-1 rounded-lg transition"
+                            className="flex items-center justify-between cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-900/60 -mx-1 px-1 rounded-lg transition"
                             title="Bu carinin detaylı hesap ekstresini aç"
                           >
                             <div className="flex items-center gap-2.5">

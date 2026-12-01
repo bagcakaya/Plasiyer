@@ -158,8 +158,13 @@ export const syncService = {
         if (existing && existing.id) {
           await db.orders.update(existing.id, {
             status: 'synced',
+            documentType: rem.documentType || existing.documentType,
             erp12DocNo: rem.erp12DocNo || existing.erp12DocNo,
+            invoiceNo: rem.invoiceNo || existing.invoiceNo,
             invoiceStatus: rem.invoiceStatus || existing.invoiceStatus,
+            customerTaxNumber: rem.customerTaxNumber || existing.customerTaxNumber,
+            customerTaxOffice: rem.customerTaxOffice || existing.customerTaxOffice,
+            customerAddress: rem.customerAddress || existing.customerAddress,
             orderDate: rem.orderDate || existing.orderDate,
             createdAt: rem.createdAt || existing.createdAt,
             grandTotal: rem.grandTotal ?? existing.grandTotal,

@@ -282,6 +282,9 @@ export const CartPage: React.FC = () => {
     }
 
     const previousCustomerBalance = activeCustomer?.balance || 0;
+    const selectedSnapshotItems = cart.filter((it) => it.selected !== false);
+    const snapshotSummary = { ...cartSummary };
+    const snapshotCustomer = activeCustomer ? { ...activeCustomer } : null;
 
     setIsSubmitting(true);
     setSubmittingDocType(docType);
@@ -295,6 +298,37 @@ export const CartPage: React.FC = () => {
       let savedOrder: Order | null = result.savedOrder || null;
       if (!savedOrder && result.orderId) {
         savedOrder = (await db.orders.get(result.orderId)) || null;
+      }
+      if (!savedOrder && (docType === 'invoice' || docType === 'receipt')) {
+        const nowIso = new Date().toISOString();
+        const fallbackDocNo =
+          result.erp12DocNo ||
+          `${docType === 'invoice' ? 'FTR' : 'FIS'}-${nowIso.slice(0, 10).replace(/-/g, '')}`;
+        savedOrder = {
+          tempId: fallbackDocNo,
+          documentType: docType,
+          erp12DocNo: result.erp12DocNo || fallbackDocNo,
+          ...(docType === 'invoice'
+            ? { invoiceStatus: 'invoiced', invoiceNo: result.erp12DocNo || fallbackDocNo }
+            : {}),
+          customerId: snapshotCustomer?.id || '',
+          customerCode: snapshotCustomer?.code || '',
+          customerName: snapshotCustomer?.name || 'PERAKENDE SATIŞ',
+          customerTaxNumber: snapshotCustomer?.taxNumber,
+          customerTaxOffice: snapshotCustomer?.taxOffice,
+          customerAddress: snapshotCustomer?.address,
+          salesRepCode: '',
+          orderDate: nowIso,
+          deliveryDate,
+          notes: orderNotes,
+          items: selectedSnapshotItems,
+          subtotal: snapshotSummary.subtotal,
+          totalDiscount: snapshotSummary.totalDiscount,
+          totalVat: snapshotSummary.totalVat,
+          grandTotal: snapshotSummary.grandTotal,
+          status: 'synced',
+          createdAt: nowIso,
+        };
       }
       setOrderNotes('');
 
@@ -919,7 +953,7 @@ export const CartPage: React.FC = () => {
                   }}
                   className="flex-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white text-xs font-bold py-2.5 rounded-xl transition"
                 >
-                  Siparişleri Gör
+                  Raporları Gör
                 </button>
               ) : (
                 <button

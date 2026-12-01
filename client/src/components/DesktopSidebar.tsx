@@ -88,9 +88,9 @@ export const DesktopSidebar: React.FC = () => {
     },
     {
       id: 'orders' as const,
-      label: 'Sipariş & Tahsilat',
+      label: 'Raporlar',
       icon: Clock,
-      desc: 'Geçmiş fişler ve kuyruk',
+      desc: 'Sipariş, fiş, fatura ve iade',
       badge: totalPending > 0 ? totalPending : undefined,
       badgeColor: 'bg-rose-600 text-white font-bold',
     },
