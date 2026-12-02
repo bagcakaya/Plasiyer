@@ -4490,8 +4490,10 @@ export const erpQueries = {
               SATIR_TOPLAM, SATIR_ISKONTO_TOPLAM, SIPARIS_ISKONTO_ORAN, SIPARIS_ISKONTO_TOPLAM,
               YUVARLAMA, KDV_TOPLAM, OTV_TOPLAM, TEFKIFAT_TOPLAM, GENELTOPLAM,
               ACIKLAMA, FIS, AKTIF, MOBIL_MI, ONAYLI, VADE_SECENEKLERI,
+              SIPARIS_OZEL_KOD_1, SIPARIS_OZEL_KOD_2, SIPARIS_OZEL_KOD_3, SIPARIS_OZEL_KOD_4, SIPARIS_OZEL_KOD_5,
               BELGE_YETKILISI, YAZILDI, EMAIL_GONDERILDI, NAKLIYE_ODEME_TIPI, SEVK_SEKLI,
-              KARSI_SIPARIS_NO, DOVIZ_KUR_SECIMI, FIS_ODEME_TIPI_ISKONTOLARI, FIS_ALT_TIPI, BELGE_DURUM
+              KARSI_SIPARIS_NO, ARTTIRIM, DOVIZ_KUR_SECIMI, FIS_ODEME_TIPI_ISKONTOLARI,
+              IHRACAT_GONDERIM_SEKLI, IHRACAT_TESLIM_SEKLI, FIS_ALT_TIPI
             ) VALUES (
               @sipId, 3, @lokId, @cariId, @cariAdresId, @cariAdresId, @projeId,
               LEFT(N'${qNo}', 50), @sipTarihi, @terminTarihi, GETDATE(), @terminTarihi,
@@ -4500,7 +4502,9 @@ export const erpQueries = {
               0, ${totalVatNum}, 0, 0, ${grandTotalNum},
               LEFT(@noteParts, 100), 0, 1, 1, 1, 17,
               0, 0, 0, 0, 0,
-              '', 2, 1, 1, 1
+              0, 0, 0, 0, 0,
+              '', 0, 2, 1,
+              0, 0, 1
             );
 
             IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @sipId)
