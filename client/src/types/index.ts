@@ -765,5 +765,68 @@ export interface PlasiyerPerformanceSummary {
   visitSuccessRatePercent: number;
 }
 
+// AŞAMA 12: KURUMSAL TEKLİF (FİYATLI & FİYATSIZ LİSTE) MODÜLÜ
+export type QuoteCurrency = 'TRY' | 'USD' | 'EUR';
+
+export interface QuoteClause {
+  id: string;
+  title: string;
+  content: string;
+  selected: boolean;
+}
+
+export interface QuoteItem {
+  id: string;
+  productId?: string;
+  productCode: string;
+  productName: string;
+  description?: string;
+  image?: string;
+  quantity: number;
+  unit: string;
+  unitPriceExclVat: number; // KDV Hariç Birim Fiyat
+  unitPriceInclVat: number; // KDV Dahil Birim Fiyat
+  discountPercent: number;
+  vatRate: number;
+  lineSubtotalExclVat: number; // İskonto düşülmüş KDV hariç satır tutarı
+  lineVatAmount: number;
+  lineTotalInclVat: number;
+}
+
+export interface QuoteRecord {
+  id?: number;
+  quoteNo: string; // Örn: "TKL-2026-001"
+  companyCode: string;
+  designMode: 'priced' | 'unpriced';
+  title?: string; // Teklif Konusu / Başlığı
+  quoteDate: string; // YYYY-MM-DD
+  validityDate?: string; // YYYY-MM-DD
+  currency: QuoteCurrency;
+  showVat: boolean;
+  // Teklif Verilen Cari / Müşteri Bilgileri (Yeşil Alan)
+  customerId?: string;
+  customerCode?: string;
+  customerName: string;
+  contactPerson?: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  customerTaxInfo?: string; // Vergi Dairesi / VKN-TCKN
+  // Hazırlayan Kişi (Mavi Alan — Plasiyer ise otomatik, Yönetici ise elle girilen veya boş)
+  salesRepCode: string;
+  preparedBy: string;
+  // Ürün / Hizmet Kalemleri (Mor Alan)
+  items: QuoteItem[];
+  subtotal: number;
+  totalDiscount: number;
+  totalVat: number;
+  grandTotal: number;
+  // Belge Altı Maddeleri ve Özel Not
+  clauses: QuoteClause[];
+  extraNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+
 
 

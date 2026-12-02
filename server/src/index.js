@@ -733,6 +733,87 @@ app.get('/api/company-info', async (req, res) => {
   }
 });
 
+// 0.2 FİRMA ÖZEL LOGOSU GETİR / KAYDET VE KURUMSAL TEKLİFLER API
+app.get('/api/company-logo', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ logo: null });
+  }
+  try {
+    const companyCode = String(req.query.company || req.query.companyCode || sqlContext.getStore()?.companyCode || '01')
+      .trim()
+      .toUpperCase();
+    const logo = await erpQueries.getCompanyLogo(companyCode);
+    res.json({ success: true, logo });
+  } catch {
+    res.json({ success: true, logo: null });
+  }
+});
+
+app.post('/api/company-logo', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ success: false, error: 'Yetkisiz erişim' });
+  }
+  try {
+    const companyCode = String(req.body?.companyCode || sqlContext.getStore()?.companyCode || '01')
+      .trim()
+      .toUpperCase();
+    const logo = String(req.body?.logo || '');
+    if (logo.length > 3 * 1024 * 1024) {
+      return res.status(400).json({ success: false, error: 'Logo boyutu çok büyük.' });
+    }
+    await erpQueries.saveCompanyLogo(companyCode, logo);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/quotes', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ quotes: [] });
+  }
+  try {
+    const companyCode = String(req.query.company || req.query.companyCode || sqlContext.getStore()?.companyCode || '')
+      .trim()
+      .toUpperCase();
+    const quotes = await erpQueries.getQuotes(companyCode);
+    res.json({ success: true, quotes });
+  } catch {
+    res.json({ success: true, quotes: [] });
+  }
+});
+
+app.post('/api/quotes', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ success: false, error: 'Yetkisiz erişim' });
+  }
+  try {
+    const quote = req.body?.quote;
+    if (!quote || !quote.quoteNo) {
+      return res.status(400).json({ success: false, error: 'Geçersiz teklif verisi.' });
+    }
+    const result = await erpQueries.upsertQuote(quote);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/quotes/:quoteNo', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ success: false, error: 'Yetkisiz erişim' });
+  }
+  try {
+    const companyCode = String(req.query.company || req.query.companyCode || sqlContext.getStore()?.companyCode || '')
+      .trim()
+      .toUpperCase();
+    await erpQueries.deleteQuote(companyCode, req.params.quoteNo);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // 0. CANLI BİLDİRİM AKIŞI (Server-Sent Events - SSE)
 app.get('/api/notifications/stream', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');

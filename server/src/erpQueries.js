@@ -3995,5 +3995,146 @@ export const erpQueries = {
       };
     });
   },
+
+  // 15. FİRMA ÖZEL LOGOSU & KURUMSAL TEKLİF TABLOLARI (ERP12 SQL SERVER KALICI DEPOLAMA)
+  async ensureQuoteTables() {
+    await executeJsonQuery(`
+      IF OBJECT_ID('dbo.ERP12_MOBIL_FIRMA_LOGO', 'U') IS NULL
+      BEGIN
+        CREATE TABLE dbo.ERP12_MOBIL_FIRMA_LOGO (
+          FIRMA_KODU nvarchar(50) NOT NULL PRIMARY KEY,
+          LOGO_BASE64 nvarchar(max) NULL,
+          GUNCELLEME_TARIHI datetime NOT NULL DEFAULT GETDATE()
+        );
+      END;
+
+      IF OBJECT_ID('dbo.ERP12_MOBIL_TEKLIF', 'U') IS NULL
+      BEGIN
+        CREATE TABLE dbo.ERP12_MOBIL_TEKLIF (
+          ID int IDENTITY(1,1) PRIMARY KEY,
+          FIRMA_KODU nvarchar(50) NOT NULL,
+          TEKLIF_NO nvarchar(50) NOT NULL,
+          MUSTERI_KODU nvarchar(60) NULL,
+          MUSTERI_ADI nvarchar(250) NOT NULL,
+          PLASIYER_KODU nvarchar(50) NULL,
+          GENEL_TOPLAM float NOT NULL DEFAULT 0,
+          VERI_JSON nvarchar(max) NOT NULL,
+          AKTIF bit NOT NULL DEFAULT 1,
+          OLUSTURMA_TARIHI datetime NOT NULL DEFAULT GETDATE(),
+          GUNCELLEME_TARIHI datetime NOT NULL DEFAULT GETDATE()
+        );
+      END;
+      SELECT 1 AS ok;
+    `);
+  },
+
+  async getCompanyLogo(companyCode = '01') {
+    try {
+      await this.ensureQuoteTables();
+      const esc = String(companyCode || '01').replace(/'/g, "''").trim().toUpperCase();
+      const rows = await executeJsonQuery(`
+        SELECT TOP 1 LOGO_BASE64 AS logo
+        FROM dbo.ERP12_MOBIL_FIRMA_LOGO WITH(NOLOCK)
+        WHERE UPPER(FIRMA_KODU) = N'${esc}'
+      `);
+      return rows?.[0]?.logo ? String(rows[0].logo) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async saveCompanyLogo(companyCode = '01', logoDataUrl = '') {
+    await this.ensureQuoteTables();
+    const escCode = String(companyCode || '01').replace(/'/g, "''").trim().toUpperCase();
+    const escLogo = String(logoDataUrl || '').replace(/'/g, "''");
+    await executeJsonQuery(`
+      IF EXISTS (SELECT 1 FROM dbo.ERP12_MOBIL_FIRMA_LOGO WHERE UPPER(FIRMA_KODU) = N'${escCode}')
+        UPDATE dbo.ERP12_MOBIL_FIRMA_LOGO
+        SET LOGO_BASE64 = ${escLogo ? `N'${escLogo}'` : 'NULL'}, GUNCELLEME_TARIHI = GETDATE()
+        WHERE UPPER(FIRMA_KODU) = N'${escCode}';
+      ELSE
+        INSERT INTO dbo.ERP12_MOBIL_FIRMA_LOGO (FIRMA_KODU, LOGO_BASE64, GUNCELLEME_TARIHI)
+        VALUES (N'${escCode}', ${escLogo ? `N'${escLogo}'` : 'NULL'}, GETDATE());
+      SELECT 1 AS ok;
+    `);
+    return { success: true };
+  },
+
+  async getQuotes(companyCode = '') {
+    try {
+      await this.ensureQuoteTables();
+      const escCode = String(companyCode || '').replace(/'/g, "''").trim().toUpperCase();
+      const whereClause = escCode && escCode !== '01' ? `AND UPPER(FIRMA_KODU) = N'${escCode}'` : '';
+      const rows = await executeJsonQuery(`
+        SELECT TOP 300 VERI_JSON AS jsonStr
+        FROM dbo.ERP12_MOBIL_TEKLIF WITH(NOLOCK)
+        WHERE AKTIF = 1 ${whereClause}
+        ORDER BY GUNCELLEME_TARIHI DESC, ID DESC
+      `);
+      const parsed = [];
+      for (const r of rows || []) {
+        try {
+          const obj = JSON.parse(String(r.jsonStr || '{}'));
+          if (obj && obj.quoteNo) parsed.push(obj);
+        } catch {
+          // ignore malformed row
+        }
+      }
+      return parsed;
+    } catch {
+      return [];
+    }
+  },
+
+  async upsertQuote(quote) {
+    await this.ensureQuoteTables();
+    const esc = (v) => String(v ?? '').replace(/'/g, "''").trim();
+    const cCode = esc(quote?.companyCode || '01').toUpperCase();
+    const qNo = esc(quote?.quoteNo || '');
+    const custCode = esc(quote?.customerCode || '');
+    const custName = esc(quote?.customerName || 'Müşteri');
+    const repCode = esc(quote?.salesRepCode || '');
+    const total = Number(quote?.grandTotal || 0);
+    const safeTotal = Number.isFinite(total) ? Number(total.toFixed(2)) : 0;
+    const jsonPayload = String(JSON.stringify(quote || {})).replace(/'/g, "''");
+
+    await executeJsonQuery(`
+      IF EXISTS (
+        SELECT 1 FROM dbo.ERP12_MOBIL_TEKLIF
+        WHERE UPPER(FIRMA_KODU) = N'${cCode}' AND UPPER(TEKLIF_NO) = UPPER(N'${qNo}')
+      )
+        UPDATE dbo.ERP12_MOBIL_TEKLIF
+        SET MUSTERI_KODU = N'${custCode}',
+            MUSTERI_ADI = LEFT(N'${custName}', 250),
+            PLASIYER_KODU = N'${repCode}',
+            GENEL_TOPLAM = ${safeTotal},
+            VERI_JSON = N'${jsonPayload}',
+            AKTIF = 1,
+            GUNCELLEME_TARIHI = GETDATE()
+        WHERE UPPER(FIRMA_KODU) = N'${cCode}' AND UPPER(TEKLIF_NO) = UPPER(N'${qNo}');
+      ELSE
+        INSERT INTO dbo.ERP12_MOBIL_TEKLIF (
+          FIRMA_KODU, TEKLIF_NO, MUSTERI_KODU, MUSTERI_ADI, PLASIYER_KODU, GENEL_TOPLAM, VERI_JSON, AKTIF
+        ) VALUES (
+          N'${cCode}', N'${qNo}', N'${custCode}', LEFT(N'${custName}', 250), N'${repCode}', ${safeTotal}, N'${jsonPayload}', 1
+        );
+      SELECT 1 AS ok;
+    `);
+    return { success: true, quoteNo: qNo };
+  },
+
+  async deleteQuote(companyCode, quoteNo) {
+    await this.ensureQuoteTables();
+    const escCode = String(companyCode || '').replace(/'/g, "''").trim().toUpperCase();
+    const escNo = String(quoteNo || '').replace(/'/g, "''").trim();
+    const codeCond = escCode && escCode !== '01' ? `AND UPPER(FIRMA_KODU) = N'${escCode}'` : '';
+    await executeJsonQuery(`
+      UPDATE dbo.ERP12_MOBIL_TEKLIF
+      SET AKTIF = 0, GUNCELLEME_TARIHI = GETDATE()
+      WHERE UPPER(TEKLIF_NO) = UPPER(N'${escNo}') ${codeCond};
+      SELECT 1 AS ok;
+    `);
+    return { success: true };
+  },
 };
 

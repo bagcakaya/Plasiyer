@@ -5,7 +5,7 @@ import { useApp } from '../context/AppContext';
 import { syncService } from '../services/syncService';
 import { formatFullName, plasiyerAuthService } from '../services/plasiyerAuthService';
 import { doesRecordMatchSalesRep } from '../utils/plasiyerScope';
-import type { Order, PlasiyerAccount, ReturnRecord } from '../types';
+import type { Order, PlasiyerAccount, QuoteRecord, ReturnRecord } from '../types';
 import {
   Clock,
   CheckCircle2,
@@ -24,9 +24,27 @@ import {
   Pencil,
   User,
   Users,
+  FileSignature,
+  Eye,
+  Download,
+  Share2,
+  Copy,
+  Trash2,
 } from 'lucide-react';
 import { InvoiceOrderModal } from '../components/InvoiceOrderModal';
 import { DocumentEditModal } from '../components/DocumentEditModal';
+import { CustomerQuoteModal } from '../components/CustomerQuoteModal';
+import { QuotePreviewModal } from '../components/QuotePreviewModal';
+import { quoteService } from '../services/quoteService';
+import { getEffectiveCompanyCode } from '../services/apiService';
+import {
+  downloadQuotePdf,
+  formatQuoteDateTR,
+  formatQuoteMoney,
+  preloadQuoteImages,
+  printQuoteDocument,
+  shareQuotePdfDirectly,
+} from '../utils/quoteExport';
 
 const toLocalDateStr = (d: Date = new Date()): string => {
   const yr = d.getFullYear();
@@ -85,6 +103,7 @@ export const OrdersQueuePage: React.FC = () => {
     openPrintSlip,
     openReturnModal,
     serverConfig,
+    companyIssuer,
   } = useApp();
 
   const isManagerView = userRole === 'admin' || isCompanyManager;
@@ -93,16 +112,25 @@ export const OrdersQueuePage: React.FC = () => {
     plasiyerAuthService.getLocalAccounts()
   );
   const [selectedRepFilter, setSelectedRepFilter] = useState<string>('ALL');
+  const [companyLogo, setCompanyLogo] = useState<string | null>(() =>
+    quoteService.getCachedCompanyLogo(getEffectiveCompanyCode(serverConfig))
+  );
 
   useEffect(() => {
     syncService.pullOrdersFromERP(serverConfig);
+    quoteService.pullQuotesFromServer(serverConfig);
+    quoteService.fetchCompanyLogo(serverConfig).then((logo) => {
+      if (logo) setCompanyLogo(logo);
+    });
     plasiyerAuthService
       .syncAccountsFromSql(serverConfig)
       .then((accs) => setFirmAccounts(accs))
       .catch(() => {});
   }, [serverConfig]);
 
-  const [activeTabSub, setActiveTabSub] = useState<'orders' | 'receipts' | 'invoices' | 'returns'>('orders');
+  const [activeTabSub, setActiveTabSub] = useState<
+    'orders' | 'receipts' | 'invoices' | 'quotes' | 'returns'
+  >('orders');
   const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'synced'>('all');
   const [datePreset, setDatePreset] = useState<'today' | 'yesterday' | 'week' | 'month' | 'all' | 'custom'>('today');
   const [startDate, setStartDate] = useState<string>(() => toLocalDateStr());
@@ -111,6 +139,9 @@ export const OrdersQueuePage: React.FC = () => {
   const [inspectReturn, setInspectReturn] = useState<ReturnRecord | null>(null);
   const [invoicingOrder, setInvoicingOrder] = useState<Order | null>(null);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [isQuoteEditorOpen, setIsQuoteEditorOpen] = useState(false);
+  const [editingQuoteRecord, setEditingQuoteRecord] = useState<QuoteRecord | null>(null);
+  const [previewQuoteRecord, setPreviewQuoteRecord] = useState<QuoteRecord | null>(null);
 
   const applyDatePreset = (preset: 'today' | 'yesterday' | 'week' | 'month' | 'all') => {
     const now = new Date();
@@ -150,6 +181,12 @@ export const OrdersQueuePage: React.FC = () => {
   // IndexedDB'deki iadeleri çek
   const rawReturns = useLiveQuery(
     () => db.returns.orderBy('createdAt').reverse().toArray(),
+    []
+  );
+
+  // IndexedDB'deki teklifleri çek
+  const rawQuotes = useLiveQuery(
+    () => db.quotes.orderBy('createdAt').reverse().toArray(),
     []
   );
 
@@ -280,6 +317,45 @@ export const OrdersQueuePage: React.FC = () => {
     );
   })();
 
+  const allQuotes = (() => {
+    const list = (rawQuotes || []).filter(
+      (q) =>
+        !activeCompanyCode ||
+        activeCompanyCode === '01' ||
+        activeCompanyCode === 'POLATLAR' ||
+        !q.companyCode ||
+        q.companyCode.toUpperCase() === activeCompanyCode
+    );
+    if (userRole === 'customer' && currentCustomerUser) {
+      return list.filter(
+        (q) =>
+          q.customerId === currentCustomerUser.id ||
+          q.customerCode === currentCustomerUser.code
+      );
+    }
+    if (isManagerView) {
+      if (selectedRepFilter === 'ALL') return list;
+      const targetRep = companyPlasiyers.find((p) => p.repCode === selectedRepFilter);
+      if (!targetRep) return list;
+      return list.filter((q) =>
+        doesRecordMatchSalesRep(
+          { salesRepCode: q.salesRepCode, salesRepName: q.preparedBy },
+          targetRep.repCode,
+          targetRep.fullName,
+          targetRep.erpCariId
+        )
+      );
+    }
+    return list.filter((q) =>
+      doesRecordMatchSalesRep(
+        { salesRepCode: q.salesRepCode, salesRepName: q.preparedBy },
+        salesRep.code,
+        salesRep.name,
+        matchedSelfAcc?.erpCariId
+      )
+    );
+  })();
+
   const matchesDateRange = (isoOrDateStr?: string): boolean => {
     if (datePreset === 'all' || (!startDate && !endDate)) return true;
     const itemDate = extractItemLocalDate(isoOrDateStr);
@@ -293,6 +369,7 @@ export const OrdersQueuePage: React.FC = () => {
   const receiptDocs = allReceiptDocs.filter((o) => matchesDateRange(o.createdAt || o.orderDate));
   const invoiceDocs = allInvoiceDocs.filter((o) => matchesDateRange(o.createdAt || o.orderDate));
   const returns = allReturns.filter((r) => matchesDateRange(r.createdAt));
+  const quotes = allQuotes.filter((q) => matchesDateRange(q.quoteDate || q.createdAt));
 
   const activeDateRangeLabel =
     datePreset === 'all' || (!startDate && !endDate)
@@ -334,10 +411,16 @@ export const OrdersQueuePage: React.FC = () => {
       ? allReceiptDocs.length
       : activeTabSub === 'invoices'
       ? allInvoiceDocs.length
+      : activeTabSub === 'quotes'
+      ? allQuotes.length
       : allReturns.length;
 
   const activeCurrentTotalCount =
-    activeTabSub === 'returns' ? returns.length : activeDocList.length;
+    activeTabSub === 'returns'
+      ? returns.length
+      : activeTabSub === 'quotes'
+      ? quotes.length
+      : activeDocList.length;
 
   const activePendingCount =
     activeTabSub === 'orders'
@@ -346,15 +429,23 @@ export const OrdersQueuePage: React.FC = () => {
       ? pendingReceiptsCount
       : activeTabSub === 'invoices'
       ? pendingInvoicesCount
+      : activeTabSub === 'quotes'
+      ? 0
       : pendingReturnsCount;
 
   const activeSyncedCount =
     activeTabSub === 'returns'
       ? returns.filter((r) => r.syncStatus === 'synced').length
+      : activeTabSub === 'quotes'
+      ? quotes.length
       : activeDocList.filter((o) => o.status === 'synced').length;
 
   const totalActiveDocsAmount = activeDocList.reduce((acc, o) => acc + (o.grandTotal || 0), 0);
   const totalReturnAmount = returns.reduce((acc, r) => acc + (r.grandTotal || 0), 0);
+  const totalQuotesAmount = quotes.reduce(
+    (acc, q) => acc + (q.designMode === 'unpriced' ? 0 : q.showVat ? q.grandTotal || 0 : q.subtotal || 0),
+    0
+  );
 
   const formatCurrency = (val: number) => {
     return new Intl.NumberFormat('tr-TR', {
@@ -395,9 +486,9 @@ export const OrdersQueuePage: React.FC = () => {
 
   return (
     <div className="p-3 md:p-6 pb-36 md:pb-12 space-y-4 max-w-7xl mx-auto text-slate-900 dark:text-slate-100 animate-fadeIn w-full">
-      {/* Üst Sekmeler: Sipariş | Fiş | Fatura | İade */}
+      {/* Üst Sekmeler: Sipariş | Fiş | Fatura | Teklif | İade */}
       {userRole !== 'customer' && (
-        <div className="grid grid-cols-4 gap-1 p-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-2xl text-[11px] sm:text-xs font-bold shadow-inner">
+        <div className="grid grid-cols-5 gap-1 p-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-2xl text-[11px] sm:text-xs font-bold shadow-inner">
           <button
             type="button"
             onClick={() => setActiveTabSub('orders')}
@@ -435,6 +526,19 @@ export const OrdersQueuePage: React.FC = () => {
           >
             <FileCheck className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Fatura ({invoiceDocs.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTabSub('quotes')}
+            className={`py-2.5 px-1 rounded-xl flex items-center justify-center gap-1 transition-all ${
+              activeTabSub === 'quotes'
+                ? 'bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <FileSignature className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Teklif ({quotes.length})</span>
           </button>
 
           <button
@@ -596,6 +700,8 @@ export const OrdersQueuePage: React.FC = () => {
               ? 'Satış Fişleri Raporu'
               : activeTabSub === 'invoices'
               ? 'Satış Faturaları Raporu'
+              : activeTabSub === 'quotes'
+              ? 'Kurumsal Teklifler (Fiyatlı & Fiyatsız Liste)'
               : 'Saha İade & Değişim Fişleri'}
           </span>
           <div className="flex items-center gap-2 mt-0.5 flex-wrap">
@@ -606,10 +712,18 @@ export const OrdersQueuePage: React.FC = () => {
                 ? `${receiptDocs.length} Satış Fişi`
                 : activeTabSub === 'invoices'
                 ? `${invoiceDocs.length} Satış Faturası`
+                : activeTabSub === 'quotes'
+                ? `${quotes.length} Teklif`
                 : `${returns.length} İade Fişi`}
             </span>
             <span className="text-xs font-extrabold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-full">
-              {formatCurrency(activeTabSub === 'returns' ? totalReturnAmount : totalActiveDocsAmount)}
+              {formatCurrency(
+                activeTabSub === 'returns'
+                  ? totalReturnAmount
+                  : activeTabSub === 'quotes'
+                  ? totalQuotesAmount
+                  : totalActiveDocsAmount
+              )}
             </span>
             {totalPending > 0 && userRole === 'plasiyer' && (
               <span className="bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 text-xs font-bold px-2 py-0.5 rounded-full flex items-center gap-1 border border-rose-200 dark:border-rose-900/60">
@@ -621,6 +735,20 @@ export const OrdersQueuePage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {activeTabSub === 'quotes' && userRole !== 'customer' && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingQuoteRecord(null);
+                setIsQuoteEditorOpen(true);
+              }}
+              className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold px-3 py-2 rounded-xl shadow-xs transition active:scale-95"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Yeni Teklif</span>
+            </button>
+          )}
+
           {activeTabSub === 'returns' && userRole === 'plasiyer' && (
             <button
               onClick={() => openReturnModal()}
@@ -645,32 +773,244 @@ export const OrdersQueuePage: React.FC = () => {
       </div>
 
       {/* Durum Filtre Tabları */}
-      <div className="grid grid-cols-3 gap-1 bg-slate-200/70 dark:bg-slate-800/60 p-1 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400">
-        <button
-          onClick={() => setActiveFilter('all')}
-          className={`py-1.5 rounded-lg transition ${
-            activeFilter === 'all' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold shadow-xs' : ''
-          }`}
-        >
-          Tümü ({activeCurrentTotalCount})
-        </button>
-        <button
-          onClick={() => setActiveFilter('pending')}
-          className={`py-1.5 rounded-lg transition ${
-            activeFilter === 'pending' ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 font-bold shadow-xs' : ''
-          }`}
-        >
-          Bekleyen ({activePendingCount})
-        </button>
-        <button
-          onClick={() => setActiveFilter('synced')}
-          className={`py-1.5 rounded-lg transition ${
-            activeFilter === 'synced' ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 font-bold shadow-xs' : ''
-          }`}
-        >
-          Onaylanan ({activeSyncedCount})
-        </button>
-      </div>
+      {activeTabSub !== 'quotes' && (
+        <div className="grid grid-cols-3 gap-1 bg-slate-200/70 dark:bg-slate-800/60 p-1 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400">
+          <button
+            onClick={() => setActiveFilter('all')}
+            className={`py-1.5 rounded-lg transition ${
+              activeFilter === 'all' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold shadow-xs' : ''
+            }`}
+          >
+            Tümü ({activeCurrentTotalCount})
+          </button>
+          <button
+            onClick={() => setActiveFilter('pending')}
+            className={`py-1.5 rounded-lg transition ${
+              activeFilter === 'pending' ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 font-bold shadow-xs' : ''
+            }`}
+          >
+            Bekleyen ({activePendingCount})
+          </button>
+          <button
+            onClick={() => setActiveFilter('synced')}
+            className={`py-1.5 rounded-lg transition ${
+              activeFilter === 'synced' ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 font-bold shadow-xs' : ''
+            }`}
+          >
+            Onaylanan ({activeSyncedCount})
+          </button>
+        </div>
+      )}
+
+      {/* KURUMSAL TEKLİFLER LİSTESİ (GÖRSEL-7 AKSİYON BUTONLARI) */}
+      {activeTabSub === 'quotes' && (
+        <div className="space-y-3">
+          {quotes.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-2.5">
+              <FileSignature className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-1" />
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                {datePreset === 'today'
+                  ? `Bugün (${activeDateRangeLabel}) için kayıtlı teklif bulunmuyor.`
+                  : `Seçilen tarih aralığında (${activeDateRangeLabel}) teklif bulunmuyor.`}
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                {datePreset !== 'all' && allQuotes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('all')}
+                    className="bg-blue-50 dark:bg-blue-950/70 hover:bg-blue-100 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold px-4 py-2 rounded-xl inline-flex items-center gap-1.5 transition"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Tüm Teklifleri Göster ({allQuotes.length})</span>
+                  </button>
+                )}
+                {userRole !== 'customer' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingQuoteRecord(null);
+                      setIsQuoteEditorOpen(true);
+                    }}
+                    className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold px-4 py-2 rounded-xl inline-flex items-center gap-1.5 shadow-xs transition active:scale-95"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Yeni Teklif Hazırla</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            quotes.map((q) => (
+              <div
+                key={q.id || q.quoteNo}
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 font-extrabold text-xs">
+                        {q.quoteNo}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${
+                          q.designMode === 'unpriced'
+                            ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                            : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        }`}
+                      >
+                        {q.designMode === 'unpriced' ? '📋 Fiyatsız Liste' : '💰 Fiyatlı Teklif'}
+                      </span>
+                      <span className="text-xs text-slate-400">
+                        {formatQuoteDateTR(q.quoteDate)}
+                      </span>
+                    </div>
+                    <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white mt-1">
+                      {q.customerName}
+                    </h3>
+                    {q.title && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{q.title}</p>
+                    )}
+                    <div className="text-[11px] text-slate-400 mt-1">
+                      {q.items?.length || 0} Kalem Ürün
+                      {q.preparedBy?.trim() ? ` • Hazırlayan: ${q.preparedBy}` : ''}
+                    </div>
+                  </div>
+
+                  {q.designMode !== 'unpriced' && (
+                    <div className="text-right">
+                      <span className="text-[11px] text-slate-400 block">Genel Toplam</span>
+                      <span className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                        {formatQuoteMoney(
+                          q.showVat ? q.grandTotal : q.subtotal,
+                          q.currency || 'TRY'
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Görsel-7 Birebir Aksiyon Çubuğu */}
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        preloadQuoteImages(companyLogo, q.items);
+                        setPreviewQuoteRecord(q);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/30 text-xs font-bold transition active:scale-95"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Önizle</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadQuotePdf(q, companyIssuer, companyLogo, 'priced')
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Fiyatlı PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadQuotePdf(q, companyIssuer, companyLogo, 'unpriced')
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Fiyatsız Liste PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        printQuoteDocument(q, companyIssuer, companyLogo, q.designMode)
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition active:scale-95"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Yazdır</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        shareQuotePdfDirectly(q, companyIssuer, companyLogo, q.designMode)
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-xs font-bold transition active:scale-95"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </button>
+                  </div>
+
+                  {userRole !== 'customer' && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const cCode = getEffectiveCompanyCode(serverConfig);
+                          const nextNo = await quoteService.generateNextQuoteNo(cCode);
+                          const copy: QuoteRecord = {
+                            ...q,
+                            id: undefined,
+                            quoteNo: nextNo,
+                            quoteDate: toLocalDateStr(),
+                            createdAt: new Date().toISOString(),
+                            updatedAt: new Date().toISOString(),
+                          };
+                          const saved = await quoteService.saveQuote(copy, serverConfig);
+                          setEditingQuoteRecord(saved);
+                          setIsQuoteEditorOpen(true);
+                        }}
+                        className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
+                        title="Teklifi Çoğalt"
+                      >
+                        <Copy className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingQuoteRecord(q);
+                          setIsQuoteEditorOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-full bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 text-xs font-bold transition"
+                        title="Fiyatlarda ve ürünlerde düzeltme yap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Düzelt</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (
+                            window.confirm(
+                              `"${q.quoteNo}" numaralı teklifi silmek istediğinize emin misiniz?`
+                            )
+                          ) {
+                            await quoteService.deleteQuote(q, serverConfig);
+                          }
+                        }}
+                        className="p-2 rounded-full bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 transition"
+                        title="Teklifi Sil"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       {/* SİPARİŞ / FİŞ / FATURA LİSTESİ (Her sekme yalnızca kendi belgelerini gösterir) */}
       {(activeTabSub === 'orders' || activeTabSub === 'receipts' || activeTabSub === 'invoices') && (
@@ -1288,6 +1628,34 @@ export const OrdersQueuePage: React.FC = () => {
           setEditingOrder(null);
           syncService.pullOrdersFromERP(serverConfig);
         }}
+      />
+
+      {/* Kurumsal Teklif Hazırlama & Düzeltme Modalı */}
+      <CustomerQuoteModal
+        isOpen={isQuoteEditorOpen}
+        initialEditQuote={editingQuoteRecord}
+        onClose={() => {
+          setIsQuoteEditorOpen(false);
+          setEditingQuoteRecord(null);
+        }}
+      />
+
+      {/* Kurumsal Teklif A4 Canlı Önizleme Modalı */}
+      <QuotePreviewModal
+        isOpen={!!previewQuoteRecord}
+        quote={previewQuoteRecord}
+        issuer={companyIssuer}
+        companyLogo={companyLogo}
+        onUploadCompanyLogo={async (dataUrl) => {
+          setCompanyLogo(dataUrl);
+          await quoteService.saveCompanyLogo(serverConfig, dataUrl);
+        }}
+        onEdit={(q) => {
+          setPreviewQuoteRecord(null);
+          setEditingQuoteRecord(q);
+          setIsQuoteEditorOpen(true);
+        }}
+        onClose={() => setPreviewQuoteRecord(null)}
       />
     </div>
   );

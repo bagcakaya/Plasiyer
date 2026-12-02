@@ -20,6 +20,7 @@ import {
   ChevronDown,
   ChevronUp,
   BarChart3,
+  FileSignature,
   ArrowLeft,
   RefreshCw,
   AlertCircle
@@ -29,6 +30,7 @@ import { CustomerInvoicesModal } from '../components/CustomerInvoicesModal';
 import { CustomerOrdersModal } from '../components/CustomerOrdersModal';
 import { CustomerStatementModal } from '../components/CustomerStatementModal';
 import { CustomerHistoryModal } from '../components/CustomerHistoryModal';
+import { CustomerQuoteModal } from '../components/CustomerQuoteModal';
 import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 
 export const CustomersPage: React.FC = () => {
@@ -58,6 +60,7 @@ export const CustomersPage: React.FC = () => {
   const [ordersModalCustomer, setOrdersModalCustomer] = useState<Customer | null>(null);
   const [statementCustomer, setStatementCustomer] = useState<Customer | null>(null);
   const [historyModalCustomer, setHistoryModalCustomer] = useState<Customer | null>(null);
+  const [quoteModalCustomer, setQuoteModalCustomer] = useState<Customer | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -520,9 +523,9 @@ export const CustomersPage: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Kart Üzerinde Fiş, Fatura, Sipariş, Tahsilat ve Raporlar Butonları */}
+                      {/* Kart Üzerinde Fiş, Fatura, Sipariş, Tahsilat, Raporlar ve Teklif Butonları */}
                       <div className="shrink-0 pt-2 border-t border-slate-100 dark:border-slate-800/80 animate-fadeIn">
-                        <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2">
                           {/* Buton 1: Fiş */}
                           <button
                             type="button"
@@ -577,6 +580,17 @@ export const CustomersPage: React.FC = () => {
                             <BarChart3 className="w-4 h-4 mb-1 group-hover:scale-110 transition-transform" />
                             <span>Raporlar</span>
                           </button>
+
+                          {/* Buton 6: Teklif */}
+                          <button
+                            type="button"
+                            onClick={() => setQuoteModalCustomer(cust)}
+                            className="flex flex-col items-center justify-center py-2.5 px-1 rounded-2xl bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white shadow-md shadow-sky-500/25 transition active:scale-95 group font-bold text-[11px] sm:text-xs"
+                            title="Bu cari için fiyatlı veya fiyatsız kurumsal Teklif (PDF / WhatsApp) hazırla"
+                          >
+                            <FileSignature className="w-4 h-4 mb-1 group-hover:scale-110 transition-transform" />
+                            <span>Teklif</span>
+                          </button>
                         </div>
                       </div>
                     </>
@@ -624,6 +638,13 @@ export const CustomersPage: React.FC = () => {
         serverConfig={serverConfig}
         isOpen={!!historyModalCustomer}
         onClose={() => setHistoryModalCustomer(null)}
+      />
+
+      {/* 6. Kurumsal Teklif (Fiyatlı / Fiyatsız PDF & WhatsApp) Modalı */}
+      <CustomerQuoteModal
+        customer={quoteModalCustomer}
+        isOpen={!!quoteModalCustomer}
+        onClose={() => setQuoteModalCustomer(null)}
       />
     </div>
   );

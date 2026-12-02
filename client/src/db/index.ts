@@ -9,7 +9,8 @@ import type {
   Campaign,
   VanStockItem,
   VanLoadingRecord,
-  VanAuditRecord
+  VanAuditRecord,
+  QuoteRecord
 } from '../types';
 
 export class PlasiyerDatabase extends Dexie {
@@ -23,6 +24,7 @@ export class PlasiyerDatabase extends Dexie {
   vanStocks!: Table<VanStockItem, string>;
   vanLoadings!: Table<VanLoadingRecord, number>;
   vanAudits!: Table<VanAuditRecord, number>;
+  quotes!: Table<QuoteRecord, number>;
 
   constructor() {
     super('PlasiyerERP12DB');
@@ -61,6 +63,19 @@ export class PlasiyerDatabase extends Dexie {
       vanStocks: '&productCode, productId, currentStock, updatedAt',
       vanLoadings: '++id, docNo, date, vanPlate, salesRepCode, status, createdAt',
       vanAudits: '++id, docNo, date, vanPlate, salesRepCode, status, createdAt',
+    });
+    this.version(7).stores({
+      customers: '&id, code, name, city, salesRepCode, balance',
+      products: '&id, code, barcode, name, category',
+      orders: '++id, tempId, customerId, customerCode, status, createdAt',
+      collections: '++id, tempId, receiptNo, customerCode, paymentMethod, syncStatus, createdAt',
+      visits: '++id, customerId, customerCode, salesRepCode, visitDate, dayOfWeek, status, synced',
+      returns: '++id, tempId, receiptNo, customerCode, syncStatus, createdAt',
+      campaigns: '&id, code, type, isActive, startDate, endDate',
+      vanStocks: '&productCode, productId, currentStock, updatedAt',
+      vanLoadings: '++id, docNo, date, vanPlate, salesRepCode, status, createdAt',
+      vanAudits: '++id, docNo, date, vanPlate, salesRepCode, status, createdAt',
+      quotes: '++id, quoteNo, companyCode, customerId, customerCode, salesRepCode, createdAt',
     });
   }
 }
