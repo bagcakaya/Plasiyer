@@ -33,6 +33,10 @@ import { CategoryStoriesBar } from '../components/CategoryStoriesBar';
 import { getProductImageUrl, handleProductImageError } from '../utils/productImages';
 import { filterProductsForPlasiyer } from '../utils/plasiyerScope';
 import { resolveProductCategory } from '../utils/categoryHierarchy';
+import {
+  findProductByScannedBarcode,
+  triggerGlobalBarcodeScan,
+} from '../utils/hardwareScannerBus';
 
 const PAGE_SIZE_OPTIONS = [20, 30, 50, 100] as const;
 const PAGE_SIZE_STORAGE_KEY = 'plasiyer_catalog_page_size';
@@ -213,16 +217,13 @@ export const CatalogPage: React.FC = () => {
     return cartQtyMap.get(productId) || 0;
   };
 
-  const handleBarcodeScanned = (scannedCode: string) => {
-    setSearchTerm(scannedCode);
-    const matched = products?.find(
-      (p) => p.barcode === scannedCode || p.code.toLowerCase() === scannedCode.toLowerCase()
-    );
+  const handleBarcodeScanned = (scannedCode: string, matchedProd?: Product) => {
+    const matched =
+      matchedProd || findProductByScannedBarcode(products || [], scannedCode);
 
     if (matched) {
-      addToCart(matched, 1);
       setScanToast({
-        message: `"${matched.name}" sepete 1 adet eklendi!`,
+        message: `"${matched.name}" sepete eklendi!`,
         success: true,
       });
     } else {
@@ -350,6 +351,17 @@ export const CatalogPage: React.FC = () => {
             placeholder={userRole === 'customer' ? 'Ürün adı veya barkod ara...' : 'Ürün adı, barkod veya stok kodu...'}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && searchTerm.trim().length >= 4) {
+                const exact = findProductByScannedBarcode(products || [], searchTerm.trim());
+                if (exact) {
+                  e.preventDefault();
+                  const scanned = searchTerm.trim();
+                  setSearchTerm('');
+                  triggerGlobalBarcodeScan(scanned);
+                }
+              }
+            }}
             className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl pl-9 pr-8 py-2.5 text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-emerald-500 shadow-xs transition"
           />
           {searchTerm && (

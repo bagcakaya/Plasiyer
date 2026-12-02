@@ -21,6 +21,7 @@ import { NotificationToast } from './components/NotificationToast';
 import { InstallPwaModal } from './components/InstallPwaModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { CustomerSelectModal } from './components/CustomerSelectModal';
+import { HandheldScannerBridge } from './components/HandheldScannerBridge';
 
 const GlobalModals: React.FC = () => {
   const {
@@ -81,6 +82,9 @@ const GlobalModals: React.FC = () => {
 
       {/* Canlı Sipariş & Tahsilat Bildirimi */}
       <NotificationToast />
+
+      {/* El Terminali Lazer Barkod Okuyucu & Hızlı Miktar Çubuğu */}
+      <HandheldScannerBridge />
 
       {/* Android PWA Kurulum Modalı */}
       <InstallPwaModal />

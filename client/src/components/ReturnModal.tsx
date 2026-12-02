@@ -17,6 +17,11 @@ import {
   User
 } from 'lucide-react';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
+import {
+  findProductByScannedBarcode,
+  registerHardwareBarcodeInterceptor,
+} from '../utils/hardwareScannerBus';
+import { soundNotification } from '../utils/soundNotification';
 
 const REASON_OPTIONS: { id: ReturnReason; label: string; badgeColor: string }[] = [
   { id: 'hasarli_kusurlu', label: 'Hasarlı / Kusurlu Ürün', badgeColor: 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300' },
@@ -117,12 +122,28 @@ export const ReturnModal: React.FC = () => {
 
   // Barkod okunduğunda ürünü bul
   const handleBarcodeScanned = (barcode: string) => {
-    const matched = products.find((p) => p.barcode === barcode || p.code.toLowerCase() === barcode.toLowerCase());
+    const matched = findProductByScannedBarcode(products, barcode);
     if (matched) {
       handleSelectProduct(matched);
       setIsScannerOpen(false);
     }
   };
+
+  useEffect(() => {
+    if (!isReturnModalOpen || isScannerOpen) return;
+    return registerHardwareBarcodeInterceptor((code) => {
+      const matched = findProductByScannedBarcode(products, code);
+      if (matched) {
+        soundNotification.playBarcodeBeep();
+        handleSelectProduct(matched);
+      } else {
+        soundNotification.playBarcodeErrorBeep();
+        setErrorMessage(`Barkod bulunamadı: ${code}`);
+      }
+      return true;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReturnModalOpen, isScannerOpen, products, activeCustomer]);
 
   // Kalem Ekle
   const handleAddItem = (e: React.FormEvent) => {
@@ -658,6 +679,7 @@ export const ReturnModal: React.FC = () => {
         isOpen={isScannerOpen}
         onClose={() => setIsScannerOpen(false)}
         onScan={handleBarcodeScanned}
+        selectOnly
       />
     </div>
   );

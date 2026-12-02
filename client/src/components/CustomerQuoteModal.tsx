@@ -41,6 +41,11 @@ import {
   printQuoteDocument,
 } from '../utils/quoteExport';
 import { QuotePreviewModal } from './QuotePreviewModal';
+import {
+  findProductByScannedBarcode,
+  registerHardwareBarcodeInterceptor,
+} from '../utils/hardwareScannerBus';
+import { soundNotification } from '../utils/soundNotification';
 import type {
   Customer,
   Product,
@@ -351,6 +356,16 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
       .slice(0, 80);
   }, [allProducts, prodSearch]);
 
+  const quoteBarcodeHandlerRef = useRef<(code: string) => void>(() => {});
+
+  useEffect(() => {
+    if (!isOpen) return;
+    return registerHardwareBarcodeInterceptor((code) => {
+      quoteBarcodeHandlerRef.current(code);
+      return true;
+    });
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const currencySymbol = getCurrencySymbol(currency);
@@ -507,6 +522,19 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
       }
       return [...prev, newItem];
     });
+  };
+
+  quoteBarcodeHandlerRef.current = (scannedCode: string) => {
+    const matched = findProductByScannedBarcode(allProducts, scannedCode);
+    if (matched) {
+      soundNotification.playBarcodeBeep();
+      handleAddCatalogProduct(matched);
+      setActiveModalTab('editor');
+      showToast(`"${matched.name}" barkodla teklife eklendi.`);
+    } else {
+      soundNotification.playBarcodeErrorBeep();
+      showToast(`Barkod bulunamadı: ${scannedCode}`);
+    }
   };
 
   const handleSaveItemToCatalog = async (item: QuoteItem) => {
@@ -1826,7 +1854,20 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                   autoFocus
                   value={prodSearch}
                   onChange={(e) => setProdSearch(e.target.value)}
-                  placeholder="Ürün adı, stok kodu veya barkod ara..."
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && prodSearch.trim().length >= 4) {
+                      const exact = findProductByScannedBarcode(
+                        allProducts,
+                        prodSearch.trim()
+                      );
+                      if (exact) {
+                        e.preventDefault();
+                        soundNotification.playBarcodeBeep();
+                        handleAddCatalogProduct(exact);
+                      }
+                    }
+                  }}
+                  placeholder="Ürün adı, stok kodu veya barkod okutun/arayın..."
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
