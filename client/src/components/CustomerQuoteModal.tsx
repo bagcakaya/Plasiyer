@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Save,
   Plus,
+  Minus,
   Trash2,
   Eye,
   Download,
@@ -177,6 +178,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   const [custSearch, setCustSearch] = useState('');
   const [isProdPickerOpen, setIsProdPickerOpen] = useState(false);
   const [prodSearch, setProdSearch] = useState('');
+  const [pickerQtyDrafts, setPickerQtyDrafts] = useState<Record<string, string>>({});
   const [previewQuote, setPreviewQuote] = useState<QuoteRecord | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -434,7 +436,40 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     }
   };
 
+  const findQuoteItemForProduct = (prod: Product): QuoteItem | undefined => {
+    return items.find(
+      (it) =>
+        it.productName.trim().length > 0 &&
+        (it.productId === prod.id || (Boolean(prod.code) && it.productCode === prod.code))
+    );
+  };
+
+  const removeQuoteItemById = (itemId: string) => {
+    setItems((prev) => {
+      const filtered = prev.filter((x) => x.id !== itemId);
+      return filtered.length > 0 ? filtered : [createEmptyQuoteItem(1)];
+    });
+  };
+
+  const clearPickerQtyDraft = (prodId: string) => {
+    setPickerQtyDrafts((prev) => {
+      if (!(prodId in prev)) return prev;
+      const next = { ...prev };
+      delete next[prodId];
+      return next;
+    });
+  };
+
   const handleAddCatalogProduct = (prod: Product) => {
+    clearPickerQtyDraft(prod.id);
+    const existing = findQuoteItemForProduct(prod);
+    if (existing) {
+      updateItemField(existing.id, {
+        quantity: Number((existing.quantity + 1).toFixed(4)),
+      });
+      return;
+    }
+
     const priceInfo = calculateCustomerPrice(prod, selectedCustObj);
     const vatRate = prod.vatRate ?? 20;
     const vatMult = showVat ? 1 + vatRate / 100 : 1;
@@ -475,7 +510,6 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
       }
       return [...prev, newItem];
     });
-    showToast(`"${prod.name}" teklife eklendi.`);
   };
 
   const handleSaveItemToCatalog = async (item: QuoteItem) => {
@@ -1318,18 +1352,79 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                                 <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1">
                                   MİKTAR
                                 </label>
-                                <input
-                                  type="number"
-                                  min="0.01"
-                                  step="any"
-                                  value={item.quantity}
-                                  onChange={(e) =>
-                                    updateItemField(item.id, {
-                                      quantity: Math.max(0.01, Number(e.target.value) || 1),
-                                    })
-                                  }
-                                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                                />
+                                <div className="flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden focus-within:ring-2 focus-within:ring-sky-500">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPriceDrafts((prev) => {
+                                        const next = { ...prev };
+                                        delete next[`${item.id}:qty`];
+                                        return next;
+                                      });
+                                      updateItemField(item.id, {
+                                        quantity: Math.max(
+                                          1,
+                                          Number((item.quantity - 1).toFixed(4))
+                                        ),
+                                      });
+                                    }}
+                                    className="px-2 py-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95"
+                                    title="Azalt (-)"
+                                  >
+                                    <Minus className="w-3 h-3" />
+                                  </button>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={
+                                      priceDrafts[`${item.id}:qty`] !== undefined
+                                        ? priceDrafts[`${item.id}:qty`]
+                                        : String(item.quantity)
+                                    }
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                                      setPriceDrafts((prev) => ({
+                                        ...prev,
+                                        [`${item.id}:qty`]: raw,
+                                      }));
+                                      const parsed = parseFloat(raw.replace(',', '.'));
+                                      if (Number.isFinite(parsed) && parsed > 0) {
+                                        updateItemField(item.id, {
+                                          quantity: Number(parsed.toFixed(4)),
+                                        });
+                                      }
+                                    }}
+                                    onBlur={() => {
+                                      setPriceDrafts((prev) => {
+                                        const next = { ...prev };
+                                        delete next[`${item.id}:qty`];
+                                        return next;
+                                      });
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') e.currentTarget.blur();
+                                    }}
+                                    className="w-full min-w-0 py-2 text-xs font-extrabold text-center text-slate-900 dark:text-white bg-transparent focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPriceDrafts((prev) => {
+                                        const next = { ...prev };
+                                        delete next[`${item.id}:qty`];
+                                        return next;
+                                      });
+                                      updateItemField(item.id, {
+                                        quantity: Number((item.quantity + 1).toFixed(4)),
+                                      });
+                                    }}
+                                    className="px-2 py-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95"
+                                    title="Artır (+)"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                  </button>
+                                </div>
                               </div>
 
                               <div>
@@ -1768,14 +1863,21 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
       {isProdPickerOpen && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4">
           <div className="bg-white dark:bg-slate-900 w-full max-w-2xl rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                Kayıtlı Ürünlerden Teklife Ekle ({allProducts.length})
-              </h4>
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Kayıtlı Ürünlerden Teklife Ekle ({allProducts.length})
+                </h4>
+                {items.filter((it) => it.productName.trim().length > 0).length > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-extrabold">
+                    {items.filter((it) => it.productName.trim().length > 0).length} Kalem Seçildi
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setIsProdPickerOpen(false)}
-                className="px-3 py-1 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200"
+                className="px-3.5 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white shadow-xs transition"
               >
                 Tamam / Kapat
               </button>
@@ -1801,10 +1903,17 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                     : resolveMediaAssetUrl(p.image) || p.image
                   : undefined;
                 const pPrice = calculateCustomerPrice(p, selectedCustObj);
+                const existingItem = findQuoteItemForProduct(p);
+                const qtyDraft = pickerQtyDrafts[p.id];
+
                 return (
                   <div
                     key={p.id}
-                    className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-emerald-50/50 dark:hover:bg-emerald-500/10 transition"
+                    className={`px-4 py-2.5 flex items-center justify-between gap-3 transition ${
+                      existingItem
+                        ? 'bg-emerald-50/70 dark:bg-emerald-500/10'
+                        : 'hover:bg-emerald-50/40 dark:hover:bg-emerald-500/5'
+                    }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-11 h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden shrink-0">
@@ -1823,20 +1932,104 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-3 shrink-0">
+
+                    <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
                       <div className="text-right">
                         <span className="text-xs sm:text-sm font-extrabold text-emerald-600 dark:text-emerald-400 block">
                           {formatQuoteMoney(pPrice.customerPrice, 'TRY')}
                         </span>
                         <span className="text-[10px] text-slate-400">KDV Dahil</span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleAddCatalogProduct(p)}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition active:scale-95"
-                      >
-                        + Ekle
-                      </button>
+
+                      {existingItem ? (
+                        <div className="inline-flex items-center rounded-xl border-2 border-emerald-500 dark:border-emerald-500/70 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearPickerQtyDraft(p.id);
+                              if (existingItem.quantity <= 1) {
+                                removeQuoteItemById(existingItem.id);
+                              } else {
+                                updateItemField(existingItem.id, {
+                                  quantity: Number((existingItem.quantity - 1).toFixed(4)),
+                                });
+                              }
+                            }}
+                            className="w-8 h-8 flex items-center justify-center bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-extrabold transition active:scale-95"
+                            title={existingItem.quantity <= 1 ? 'Tekliften Çıkar' : 'Azalt (-)'}
+                          >
+                            {existingItem.quantity <= 1 ? (
+                              <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                            ) : (
+                              <Minus className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={
+                              qtyDraft !== undefined
+                                ? qtyDraft
+                                : String(existingItem.quantity)
+                            }
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => {
+                              const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                              setPickerQtyDrafts((prev) => ({ ...prev, [p.id]: raw }));
+                              const parsed = parseFloat(raw.replace(',', '.'));
+                              if (Number.isFinite(parsed) && parsed > 0) {
+                                updateItemField(existingItem.id, {
+                                  quantity: Number(parsed.toFixed(4)),
+                                });
+                              }
+                            }}
+                            onBlur={() => {
+                              const raw = pickerQtyDrafts[p.id];
+                              clearPickerQtyDraft(p.id);
+                              if (raw !== undefined) {
+                                const parsed = parseFloat(raw.replace(',', '.'));
+                                if (raw.trim() === '0' || (Number.isFinite(parsed) && parsed <= 0)) {
+                                  removeQuoteItemById(existingItem.id);
+                                } else if (Number.isFinite(parsed) && parsed > 0) {
+                                  updateItemField(existingItem.id, {
+                                    quantity: Number(parsed.toFixed(4)),
+                                  });
+                                }
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            className="w-12 sm:w-14 h-8 text-center text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white bg-transparent focus:outline-none focus:bg-emerald-50/50 dark:focus:bg-emerald-500/10"
+                            aria-label="Miktar"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearPickerQtyDraft(p.id);
+                              updateItemField(existingItem.id, {
+                                quantity: Number((existingItem.quantity + 1).toFixed(4)),
+                              });
+                            }}
+                            className="w-8 h-8 flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold transition active:scale-95"
+                            title="Artır (+)"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleAddCatalogProduct(p)}
+                          className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition active:scale-95"
+                        >
+                          + Ekle
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
