@@ -75,9 +75,9 @@ export default defineConfig({
         clientsClaim: true,
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,webmanifest}'],
-        globIgnores: ['**/yenile.html', '**/version.json'],
+        globIgnores: ['**/yenile.html', '**/pdf-paylas.html', '**/version.json'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/yenile\.html/],
+        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/yenile\.html/, /^\/pdf-paylas\.html/],
       }
     })
   ],

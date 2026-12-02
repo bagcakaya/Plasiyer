@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Belgesi Paylaş</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 390px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 22px;
+      padding: 24px 20px;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);
+      text-align: center;
+    }
+    .badge {
+      width: 54px;
+      height: 54px;
+      border-radius: 16px;
+      background: rgba(16, 185, 129, 0.15);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #34d399;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 14px;
+      font-size: 24px;
+      font-weight: 800;
+    }
+    h1 {
+      font-size: 16px;
+      font-weight: 800;
+      color: #ffffff;
+      margin-bottom: 6px;
+    }
+    .filename {
+      font-size: 12px;
+      color: #94a3b8;
+      word-break: break-all;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 18px;
+    }
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 14px;
+      padding: 13px 16px;
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 0.1s, opacity 0.15s, background 0.15s;
+      margin-bottom: 10px;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.5; cursor: wait; }
+    .btn-primary {
+      background: #059669;
+      color: #ffffff;
+      box-shadow: 0 8px 20px rgba(5, 150, 105, 0.35);
+    }
+    .btn-primary:hover { background: #047857; }
+    .btn-secondary {
+      background: #334155;
+      color: #e2e8f0;
+    }
+    .btn-secondary:hover { background: #475569; }
+    .status {
+      margin-top: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #34d399;
+      min-height: 18px;
+    }
+    .hint {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #64748b;
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">PDF</div>
+    <h1 id="docTitle">Teklif PDF Belgesi Hazırlanıyor...</h1>
+    <div class="filename" id="fileLabel">Lütfen bekleyin...</div>
+
+    <button id="shareBtn" class="btn btn-primary" disabled>
+      📤 WhatsApp / Sistem ile PDF Paylaş
+    </button>
+
+    <button id="copyImgBtn" class="btn btn-secondary" style="display:none;">
+      📋 Görseli Kopyala (WhatsApp Web Ctrl+V)
+    </button>
+
+    <button id="downloadBtn" class="btn btn-secondary" disabled>
+      ⬇️ PDF Dosyasını İndir
+    </button>
+
+    <div class="status" id="statusMsg"></div>
+    <div class="hint">
+      WhatsApp Masaüstü uygulaması veya mobil cihazda üstteki yeşil buton doğrudan gerçek <b>.PDF</b> dosyasını gönderir.
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      let pdfFile = null;
+      let pdfBlob = null;
+      let pngBlob = null;
+      let currentFileName = 'Teklif.pdf';
+      let received = false;
+
+      const docTitleEl = document.getElementById('docTitle');
+      const fileLabelEl = document.getElementById('fileLabel');
+      const shareBtn = document.getElementById('shareBtn');
+      const copyImgBtn = document.getElementById('copyImgBtn');
+      const downloadBtn = document.getElementById('downloadBtn');
+      const statusEl = document.getElementById('statusMsg');
+
+      function setStatus(msg, isError) {
+        statusEl.style.color = isError ? '#fb7185' : '#34d399';
+        statusEl.textContent = msg;
+      }
+
+      window.addEventListener('message', function (ev) {
+        const data = ev.data;
+        if (!data || data.type !== 'POLATLAR_PDF_BRIDGE_PAYLOAD') return;
+        received = true;
+        currentFileName = data.fileName || 'Teklif.pdf';
+        docTitleEl.textContent = data.title || 'Teklif PDF Belgesi Hazır';
+        fileLabelEl.textContent = currentFileName;
+
+        pdfBlob = new Blob([data.pdfBuffer], { type: 'application/pdf' });
+        pdfFile = new File([pdfBlob], currentFileName, {
+          type: 'application/pdf',
+          lastModified: Date.now()
+        });
+
+        if (data.pngBuffer) {
+          pngBlob = new Blob([data.pngBuffer], { type: 'image/png' });
+          if (navigator.clipboard && window.ClipboardItem) {
+            copyImgBtn.style.display = 'flex';
+          }
+        }
+
+        shareBtn.disabled = false;
+        downloadBtn.disabled = false;
+      });
+
+      function notifyOpenerReady() {
+        if (received || !window.opener) return;
+        try {
+          window.opener.postMessage({ type: 'POLATLAR_PDF_BRIDGE_READY' }, '*');
+        } catch (e) {}
+      }
+
+      notifyOpenerReady();
+      const readyTimer = setInterval(function () {
+        if (received) {
+          clearInterval(readyTimer);
+          return;
+        }
+        notifyOpenerReady();
+      }, 150);
+      setTimeout(function () { clearInterval(readyTimer); }, 6000);
+
+      shareBtn.addEventListener('click', async function () {
+        if (!pdfFile) return;
+        setStatus('');
+        if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [pdfFile] }))) {
+          try {
+            await navigator.share({
+              files: [pdfFile]
+            });
+            setStatus('✅ PDF dosyası başarıyla paylaşıldı!');
+            setTimeout(function () { window.close(); }, 700);
+            return;
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            setStatus('Paylaşım menüsü açılamadı: ' + (err.message || ''), true);
+          }
+        } else {
+          setStatus('Bu tarayıcı doğrudan PDF paylaşım menüsünü desteklemiyor; alttan indirebilir veya kopyalayabilirsiniz.', true);
+        }
+      });
+
+      copyImgBtn.addEventListener('click', async function () {
+        if (!pngBlob || !navigator.clipboard || !window.ClipboardItem) return;
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+          setStatus('✅ Teklif belgesi kopyalandı! WhatsApp Web sohbetinde Ctrl+V yapın.');
+        } catch (err) {
+          setStatus('Panoya kopyalanamadı.', true);
+        }
+      });
+
+      downloadBtn.addEventListener('click', function () {
+        if (!pdfBlob) return;
+        const url = URL.createObjectURL(pdfBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = currentFileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 15000);
+        setStatus('✅ PDF indirildi.');
+      });
+    })();
+  </script>
+</body>
+</html>

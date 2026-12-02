@@ -53,6 +53,13 @@
       ]
     },
     {
+      "source": "/pdf-paylas.html",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Cross-Origin-Opener-Policy", "value": "unsafe-none" }
+      ]
+    },
+    {
       "source": "/manifest.webmanifest",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
@@ -65,7 +72,7 @@
       "destination": "/api/index.js"
     },
     {
-      "source": "/((?!api/|assets/|uploads/|sw\\.js|workbox-.*|manifest\\.webmanifest|.*\\.(?:js|mjs|css|map|png|jpg|jpeg|gif|svg|ico|webp|woff2?|ttf|json)$).*)",
+      "source": "/((?!api/|assets/|uploads/|sw\\.js|workbox-.*|manifest\\.webmanifest|pdf-paylas\\.html|yenile\\.html|.*\\.(?:html|js|mjs|css|map|png|jpg|jpeg|gif|svg|ico|webp|woff2?|ttf|json)$).*)",
       "destination": "/index.html"
     }
   ]

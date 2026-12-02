@@ -949,8 +949,11 @@ export function downloadQuotePdf(
 
 /**
  * Bankalardaki dekont/PDF paylaşım sistemi gibi:
- * Tıklama anında bellekte senkron PDF 1.4 üretir ve cihazın yerel paylaşım menüsünü (WhatsApp vb.)
- * doğrudan gerçek .PDF dosyası ekli olarak açar.
+ * 1) HTTPS / Mobil / Localhost ortamında tıklama anında doğrudan işletim sisteminin Paylaş menüsünü
+ *    yalnızca gerçek .PDF dosyası ekli olarak açar (metin mesajı göndermez).
+ * 2) Düz HTTP (örn. http://81.213.219.69:4000) ortamında tarayıcı HTTP üzerinde navigator.share'i
+ *    kapattığı için güvenli HTTPS paylaşım köprüsü penceresini (plasiyer.vercel.app/pdf-paylas.html)
+ *    senkron açarak aynı gerçek .PDF dosya paylaşım menüsünü devreye sokar.
  */
 export async function shareQuotePdfDirectly(
   quote: QuoteRecord,
@@ -958,6 +961,7 @@ export async function shareQuotePdfDirectly(
   logoDataUrl?: string | null,
   modeOverride?: 'priced' | 'unpriced'
 ): Promise<{ sharedNatively: boolean; fileName: string; aborted?: boolean }> {
+  const canvases = renderQuotePagesToCanvasesSync(quote, issuer, logoDataUrl, modeOverride);
   const pdfBlob = createQuotePdfBlobSync(quote, issuer, logoDataUrl, modeOverride);
   const fileName = buildQuoteFileName(quote, modeOverride);
   const pdfFile = new File([pdfBlob], fileName, {
@@ -965,17 +969,16 @@ export async function shareQuotePdfDirectly(
     lastModified: Date.now(),
   });
 
+  // 1) Doğrudan Yerel Sistem Paylaşım Menüsü (HTTPS / localhost)
+  // ÖNEMLİ: WhatsApp'ın dosyayı metne çevirmemesi için yalnızca { files: [pdfFile] } gönderilir!
   if (
     typeof navigator !== 'undefined' &&
     typeof navigator.share === 'function' &&
-    typeof navigator.canShare === 'function' &&
-    navigator.canShare({ files: [pdfFile] })
+    (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [pdfFile] }))
   ) {
     try {
       await navigator.share({
         files: [pdfFile],
-        title: `${quote.quoteNo} - ${quote.customerName}`,
-        text: `${issuer.brandName || issuer.legalName || ''} tarafından hazırlanan ${quote.quoteNo} numaralı teklif belgesi ektedir.`,
       });
       return { sharedNatively: true, fileName };
     } catch (err: any) {
@@ -985,7 +988,67 @@ export async function shareQuotePdfDirectly(
     }
   }
 
-  // Masaüstü tarayıcıda Web Share File API desteklenmiyorsa PDF'i indirip WhatsApp sohbet ekranını aç
+  // 2) Düz HTTP (örn. http://81.213.219.69:4000) üzerindeyken Güvenli HTTPS Paylaşım Köprüsünü Aç
+  if (typeof window !== 'undefined' && !window.isSecureContext) {
+    const w = 440;
+    const h = 420;
+    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - w) / 2));
+    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - h) / 2));
+    const bridgeUrl = 'https://plasiyer.vercel.app/pdf-paylas.html';
+    const bridgeWin = window.open(
+      bridgeUrl,
+      'PolatlarPdfShareBridge',
+      `width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=no`
+    );
+
+    if (bridgeWin) {
+      const pdfBuffer = await pdfBlob.arrayBuffer();
+      let pngBuffer: ArrayBuffer | null = null;
+      if (canvases[0]) {
+        const pngBytes = dataUrlToUint8Array(canvases[0].toDataURL('image/png'));
+        pngBuffer = pngBytes.buffer.slice(
+          pngBytes.byteOffset,
+          pngBytes.byteOffset + pngBytes.byteLength
+        ) as ArrayBuffer;
+      }
+
+      let delivered = false;
+      const sendPayload = () => {
+        if (delivered || bridgeWin.closed) return;
+        try {
+          bridgeWin.postMessage(
+            {
+              type: 'POLATLAR_PDF_BRIDGE_PAYLOAD',
+              pdfBuffer,
+              pngBuffer,
+              fileName,
+              title: `${quote.quoteNo} • ${quote.customerName}`,
+            },
+            'https://plasiyer.vercel.app'
+          );
+        } catch {
+          // ignore before origin ready
+        }
+      };
+
+      const onBridgeMessage = (ev: MessageEvent) => {
+        if (ev.source === bridgeWin && ev.data?.type === 'POLATLAR_PDF_BRIDGE_READY') {
+          sendPayload();
+          delivered = true;
+          window.removeEventListener('message', onBridgeMessage);
+        }
+      };
+
+      window.addEventListener('message', onBridgeMessage);
+      setTimeout(sendPayload, 450);
+      setTimeout(sendPayload, 1200);
+      setTimeout(() => window.removeEventListener('message', onBridgeMessage), 10000);
+
+      return { sharedNatively: true, fileName };
+    }
+  }
+
+  // 3) Son çare: metin mesajı açmak yerine doğrudan PDF dosyasını indir
   const url = URL.createObjectURL(pdfBlob);
   const a = document.createElement('a');
   a.href = url;
@@ -994,17 +1057,6 @@ export async function shareQuotePdfDirectly(
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 20000);
-
-  const rawPhone = (quote.customerPhone || '').replace(/\D/g, '');
-  let waPhone = rawPhone;
-  if (waPhone.length === 10 && waPhone.startsWith('5')) waPhone = `90${waPhone}`;
-  else if (waPhone.length === 11 && waPhone.startsWith('05')) waPhone = `9${waPhone}`;
-
-  const msg = encodeURIComponent(
-    `Merhaba ${quote.customerName || ''},\n${issuer.brandName || issuer.legalName || 'Firmamız'} tarafından hazırlanan *${quote.quoteNo}* numaralı teklif PDF belgeniz hazırlanmıştır.`
-  );
-  const waUrl = waPhone.length >= 11 ? `https://wa.me/${waPhone}?text=${msg}` : `https://wa.me/?text=${msg}`;
-  window.open(waUrl, '_blank', 'noopener,noreferrer');
 
   return { sharedNatively: false, fileName };
 }

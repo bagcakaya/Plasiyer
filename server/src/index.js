@@ -2419,6 +2419,8 @@ if (!process.env.VERCEL) {
       setHeaders: (res, filePath) => {
         if (
           filePath.endsWith('index.html') ||
+          filePath.endsWith('pdf-paylas.html') ||
+          filePath.endsWith('yenile.html') ||
           filePath.endsWith('sw.js') ||
           filePath.endsWith('version.json') ||
           filePath.endsWith('manifest.webmanifest')
