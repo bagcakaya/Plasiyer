@@ -859,6 +859,17 @@ export const OrdersQueuePage: React.FC = () => {
                       >
                         {q.designMode === 'unpriced' ? '📋 Fiyatsız Liste' : '💰 Fiyatlı Teklif'}
                       </span>
+                      {q.syncStatus === 'pending' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
+                          <Clock className="w-3 h-3" />
+                          <span>ERP Bekliyor</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>ERP12 Aktarıldı</span>
+                        </span>
+                      )}
                       <span className="text-xs text-slate-400">
                         {formatQuoteDateTR(q.quoteDate)}
                       </span>

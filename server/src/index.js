@@ -792,9 +792,44 @@ app.post('/api/quotes', async (req, res) => {
     if (!quote || !quote.quoteNo) {
       return res.status(400).json({ success: false, error: 'Geçersiz teklif verisi.' });
     }
-    const result = await erpQueries.upsertQuote(quote);
+    const result = await withFastCloudTimeout(
+      () => erpQueries.upsertQuote(quote),
+      8500
+    );
+    console.log(
+      `✅ Verilen Teklif ERP12'ye İşlendi (SIPARIS_TURU=3): ${result.erpDocNo || quote.quoteNo} (Cari: ${quote.customerName || quote.customerCode || '-'})`
+    );
+
+    broadcastNotification({
+      id: 'notif-quote-' + Date.now(),
+      type: 'new_order',
+      title: '📋 Verilen Teklif ERP12\'ye İşlendi',
+      message: `${quote.customerName || quote.customerCode} için ${quote.quoteNo} numaralı teklif ERP12 sistemine kaydedildi.`,
+      orderDocNo: result.erpDocNo || quote.quoteNo,
+      amount: quote.grandTotal,
+      customerName: quote.customerName || quote.customerCode,
+      timestamp: new Date().toISOString(),
+      read: false,
+    });
+
     res.json(result);
   } catch (err) {
+    const activeCfg = sqlContext.getStore();
+    if (sqlCloudMirror.isRemoteMirrorable(activeCfg) && req.body?.quote) {
+      const queued = await sqlCloudMirror.enqueueOutboxItem(activeCfg, {
+        type: 'quote',
+        payload: { quote: req.body.quote },
+      });
+      if (queued) {
+        return res.json({
+          success: true,
+          queuedForSqlBridge: true,
+          quoteNo: req.body.quote.quoteNo,
+          erpDocNo: req.body.quote.quoteNo,
+        });
+      }
+    }
+    console.error('Teklif ERP12 kayıt hatası:', err.message);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -2349,6 +2384,9 @@ async function syncRegisteredRemoteSqlMirrors(includeCatalog = true) {
           } else if (item.type === 'collection' && item.payload?.collection) {
             const r = await erpQueries.createCollection(item.payload);
             console.log(`☁️➡️🗄️ Bulut Kuyruğundan Tahsilat SQL'e Yazıldı: ${r.docNo} (${p.code})`);
+          } else if (item.type === 'quote' && item.payload?.quote) {
+            const r = await erpQueries.upsertQuote(item.payload.quote);
+            console.log(`☁️➡️🗄️ Bulut Kuyruğundan Verilen Teklif SQL'e Yazıldı: ${r.erpDocNo || r.quoteNo} (${p.code})`);
           }
         });
 

@@ -619,7 +619,11 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
       setEditingQuoteId(saved.id);
       setCreatedAtIso(saved.createdAt);
       await preloadQuoteImages(companyLogo, saved.items);
-      showToast(`"${saved.quoteNo}" numaralı teklif kaydedildi.`);
+      showToast(
+        saved.syncStatus === 'synced'
+          ? `"${saved.quoteNo}" kaydedildi ve ERP12'ye (Verilen Teklif) işlendi.`
+          : `"${saved.quoteNo}" kaydedildi (çevrimiçi olunca ERP12'ye aktarılacak).`
+      );
       return saved;
     } finally {
       setIsSaving(false);
@@ -780,6 +784,16 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                           >
                             {q.designMode === 'unpriced' ? '📋 Fiyatsız Liste' : '💰 Fiyatlı Teklif'}
                           </span>
+                          {q.syncStatus === 'pending' ? (
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
+                              ⏳ ERP Bekliyor
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>ERP12 Aktarıldı</span>
+                            </span>
+                          )}
                           <span className="text-xs text-slate-400">
                             {formatQuoteDateTR(q.quoteDate)}
                           </span>

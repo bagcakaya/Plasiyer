@@ -287,12 +287,26 @@ export const quoteService = {
           if (!rem?.quoteNo) continue;
           const k = `${(rem.companyCode || companyCode).toUpperCase()}::${rem.quoteNo.toUpperCase()}`;
           const existing = byNo.get(k);
+          const mergedRem: QuoteRecord = {
+            ...rem,
+            companyCode: rem.companyCode || companyCode,
+            syncStatus: rem.syncStatus || 'synced',
+            erpDocNo: rem.erpDocNo || rem.quoteNo,
+          };
           if (existing?.id) {
-            if (!existing.updatedAt || (rem.updatedAt && rem.updatedAt >= existing.updatedAt)) {
-              await db.quotes.update(existing.id, { ...rem, id: existing.id });
+            if (
+              existing.syncStatus !== 'pending' &&
+              (!existing.updatedAt || !rem.updatedAt || rem.updatedAt >= existing.updatedAt)
+            ) {
+              await db.quotes.update(existing.id, { ...mergedRem, id: existing.id });
+            } else if (existing.syncStatus !== 'pending' && !existing.erpDocNo) {
+              await db.quotes.update(existing.id, {
+                syncStatus: 'synced',
+                erpDocNo: mergedRem.erpDocNo,
+              });
             }
           } else {
-            await db.quotes.add({ ...rem, companyCode: rem.companyCode || companyCode });
+            await db.quotes.add(mergedRem);
           }
         }
       });
@@ -307,6 +321,7 @@ export const quoteService = {
     const normalized: QuoteRecord = {
       ...quote,
       companyCode,
+      syncStatus: isDemoMode(config) ? 'synced' : 'pending',
       createdAt: quote.createdAt || nowIso,
       updatedAt: nowIso,
     };
@@ -330,7 +345,7 @@ export const quoteService = {
     if (!isDemoMode(config) && (typeof navigator === 'undefined' || navigator.onLine)) {
       try {
         const baseUrl = await resolveApiBaseUrlAsync(config, true);
-        await fetch(`${baseUrl}/quotes`, {
+        const res = await fetch(`${baseUrl}/quotes`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -338,12 +353,61 @@ export const quoteService = {
           },
           body: JSON.stringify({ quote: normalized }),
         });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data?.success && normalized.id) {
+            normalized.syncStatus = 'synced';
+            normalized.erpDocNo = String(data.erpDocNo || normalized.quoteNo);
+            await db.quotes.update(normalized.id, {
+              syncStatus: 'synced',
+              erpDocNo: normalized.erpDocNo,
+            });
+          }
+        }
       } catch {
-        // ignore offline
+        // Çevrimdışıysa 'pending' olarak kalır; sonraki senkronizasyonda ERP12'ye gönderilir
       }
     }
 
     return normalized;
+  },
+
+  async pushPendingQuotesToERP(config: ServerConfig): Promise<void> {
+    if (isDemoMode(config) || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+    try {
+      const all = await db.quotes.toArray();
+      const pendings = all.filter(
+        (q) => q.syncStatus === 'pending' || q.syncStatus === 'failed'
+      );
+      if (pendings.length === 0) return;
+
+      const baseUrl = await resolveApiBaseUrlAsync(config, true);
+      for (const pq of pendings) {
+        try {
+          const res = await fetch(`${baseUrl}/quotes`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...buildSqlHeaders(config),
+            },
+            body: JSON.stringify({ quote: pq }),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (data?.success && pq.id) {
+              await db.quotes.update(pq.id, {
+                syncStatus: 'synced',
+                erpDocNo: String(data.erpDocNo || pq.quoteNo),
+              });
+            }
+          }
+        } catch {
+          // ignore individual failure
+        }
+      }
+    } catch {
+      // ignore
+    }
   },
 
   async deleteQuote(quote: QuoteRecord, config: ServerConfig): Promise<void> {

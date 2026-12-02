@@ -1,5 +1,6 @@
 import { db } from '../db';
 import { apiService, isDemoMode } from './apiService';
+import { quoteService } from './quoteService';
 import type { ServerConfig, CompanyIssuerInfo } from '../types';
 
 export interface SyncResult {
@@ -44,6 +45,9 @@ export const syncService = {
       if (Array.isArray(remoteOrders) && remoteOrders.length > 0) {
         await this.mergeRemoteOrdersIntoDb(remoteOrders);
       }
+
+      // ERP12'deki Verilen Teklifleri (SIPARIS_TURU=3) yerel teklif havuzuna (db.quotes) eşitle
+      await quoteService.pullQuotesFromServer(config).catch(() => {});
 
       // IndexedDB'yi güncelle (Diferansiyel ve Atomik: Arayüz titremesi veya sıfırlanma olmadan doğrudan güncelleme)
       await db.transaction('rw', [db.customers, db.products], async () => {
@@ -398,6 +402,7 @@ export const syncService = {
       this.pushPendingOrdersToERP(config),
       this.pushPendingCollectionsToERP(config),
       this.pushPendingReturnsToERP(config),
+      quoteService.pushPendingQuotesToERP(config),
     ]);
 
     const pullRes = await this.pullDataFromERP(config, salesRepCode);

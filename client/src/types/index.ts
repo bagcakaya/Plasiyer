@@ -823,6 +823,8 @@ export interface QuoteRecord {
   // Belge Altı Maddeleri ve Özel Not
   clauses: QuoteClause[];
   extraNote?: string;
+  syncStatus?: 'pending' | 'synced' | 'failed';
+  erpDocNo?: string;
   createdAt: string;
   updatedAt: string;
 }

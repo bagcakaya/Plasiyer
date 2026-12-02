@@ -2405,7 +2405,11 @@ export const erpQueries = {
               CONVERT(varchar(10), SP.SIPARIS_TARIHI, 120) AS [date],
               CONVERT(varchar(5), SP.SIPARIS_TARIHI, 108) AS [time],
               ISNULL(NULLIF(SP.BELGENO, ''), CAST(SP.ID AS varchar(20))) AS docNo,
-              'Sipariş' AS docType,
+              CASE
+                WHEN SP.SIPARIS_TURU = 3 THEN 'Verilen Teklif'
+                WHEN SP.SIPARIS_TURU = 4 THEN 'Alınan Teklif'
+                ELSE 'Sipariş'
+              END AS docType,
               0 AS isReturn,
               CAST(ISNULL(SD.STOK, 0) AS varchar(30)) AS productId,
               ISNULL(S.KOD, '') AS productCode,
@@ -4065,21 +4069,192 @@ export const erpQueries = {
       await this.ensureQuoteTables();
       const escCode = String(companyCode || '').replace(/'/g, "''").trim().toUpperCase();
       const whereClause = escCode && escCode !== '01' ? `AND UPPER(FIRMA_KODU) = N'${escCode}'` : '';
-      const rows = await executeJsonQuery(`
-        SELECT TOP 300 VERI_JSON AS jsonStr
-        FROM dbo.ERP12_MOBIL_TEKLIF WITH(NOLOCK)
-        WHERE AKTIF = 1 ${whereClause}
-        ORDER BY GUNCELLEME_TARIHI DESC, ID DESC
-      `);
+
+      const [mobilRows, erpHeaderRows, erpDetailRows] = await Promise.all([
+        executeJsonQuery(`
+          SELECT TOP 300 VERI_JSON AS jsonStr
+          FROM dbo.ERP12_MOBIL_TEKLIF WITH(NOLOCK)
+          WHERE AKTIF = 1 ${whereClause}
+          ORDER BY GUNCELLEME_TARIHI DESC, ID DESC
+        `).catch(() => []),
+        executeJsonQuery(`
+          SELECT TOP 200
+            CAST(S.ID AS varchar(30)) AS erpSipId,
+            LTRIM(RTRIM(ISNULL(S.BELGENO, ''))) AS docNo,
+            CONVERT(varchar(10), ISNULL(S.SIPARIS_TARIHI, GETDATE()), 120) AS quoteDate,
+            CONVERT(varchar(10), ISNULL(S.TERMIN_TARIHI, S.SIPARIS_TARIHI), 120) AS validityDate,
+            CONVERT(varchar(23), ISNULL(S.ISLEM_TARIHI, S.SIPARIS_TARIHI), 126) AS createdAtIso,
+            LTRIM(RTRIM(ISNULL(DV.AD, 'TRY'))) AS currencyCode,
+            CAST(S.CARI AS varchar(30)) AS customerId,
+            LTRIM(RTRIM(ISNULL(C.KOD, ''))) AS customerCode,
+            LTRIM(RTRIM(ISNULL(C.AD, ''))) AS customerName,
+            LTRIM(RTRIM(ISNULL(C.TELEFON1, ''))) AS customerPhone,
+            LTRIM(RTRIM(ISNULL(C.VERGI_DAIRESI, ''))) AS customerTaxOffice,
+            LTRIM(RTRIM(ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')))) AS customerTaxNumber,
+            LTRIM(RTRIM(ISNULL(CA.ADRES, ''))) AS customerAddress,
+            COALESCE(
+              NULLIF(CAST(CP.PERSONEL_NO AS varchar(30)), ''),
+              NULLIF(CAST(CP_CARI.PERSONEL_NO AS varchar(30)), ''),
+              CASE WHEN ISNULL(S.CARI_PERSONEL, 0) > 0 THEN CAST(S.CARI_PERSONEL AS varchar(30)) ELSE '' END
+            ) AS salesRepCode,
+            COALESCE(
+              NULLIF(LTRIM(RTRIM(ISNULL(P.AD, ''))), ''),
+              NULLIF(LTRIM(RTRIM(ISNULL(P_CARI.AD, ''))), ''),
+              ''
+            ) AS salesRepName,
+            ISNULL(S.SATIR_TOPLAM, 0) AS subtotal,
+            ISNULL(S.SATIR_ISKONTO_TOPLAM, 0) AS totalDiscount,
+            ISNULL(S.KDV_TOPLAM, 0) AS totalVat,
+            ISNULL(S.GENELTOPLAM, 0) AS grandTotal,
+            LTRIM(RTRIM(ISNULL(S.ACIKLAMA, ''))) AS notes
+          FROM SIPARIS S WITH(NOLOCK)
+          LEFT JOIN CARI C WITH(NOLOCK) ON C.ID = S.CARI
+          LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.CARI = C.ID AND CA.VARSAYILAN = 1
+          LEFT JOIN DOVIZ_AD DV WITH(NOLOCK) ON DV.ID = S.DOVIZ_AD
+          LEFT JOIN CARI P WITH(NOLOCK) ON P.ID = S.CARI_PERSONEL AND P.CARI_TUR = 2
+          LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = S.CARI_PERSONEL
+          LEFT JOIN CARI P_CARI WITH(NOLOCK) ON P_CARI.ID = C.TEMSILCI AND P_CARI.CARI_TUR = 2
+          LEFT JOIN CARI_PERSONEL CP_CARI WITH(NOLOCK) ON CP_CARI.CARI = C.TEMSILCI
+          WHERE ISNULL(S.AKTIF, 1) = 1 AND S.SIPARIS_TURU = 3
+          ORDER BY S.ID DESC
+        `).catch(() => []),
+        executeJsonQuery(`
+          SELECT
+            CAST(SD.SIPARIS AS varchar(30)) AS erpSipId,
+            CAST(SD.ID AS varchar(30)) AS detId,
+            CAST(SD.STOK AS varchar(30)) AS productId,
+            LTRIM(RTRIM(ISNULL(SD.KOD, ISNULL(ST.KOD, '')))) AS productCode,
+            LTRIM(RTRIM(ISNULL(ST.AD, ISNULL(SD.KOD, 'Ürün')))) AS productName,
+            LTRIM(RTRIM(ISNULL(SD.ACIKLAMA, ''))) AS description,
+            LTRIM(RTRIM(ISNULL(SB.AD, 'Adet'))) AS unit,
+            ISNULL(SD.MIKTAR_FIS, 1) AS quantity,
+            ISNULL(SD.FIYAT, 0) AS unitPriceExclVat,
+            ISNULL(SD.DAHIL_FIYAT, 0) AS unitPriceInclVat,
+            ISNULL(SD.ISKONTO_HESAP, 0) AS discountPercent,
+            ISNULL(SD.KDV_TOPTAN, 20) AS vatRate,
+            ISNULL(SD.TOPLAM_KDV_MATRAHI, ISNULL(SD.TUTAR, 0)) AS lineSubtotalExclVat,
+            ISNULL(SD.TOPLAM_KDV, 0) AS lineVatAmount,
+            ISNULL(SD.DAHIL_TUTAR, 0) AS lineTotalInclVat
+          FROM SIPARIS_DETAY SD WITH(NOLOCK)
+          INNER JOIN (
+            SELECT TOP 200 ID FROM SIPARIS WITH(NOLOCK)
+            WHERE ISNULL(AKTIF, 1) = 1 AND SIPARIS_TURU = 3
+            ORDER BY ID DESC
+          ) S ON S.ID = SD.SIPARIS
+          LEFT JOIN STOK ST WITH(NOLOCK) ON ST.ID = SD.STOK
+          LEFT JOIN STOK_BIRIM SB WITH(NOLOCK) ON SB.ID = SD.STOK_BIRIM
+          ORDER BY SD.ID ASC
+        `).catch(() => []),
+      ]);
+
+      const erpByDocNo = new Map();
+      for (const eh of erpHeaderRows || []) {
+        const key = String(eh.docNo || eh.erpSipId || '').trim().toUpperCase();
+        if (key) erpByDocNo.set(key, eh);
+      }
+
       const parsed = [];
-      for (const r of rows || []) {
+      const seenDocNos = new Set();
+      const missingInErp = [];
+
+      for (const r of mobilRows || []) {
         try {
           const obj = JSON.parse(String(r.jsonStr || '{}'));
-          if (obj && obj.quoteNo) parsed.push(obj);
+          if (obj && obj.quoteNo) {
+            const qKey = String(obj.quoteNo).trim().toUpperCase();
+            seenDocNos.add(qKey);
+            const matchedErp = erpByDocNo.get(qKey);
+            if (matchedErp) {
+              obj.syncStatus = 'synced';
+              obj.erpDocNo = matchedErp.docNo || obj.quoteNo;
+            } else {
+              missingInErp.push(obj);
+            }
+            parsed.push(obj);
+          }
         } catch {
           // ignore malformed row
         }
       }
+
+      // Önceden sadece mobil tabloya yazılmış ama henüz SIPARIS (SIPARIS_TURU=3) tablosuna düşmemiş teklifleri otomatik ERP12'ye işle
+      if (missingInErp.length > 0) {
+        for (const mq of missingInErp.slice(0, 15)) {
+          try {
+            const upRes = await this.upsertQuote(mq);
+            if (upRes?.erpDocNo) {
+              mq.syncStatus = 'synced';
+              mq.erpDocNo = upRes.erpDocNo;
+            }
+          } catch {
+            // ignore backfill error
+          }
+        }
+      }
+
+      // Doğrudan ERP12 Masaüstü içinden girilmiş "Verilen teklif" (SIPARIS_TURU=3) belgelerini de listeye dahil et
+      const detsBySipId = new Map();
+      for (const d of erpDetailRows || []) {
+        const sid = String(d.erpSipId || '');
+        if (!detsBySipId.has(sid)) detsBySipId.set(sid, []);
+        detsBySipId.get(sid).push({
+          id: `erp-qd-${d.detId}`,
+          productId: String(d.productId || ''),
+          productCode: String(d.productCode || ''),
+          productName: String(d.productName || 'Ürün'),
+          description: d.description ? String(d.description) : undefined,
+          quantity: Number(d.quantity || 1),
+          unit: String(d.unit || 'Adet'),
+          unitPriceExclVat: Number(d.unitPriceExclVat || 0),
+          unitPriceInclVat: Number(d.unitPriceInclVat || 0),
+          discountPercent: Number(d.discountPercent || 0),
+          vatRate: Number(d.vatRate ?? 20),
+          lineSubtotalExclVat: Number(d.lineSubtotalExclVat || 0),
+          lineVatAmount: Number(d.lineVatAmount || 0),
+          lineTotalInclVat: Number(d.lineTotalInclVat || 0),
+        });
+      }
+
+      for (const eh of erpHeaderRows || []) {
+        const docNo = String(eh.docNo || `TKL-ERP-${eh.erpSipId}`).trim();
+        const key = docNo.toUpperCase();
+        if (seenDocNos.has(key)) continue;
+        seenDocNos.add(key);
+
+        const curRaw = String(eh.currencyCode || 'TRY').toUpperCase();
+        const currency = curRaw === 'USD' ? 'USD' : curRaw === 'EUR' ? 'EUR' : 'TRY';
+        const taxParts = [eh.customerTaxOffice, eh.customerTaxNumber].filter(Boolean);
+
+        parsed.push({
+          quoteNo: docNo,
+          companyCode: escCode || '01',
+          designMode: 'priced',
+          title: eh.notes || '',
+          quoteDate: String(eh.quoteDate || new Date().toISOString().slice(0, 10)),
+          validityDate: eh.validityDate ? String(eh.validityDate) : undefined,
+          currency,
+          showVat: true,
+          customerId: eh.customerId ? String(eh.customerId) : undefined,
+          customerCode: eh.customerCode || undefined,
+          customerName: eh.customerName || 'MÜŞTERİ',
+          customerPhone: eh.customerPhone || undefined,
+          customerAddress: eh.customerAddress || undefined,
+          customerTaxInfo: taxParts.length > 0 ? taxParts.join(' - ') : undefined,
+          salesRepCode: eh.salesRepCode || '',
+          preparedBy: eh.salesRepName || '',
+          items: detsBySipId.get(String(eh.erpSipId)) || [],
+          subtotal: Number(Number(eh.subtotal || 0).toFixed(2)),
+          totalDiscount: Number(Number(eh.totalDiscount || 0).toFixed(2)),
+          totalVat: Number(Number(eh.totalVat || 0).toFixed(2)),
+          grandTotal: Number(Number(eh.grandTotal || 0).toFixed(2)),
+          clauses: [],
+          syncStatus: 'synced',
+          erpDocNo: docNo,
+          createdAt: eh.createdAtIso ? new Date(eh.createdAtIso).toISOString() : new Date().toISOString(),
+          updatedAt: eh.createdAtIso ? new Date(eh.createdAtIso).toISOString() : new Date().toISOString(),
+        });
+      }
+
       return parsed;
     } catch {
       return [];
@@ -4088,15 +4263,394 @@ export const erpQueries = {
 
   async upsertQuote(quote) {
     await this.ensureQuoteTables();
-    const esc = (v) => String(v ?? '').replace(/'/g, "''").trim();
+    erpQueries.invalidateCustomerCache();
+
+    const esc = (v) => String(v ?? '').replace(/[\0']/g, (m) => (m === "'" ? "''" : '')).trim();
     const cCode = esc(quote?.companyCode || '01').toUpperCase();
-    const qNo = esc(quote?.quoteNo || '');
+    const qNo = esc(quote?.quoteNo || `TKL-${new Date().getFullYear()}-001`).slice(0, 50);
+    const safeCustId = esc(quote?.customerId || '');
     const custCode = esc(quote?.customerCode || '');
     const custName = esc(quote?.customerName || 'Müşteri');
     const repCode = esc(quote?.salesRepCode || '');
-    const total = Number(quote?.grandTotal || 0);
-    const safeTotal = Number.isFinite(total) ? Number(total.toFixed(2)) : 0;
-    const jsonPayload = String(JSON.stringify(quote || {})).replace(/'/g, "''");
+    const preparedBy = esc(quote?.preparedBy || '');
+    const quoteTitle = esc(quote?.title || '');
+    const extraNote = esc(quote?.extraNote || '');
+    const currencyRaw = esc(quote?.currency || 'TRY').toUpperCase();
+    const isUnpriced = quote?.designMode === 'unpriced';
+    const showVat = quote?.showVat !== false;
+
+    const rawQuoteDate = esc(quote?.quoteDate || '').slice(0, 10);
+    const validQuoteDate = /^\d{4}-\d{2}-\d{2}$/.test(rawQuoteDate)
+      ? rawQuoteDate
+      : new Date().toISOString().slice(0, 10);
+    const rawValidityDate = esc(quote?.validityDate || '').slice(0, 10);
+    const validTerminDate = /^\d{4}-\d{2}-\d{2}$/.test(rawValidityDate)
+      ? rawValidityDate
+      : validQuoteDate;
+
+    const computedItems = (quote?.items || []).map((item) => {
+      const sProdId = esc(item.productId || '');
+      const sCode = esc(item.productCode || '');
+      const sName = esc(item.productName || '');
+      const sDesc = esc(item.description || '').slice(0, 100);
+      const rawQty = Number(item.quantity);
+      const qty = Number.isFinite(rawQty) && rawQty > 0 ? Number(rawQty.toFixed(4)) : 1;
+      const rawVat = showVat ? Number(item.vatRate ?? 20) : 0;
+      const vatRate = Number.isFinite(rawVat) && rawVat >= 0 && rawVat <= 100 ? rawVat : 20;
+      const vatMult = 1 + vatRate / 100;
+      const rawDisc = Number(item.discountPercent || 0);
+      const discNum = Number.isFinite(rawDisc) && rawDisc > 0 && rawDisc < 100 ? rawDisc : 0;
+      const iskonto = discNum > 0 ? String(discNum) : '0';
+
+      const rawExcl = isUnpriced ? 0 : Number(item.unitPriceExclVat || 0);
+      const safeExcl = Number.isFinite(rawExcl) && rawExcl >= 0 ? rawExcl : 0;
+      const fiyat = Number(safeExcl.toFixed(8));
+      const dahilFiyat = Number((fiyat * vatMult).toFixed(4));
+      const tutar = Number((fiyat * qty).toFixed(8));
+      const dahilTutar = Number((dahilFiyat * qty).toFixed(4));
+      const satirIskontoTutar = Number((tutar * (discNum / 100)).toFixed(8));
+      const kdvMatrahi = Number((tutar - satirIskontoTutar).toFixed(8));
+      const kdvTutar = Number((kdvMatrahi * (vatRate / 100)).toFixed(8));
+      const netDahilTutar = Number((kdvMatrahi + kdvTutar).toFixed(2));
+
+      return {
+        sProdId,
+        sCode,
+        sName,
+        sDesc,
+        qty,
+        vatRate,
+        discNum,
+        iskonto,
+        fiyat,
+        dahilFiyat,
+        tutar,
+        dahilTutar,
+        satirIskontoTutar,
+        kdvMatrahi,
+        kdvTutar,
+        netDahilTutar,
+      };
+    });
+
+    const subtotalNum = Number(computedItems.reduce((sum, r) => sum + r.tutar, 0).toFixed(2));
+    const totalDiscountNum = Number(computedItems.reduce((sum, r) => sum + r.satirIskontoTutar, 0).toFixed(2));
+    const totalVatNum = Number(computedItems.reduce((sum, r) => sum + r.kdvTutar, 0).toFixed(2));
+    const grandTotalNum = Number((subtotalNum - totalDiscountNum + totalVatNum).toFixed(2));
+
+    let erpSiparisId = null;
+    let erpDocNo = qNo;
+
+    // 1) ERP12 SIPARIS (SIPARIS_TURU = 3 -> "Verilen teklif") ve SIPARIS_DETAY TABLOLARINA YAZ / GÜNCELLE
+    const erpSqlScript = `
+      IF OBJECT_ID('dbo.SIPARIS', 'U') IS NOT NULL AND OBJECT_ID('dbo.SIPARIS_DETAY', 'U') IS NOT NULL
+      BEGIN
+        BEGIN TRANSACTION;
+        BEGIN TRY
+          DECLARE @cariId bigint;
+          DECLARE @matchedExactCari bit = 0;
+          IF TRY_CAST(N'${safeCustId}' AS bigint) IS NOT NULL
+            SELECT TOP 1 @cariId = ID, @matchedExactCari = 1 FROM CARI WITH(NOLOCK) WHERE ID = TRY_CAST(N'${safeCustId}' AS bigint);
+          IF @cariId IS NULL AND N'${custCode}' <> N''
+            SELECT TOP 1 @cariId = ID, @matchedExactCari = 1 FROM CARI WITH(NOLOCK) WHERE LTRIM(RTRIM(KOD)) = N'${custCode}';
+          IF @cariId IS NULL AND N'${custName}' <> N''
+            SELECT TOP 1 @cariId = ID, @matchedExactCari = 1 FROM CARI WITH(NOLOCK) WHERE UPPER(LTRIM(RTRIM(AD))) = UPPER(N'${custName}');
+          IF @cariId IS NULL
+            SELECT TOP 1 @cariId = ID FROM CARI WITH(NOLOCK)
+            WHERE ISNULL(AKTIF, 1) = 1 AND ISNULL(CARI_TUR, 1) = 1
+            ORDER BY CASE
+              WHEN UPPER(AD) LIKE N'%PERAKENDE%' OR UPPER(AD) LIKE N'%PAREKENDE%' OR UPPER(AD) LIKE N'%MUHTEL%' OR UPPER(AD) LIKE N'%PEŞİN%' OR UPPER(AD) LIKE N'%GENEL%' THEN 0
+              ELSE 1
+            END, ID ASC;
+          IF @cariId IS NULL
+            SELECT TOP 1 @cariId = ID FROM CARI WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
+
+          DECLARE @cariAdresId bigint;
+          SELECT TOP 1 @cariAdresId = ID FROM CARI_ADRES WITH(NOLOCK) WHERE CARI = @cariId ORDER BY ID ASC;
+
+          DECLARE @lokId bigint;
+          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ID = 75919;
+          IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
+          IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) ORDER BY ID ASC;
+
+          DECLARE @projeId bigint;
+          SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = 75916;
+          IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) ORDER BY ID ASC;
+
+          DECLARE @dovizId bigint;
+          SELECT TOP 1 @dovizId = ID FROM DOVIZ_AD WITH(NOLOCK) WHERE UPPER(LTRIM(RTRIM(AD))) = N'${currencyRaw}';
+          IF @dovizId IS NULL SELECT TOP 1 @dovizId = ID FROM DOVIZ_AD WITH(NOLOCK) WHERE ID = 1;
+          IF @dovizId IS NULL SELECT TOP 1 @dovizId = ID FROM DOVIZ_AD WITH(NOLOCK) ORDER BY ID ASC;
+
+          DECLARE @defaultBirimId bigint;
+          SELECT TOP 1 @defaultBirimId = ID FROM STOK_BIRIM WITH(NOLOCK) ORDER BY ID ASC;
+
+          DECLARE @defaultStokCinsi bigint;
+          SELECT TOP 1 @defaultStokCinsi = ID FROM STOK_CINSI WITH(NOLOCK) ORDER BY ID ASC;
+          IF @defaultStokCinsi IS NULL SET @defaultStokCinsi = 1;
+
+          DECLARE @cariPersonelId bigint = 0;
+          DECLARE @personelAdSoyad nvarchar(200) = N'';
+
+          IF N'${repCode}' <> N'' AND N'${repCode}' <> N'0'
+          BEGIN
+            SELECT TOP 1
+              @cariPersonelId = C.ID,
+              @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N'')))
+            FROM CARI C WITH(NOLOCK)
+            INNER JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
+            WHERE C.CARI_TUR = 2
+              AND (
+                CAST(CP.PERSONEL_NO AS nvarchar(50)) = N'${repCode}'
+                OR LTRIM(RTRIM(C.KOD)) = N'${repCode}'
+                OR CAST(C.ID AS nvarchar(50)) = N'${repCode}'
+              );
+          END;
+
+          IF (@cariPersonelId IS NULL OR @cariPersonelId = 0) AND N'${preparedBy}' <> N''
+          BEGIN
+            SELECT TOP 1
+              @cariPersonelId = C.ID,
+              @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N'')))
+            FROM CARI C WITH(NOLOCK)
+            WHERE C.CARI_TUR = 2
+              AND UPPER(LTRIM(RTRIM(C.AD))) = UPPER(N'${preparedBy}');
+          END;
+
+          DECLARE @noteParts nvarchar(400) = N'';
+          IF @matchedExactCari = 0 AND N'${custName}' <> N''
+            SET @noteParts = N'[' + N'${custName}' + N'] ';
+          IF N'${preparedBy}' <> N''
+            SET @noteParts = @noteParts + N'${preparedBy}';
+          ELSE IF @personelAdSoyad <> N''
+            SET @noteParts = @noteParts + @personelAdSoyad;
+
+          IF N'${quoteTitle}' <> N''
+            SET @noteParts = CASE WHEN @noteParts <> N'' THEN @noteParts + N' - ' + N'${quoteTitle}' ELSE N'${quoteTitle}' END;
+          ELSE IF N'${extraNote}' <> N''
+            SET @noteParts = CASE WHEN @noteParts <> N'' THEN @noteParts + N' - ' + N'${extraNote}' ELSE N'${extraNote}' END;
+
+          DECLARE @sipTarihi datetime = CASE
+            WHEN CAST(GETDATE() AS date) = TRY_CAST(N'${validQuoteDate}' AS date) THEN GETDATE()
+            ELSE ISNULL(TRY_CAST(N'${validQuoteDate}' AS datetime), GETDATE())
+          END;
+          DECLARE @terminTarihi date = ISNULL(TRY_CAST(N'${validTerminDate}' AS date), CAST(GETDATE() AS date));
+
+          DECLARE @sipId bigint;
+          DECLARE @islemTuru int = 1;
+          SELECT TOP 1 @sipId = ID
+          FROM SIPARIS WITH(NOLOCK)
+          WHERE SIPARIS_TURU = 3
+            AND UPPER(LTRIM(RTRIM(ISNULL(BELGENO, N'')))) = UPPER(N'${qNo}')
+          ORDER BY ID DESC;
+
+          IF @sipId IS NOT NULL
+          BEGIN
+            SET @islemTuru = 2;
+            UPDATE SIPARIS
+            SET LOKASYON = @lokId,
+                CARI = @cariId,
+                CARI_ADRES = @cariAdresId,
+                GONDERIM_ADRESI = @cariAdresId,
+                PROJE = @projeId,
+                SIPARIS_TARIHI = @sipTarihi,
+                TERMIN_TARIHI = @terminTarihi,
+                ISLEM_TARIHI = GETDATE(),
+                VADE_TARIHI = @terminTarihi,
+                DOVIZ_AD = @dovizId,
+                CARI_PERSONEL = ISNULL(@cariPersonelId, 0),
+                SATIR_TOPLAM = ${subtotalNum},
+                SATIR_ISKONTO_TOPLAM = ${totalDiscountNum},
+                KDV_TOPLAM = ${totalVatNum},
+                GENELTOPLAM = ${grandTotalNum},
+                ACIKLAMA = LEFT(@noteParts, 100),
+                AKTIF = 1,
+                MOBIL_MI = 1,
+                ONAYLI = 1
+            WHERE ID = @sipId;
+
+            IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL
+              DELETE FROM SEQUNCES WHERE TABLO = 'SIPARIS_DETAY' AND ID IN (SELECT ID FROM SIPARIS_DETAY WHERE SIPARIS = @sipId);
+            DELETE FROM SIPARIS_DETAY WHERE SIPARIS = @sipId;
+          END
+          ELSE
+          BEGIN
+            SELECT @sipId = ISNULL((
+              SELECT MAX(v) FROM (VALUES
+                (ISNULL((SELECT MAX(ID) FROM SEQUNCES WITH(NOLOCK)), 0)),
+                (ISNULL((SELECT MAX(ID) FROM SIPARIS WITH(NOLOCK)), 3893110)),
+                (ISNULL((SELECT MAX(ID) FROM SIPARIS_DETAY WITH(NOLOCK)), 3893110))
+              ) AS T(v)
+            ), 3893110) + 1;
+
+            INSERT INTO SIPARIS (
+              ID, SIPARIS_TURU, LOKASYON, CARI, CARI_ADRES, GONDERIM_ADRESI, PROJE,
+              BELGENO, SIPARIS_TARIHI, TERMIN_TARIHI, ISLEM_TARIHI, VADE_TARIHI,
+              DOVIZ_AD, DOVIZ_KUR, CARI_PERSONEL,
+              SATIR_TOPLAM, SATIR_ISKONTO_TOPLAM, SIPARIS_ISKONTO_ORAN, SIPARIS_ISKONTO_TOPLAM,
+              YUVARLAMA, KDV_TOPLAM, OTV_TOPLAM, TEFKIFAT_TOPLAM, GENELTOPLAM,
+              ACIKLAMA, FIS, AKTIF, MOBIL_MI, ONAYLI, VADE_SECENEKLERI,
+              BELGE_YETKILISI, YAZILDI, EMAIL_GONDERILDI, NAKLIYE_ODEME_TIPI, SEVK_SEKLI,
+              KARSI_SIPARIS_NO, DOVIZ_KUR_SECIMI, FIS_ODEME_TIPI_ISKONTOLARI, FIS_ALT_TIPI, BELGE_DURUM
+            ) VALUES (
+              @sipId, 3, @lokId, @cariId, @cariAdresId, @cariAdresId, @projeId,
+              LEFT(N'${qNo}', 50), @sipTarihi, @terminTarihi, GETDATE(), @terminTarihi,
+              @dovizId, 1, ISNULL(@cariPersonelId, 0),
+              ${subtotalNum}, ${totalDiscountNum}, '0', 0,
+              0, ${totalVatNum}, 0, 0, ${grandTotalNum},
+              LEFT(@noteParts, 100), 0, 1, 1, 1, 17,
+              0, 0, 0, 0, 0,
+              '', 2, 1, 1, 1
+            );
+
+            IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @sipId)
+              INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@sipId, 'SIPARIS', 0);
+          END;
+
+          DECLARE @detBaseId bigint;
+          SELECT @detBaseId = ISNULL((
+            SELECT MAX(v) FROM (VALUES
+              (@sipId),
+              (ISNULL((SELECT MAX(ID) FROM SEQUNCES WITH(NOLOCK)), 0)),
+              (ISNULL((SELECT MAX(ID) FROM SIPARIS WITH(NOLOCK)), 3893110)),
+              (ISNULL((SELECT MAX(ID) FROM SIPARIS_DETAY WITH(NOLOCK)), 3893110))
+            ) AS T(v)
+          ), @sipId);
+
+          ${computedItems
+            .map((r, idx) => {
+              return `
+            SET @detBaseId = @detBaseId + 1;
+            DECLARE @stokId_${idx} bigint = NULL;
+            DECLARE @birimId_${idx} bigint = @defaultBirimId;
+            DECLARE @stokCinsi_${idx} bigint = @defaultStokCinsi;
+            DECLARE @barkod_${idx} nvarchar(60) = N'${r.sCode}';
+            DECLARE @stokKod_${idx} nvarchar(60) = N'${r.sCode}';
+
+            IF TRY_CAST(N'${r.sProdId}' AS bigint) IS NOT NULL
+              SELECT TOP 1
+                @stokId_${idx} = S.ID,
+                @birimId_${idx} = ISNULL(SSB.STOK_BIRIM, @defaultBirimId),
+                @stokCinsi_${idx} = ISNULL(S.STOK_CINSI, @defaultStokCinsi),
+                @barkod_${idx} = ISNULL(B.BARKOD, S.KOD),
+                @stokKod_${idx} = LTRIM(RTRIM(ISNULL(S.KOD, N'${r.sCode}')))
+              FROM STOK S WITH(NOLOCK)
+              LEFT JOIN STOK_STOK_BIRIM SSB WITH(NOLOCK) ON SSB.STOK = S.ID AND SSB.VARSAYILAN = 1
+              OUTER APPLY (
+                SELECT TOP 1 BARKOD FROM STOK_BARKOD WITH(NOLOCK)
+                WHERE STOK_STOK_BIRIM = SSB.ID AND AKTIF = 1
+                ORDER BY ID ASC
+              ) B
+              WHERE S.ID = TRY_CAST(N'${r.sProdId}' AS bigint);
+
+            IF @stokId_${idx} IS NULL AND N'${r.sCode}' <> N''
+              SELECT TOP 1
+                @stokId_${idx} = S.ID,
+                @birimId_${idx} = ISNULL(SSB.STOK_BIRIM, @defaultBirimId),
+                @stokCinsi_${idx} = ISNULL(S.STOK_CINSI, @defaultStokCinsi),
+                @barkod_${idx} = ISNULL(B.BARKOD, S.KOD),
+                @stokKod_${idx} = LTRIM(RTRIM(ISNULL(S.KOD, N'${r.sCode}')))
+              FROM STOK S WITH(NOLOCK)
+              LEFT JOIN STOK_STOK_BIRIM SSB WITH(NOLOCK) ON SSB.STOK = S.ID AND SSB.VARSAYILAN = 1
+              OUTER APPLY (
+                SELECT TOP 1 BARKOD FROM STOK_BARKOD WITH(NOLOCK)
+                WHERE STOK_STOK_BIRIM = SSB.ID AND AKTIF = 1
+                ORDER BY ID ASC
+              ) B
+              WHERE LTRIM(RTRIM(S.KOD)) = N'${r.sCode}';
+
+            IF @stokId_${idx} IS NULL AND N'${r.sName}' <> N''
+              SELECT TOP 1
+                @stokId_${idx} = S.ID,
+                @birimId_${idx} = ISNULL(SSB.STOK_BIRIM, @defaultBirimId),
+                @stokCinsi_${idx} = ISNULL(S.STOK_CINSI, @defaultStokCinsi),
+                @barkod_${idx} = ISNULL(B.BARKOD, S.KOD),
+                @stokKod_${idx} = LTRIM(RTRIM(ISNULL(S.KOD, N'${r.sCode}')))
+              FROM STOK S WITH(NOLOCK)
+              LEFT JOIN STOK_STOK_BIRIM SSB WITH(NOLOCK) ON SSB.STOK = S.ID AND SSB.VARSAYILAN = 1
+              OUTER APPLY (
+                SELECT TOP 1 BARKOD FROM STOK_BARKOD WITH(NOLOCK)
+                WHERE STOK_STOK_BIRIM = SSB.ID AND AKTIF = 1
+                ORDER BY ID ASC
+              ) B
+              WHERE UPPER(LTRIM(RTRIM(S.AD))) = UPPER(N'${r.sName}');
+
+            IF @stokId_${idx} IS NOT NULL
+            BEGIN
+              INSERT INTO SIPARIS_DETAY (
+                ID, SIPARIS, LOKASYON, STOK, STOK_CINSI, STOK_BIRIM,
+                BARKOD, KOLI_BARKODU, KOD, DOVIZ_AD, KUR, CARPAN, KAB,
+                MIKTAR_FIS, MIKTAR_BEDELSIZ, ANLASMA_FIYAT,
+                FIYAT, DAHIL_FIYAT, TUTAR, DAHIL_TUTAR,
+                ISKONTO, ISKONTO_HESAP, OTV_ORAN, OTV_TUTAR, KDV_TOPTAN, TEVKIF,
+                FIYAT_FARKI, SERINO_ZORUNLU,
+                TOPLAM_SATIR_ISKONTOSU, TOPLAM_FIS_ISKONTOSU, TOPLAM_OTV,
+                TOPLAM_KDV_MATRAHI, TOPLAM_KDV, TOPLAM_TEVKIF, HESAPLANAN_FIYAT,
+                YEREL_FIYAT, ACIKLAMA, FK_PERSONEL, AMBALAJ_BIRIM, AMBALAJ_MIKTAR, AMBALAJ_CARPAN, ALT_BIRIM_MIKTARI
+              ) VALUES (
+                @detBaseId, @sipId, @lokId, @stokId_${idx}, @stokCinsi_${idx}, @birimId_${idx},
+                LEFT(@barkod_${idx}, 60), '', LEFT(@stokKod_${idx}, 60), @dovizId, 1, 1, 0,
+                ${r.qty}, 0, 0,
+                ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
+                '${r.iskonto === '0' ? '' : r.iskonto}', ${r.discNum}, 0, 0, ${r.vatRate}, 0,
+                0, 0,
+                ${r.satirIskontoTutar}, 0, 0,
+                ${r.kdvMatrahi}, ${r.kdvTutar}, 0, ${r.fiyat},
+                ${r.fiyat}, N'${r.sDesc}', ISNULL(@cariPersonelId, 0), @birimId_${idx}, ${r.qty}, 1, 1
+              );
+              IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @detBaseId)
+                INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@detBaseId, 'SIPARIS_DETAY', 0);
+            END;
+          `;
+            })
+            .join('\n')}
+
+          IF OBJECT_ID('dbo.SEQUNCES_DEGISIKLIK', 'U') IS NOT NULL
+          BEGIN
+            DECLARE @aktifTklKodPc bigint = 0;
+            DECLARE @aktifTklKullanici bigint = ISNULL(@cariPersonelId, 0);
+            SELECT TOP 1
+              @aktifTklKodPc = ISNULL(KOD_PC, 0),
+              @aktifTklKullanici = CASE WHEN ISNULL(KULLANICI, 0) > 0 THEN KULLANICI ELSE ISNULL(@cariPersonelId, 0) END
+            FROM SEQUNCES_DEGISIKLIK WITH(NOLOCK)
+            WHERE ISNULL(KOD_PC, 0) > 0
+            ORDER BY ID DESC;
+
+            IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND @aktifTklKodPc > 0
+              UPDATE SEQUNCES SET KOD_PC = @aktifTklKodPc WHERE ID = @sipId OR (TABLO = 'SIPARIS_DETAY' AND ID <= @detBaseId AND ID > @sipId);
+
+            INSERT INTO SEQUNCES_DEGISIKLIK (KOD_PC, SEQUNCES, KULLANICI, ISLEM, TARIH, TABLO)
+            VALUES (@aktifTklKodPc, @sipId, @aktifTklKullanici, @islemTuru, GETDATE(), 'SIPARIS');
+          END;
+
+          COMMIT TRANSACTION;
+          SELECT @sipId AS erpSiparisId, N'${qNo}' AS erpDocNo;
+        END TRY
+        BEGIN CATCH
+          IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+          DECLARE @errMsgTkl nvarchar(4000) = ERROR_MESSAGE();
+          RAISERROR(@errMsgTkl, 16, 1);
+        END CATCH;
+      END
+      ELSE
+      BEGIN
+        SELECT CAST(NULL AS bigint) AS erpSiparisId, N'${qNo}' AS erpDocNo;
+      END;
+    `;
+
+    const erpRes = await executeJsonQuery(erpSqlScript);
+    erpSiparisId = erpRes?.[0]?.erpSiparisId || null;
+    erpDocNo = erpRes?.[0]?.erpDocNo || qNo;
+
+    const enrichedQuote = {
+      ...quote,
+      quoteNo: qNo,
+      syncStatus: 'synced',
+      erpDocNo,
+    };
+
+    const safeTotal = Number.isFinite(grandTotalNum) ? grandTotalNum : 0;
+    const jsonPayload = String(JSON.stringify(enrichedQuote)).replace(/'/g, "''");
 
     await executeJsonQuery(`
       IF EXISTS (
@@ -4120,7 +4674,13 @@ export const erpQueries = {
         );
       SELECT 1 AS ok;
     `);
-    return { success: true, quoteNo: qNo };
+
+    return {
+      success: true,
+      quoteNo: qNo,
+      erpSiparisId,
+      erpDocNo,
+    };
   },
 
   async deleteQuote(companyCode, quoteNo) {
@@ -4132,6 +4692,13 @@ export const erpQueries = {
       UPDATE dbo.ERP12_MOBIL_TEKLIF
       SET AKTIF = 0, GUNCELLEME_TARIHI = GETDATE()
       WHERE UPPER(TEKLIF_NO) = UPPER(N'${escNo}') ${codeCond};
+
+      IF OBJECT_ID('dbo.SIPARIS', 'U') IS NOT NULL
+      BEGIN
+        UPDATE dbo.SIPARIS
+        SET AKTIF = 0, ISLEM_TARIHI = GETDATE()
+        WHERE SIPARIS_TURU = 3 AND UPPER(LTRIM(RTRIM(ISNULL(BELGENO, N'')))) = UPPER(N'${escNo}');
+      END;
       SELECT 1 AS ok;
     `);
     return { success: true };
