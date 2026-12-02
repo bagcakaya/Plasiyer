@@ -1036,8 +1036,8 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
 
               {/* BÖLÜM 2: TEKLİF BİLGİLERİ, TASARIM FORMATI VE FİRMA LOGOSU (GÖRSEL-3) */}
               <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xs space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-center gap-2 pt-1">
                     <FileText className="w-5 h-5 text-sky-600 dark:text-sky-400" />
                     <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight">
                       2. TEKLİF BİLGİLERİ, TASARIM FORMATI VE AÇIKLAMA
@@ -1045,43 +1045,48 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                   </div>
 
                   {/* Sol Üstte Çıkacak Firma Logosu Kontrolü */}
-                  <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5">
-                    <input
-                      ref={logoFileInputRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={handleLogoInputChange}
-                    />
-                    {companyLogo ? (
-                      <img
-                        src={companyLogo}
-                        alt="Firma Logosu"
-                        className="h-7 max-w-[90px] object-contain rounded-xs bg-white px-1"
+                  <div className="flex flex-col items-start sm:items-end gap-1">
+                    <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5">
+                      <input
+                        ref={logoFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={handleLogoInputChange}
                       />
-                    ) : (
-                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        Firma Logosu Yok
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => logoFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold transition"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5" />
-                      <span>{companyLogo ? 'Logoyu Değiştir' : 'Firma Logosu Ekle'}</span>
-                    </button>
-                    {companyLogo && (
+                      {companyLogo ? (
+                        <img
+                          src={companyLogo}
+                          alt="Firma Logosu"
+                          className="h-7 max-w-[90px] object-contain rounded-xs bg-white px-1"
+                        />
+                      ) : (
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Firma Logosu Yok
+                        </span>
+                      )}
                       <button
                         type="button"
-                        onClick={() => handleUploadCompanyLogo(null)}
-                        className="text-[11px] font-bold text-rose-500 hover:text-rose-600 px-1"
-                        title="Logoyu Kaldır"
+                        onClick={() => logoFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold transition"
                       >
-                        Kaldır
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        <span>{companyLogo ? 'Logoyu Değiştir' : 'Firma Logosu Ekle'}</span>
                       </button>
-                    )}
+                      {companyLogo && (
+                        <button
+                          type="button"
+                          onClick={() => handleUploadCompanyLogo(null)}
+                          className="text-[11px] font-bold text-rose-500 hover:text-rose-600 px-1"
+                          title="Logoyu Kaldır"
+                        >
+                          Kaldır
+                        </button>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium px-1">
+                      Firmanıza ait logoyu ekleyiniz
+                    </span>
                   </div>
                 </div>
 
