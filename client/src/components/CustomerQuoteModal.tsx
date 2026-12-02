@@ -12,10 +12,7 @@ import {
   Plus,
   Minus,
   Trash2,
-  Eye,
-  Download,
   Check,
-  Share2,
   Printer,
   Copy,
   Pencil,
@@ -25,6 +22,7 @@ import {
   FolderOpen,
   ImagePlus,
   CheckCircle2,
+  FileCheck2,
 } from 'lucide-react';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
@@ -35,14 +33,12 @@ import {
   recalculateQuoteItems,
 } from '../services/quoteService';
 import {
-  downloadQuotePdf,
   formatQuoteDateTR,
   formatQuoteMoney,
   getCurrencySymbol,
   preloadQuoteImages,
   preloadSingleImageForQuote,
   printQuoteDocument,
-  shareQuotePdfDirectly,
 } from '../utils/quoteExport';
 import { QuotePreviewModal } from './QuotePreviewModal';
 import type {
@@ -180,6 +176,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   const [prodSearch, setProdSearch] = useState('');
   const [pickerQtyDrafts, setPickerQtyDrafts] = useState<Record<string, string>>({});
   const [previewQuote, setPreviewQuote] = useState<QuoteRecord | null>(null);
+  const [previewMode, setPreviewMode] = useState<'priced' | 'unpriced' | undefined>(undefined);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -629,35 +626,11 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     }
   };
 
-  const handleSaveAndDownloadPdf = async () => {
+  const handleCreateAndShowPdf = async () => {
     const saved = await handleSaveQuoteOnly();
     if (!saved) return;
-    const fn = downloadQuotePdf(saved, companyIssuer, companyLogo, saved.designMode);
-    showToast(`"${fn}" kaydedildi ve indirildi.`);
-  };
-
-  const handleDirectWhatsAppFromEditor = async () => {
-    if (!validateBeforeSave()) return;
-    const currentRecord = buildCurrentQuoteRecord();
-    // Önce senkron PDF paylaşımını kullanıcı tıklama anında tetikle (User Gesture korunur!)
-    const sharePromise = shareQuotePdfDirectly(
-      currentRecord,
-      companyIssuer,
-      companyLogo,
-      currentRecord.designMode
-    );
-    quoteService.saveQuote(currentRecord, serverConfig).then((saved) => {
-      setEditingQuoteId(saved.id);
-      setCreatedAtIso(saved.createdAt);
-    });
-    const res = await sharePromise;
-    if (!res.aborted) {
-      showToast(
-        res.sharedNatively
-          ? `"${res.fileName}" doğrudan WhatsApp üzerinden paylaşıldı.`
-          : `"${res.fileName}" indirildi ve WhatsApp açıldı.`
-      );
-    }
+    setPreviewMode(saved.designMode);
+    setPreviewQuote(saved);
   };
 
   const handleDuplicateSavedQuote = async (q: QuoteRecord) => {
@@ -836,43 +809,33 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                       )}
                     </div>
 
-                    {/* GÖRSEL-7 BİREBİR AKSİYON BUTONLARI */}
+                    {/* CEP BANKACILIĞI MANTIĞI: PDF OLUŞTUR -> HAZIR PDF EKRANI + PAYLAŞ / İNDİR */}
                     <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
                             preloadQuoteImages(companyLogo, q.items);
+                            setPreviewMode('priced');
                             setPreviewQuote(q);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/30 text-xs font-bold transition active:scale-95"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Önizle</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const fn = downloadQuotePdf(q, companyIssuer, companyLogo, 'priced');
-                            showToast(`"${fn}" indirildi.`);
                           }}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
                         >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Fiyatlı PDF</span>
+                          <FileCheck2 className="w-3.5 h-3.5" />
+                          <span>Fiyatlı PDF Oluştur</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => {
-                            const fn = downloadQuotePdf(q, companyIssuer, companyLogo, 'unpriced');
-                            showToast(`"${fn}" indirildi.`);
+                            preloadQuoteImages(companyLogo, q.items);
+                            setPreviewMode('unpriced');
+                            setPreviewQuote(q);
                           }}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
                         >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Fiyatsız Liste PDF</span>
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Fiyatsız PDF Oluştur</span>
                         </button>
 
                         <button
@@ -884,29 +847,6 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                         >
                           <Printer className="w-3.5 h-3.5" />
                           <span>Yazdır</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const res = await shareQuotePdfDirectly(
-                              q,
-                              companyIssuer,
-                              companyLogo,
-                              q.designMode
-                            );
-                            if (!res.aborted) {
-                              showToast(
-                                res.sharedNatively
-                                  ? `"${res.fileName}" paylaşıldı.`
-                                  : `"${res.fileName}" indirildi ve WhatsApp açıldı.`
-                              );
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-xs font-bold transition active:scale-95"
-                        >
-                          <Share2 className="w-3.5 h-3.5" />
-                          <span>WhatsApp</span>
                         </button>
                       </div>
 
@@ -1746,7 +1686,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
           )}
         </div>
 
-        {/* ALT AKSİYON ÇUBUĞU (GÖRSEL-5 + WHATSAPP DOĞRUDAN PDF) */}
+        {/* ALT AKSİYON ÇUBUĞU: CEP BANKACILIĞI MANTIĞI ("PDF OLUŞTUR" -> HAZIR PDF EKRANI + PAYLAŞ / İNDİR) */}
         {activeModalTab === 'editor' && (
           <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2 flex-wrap">
@@ -1754,57 +1694,34 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                 type="button"
                 onClick={() => {
                   const rec = buildCurrentQuoteRecord();
-                  preloadQuoteImages(companyLogo, rec.items);
-                  setPreviewQuote(rec);
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold transition active:scale-95"
-              >
-                <Eye className="w-4 h-4" />
-                <span>Canlı A4 Önizleme</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const rec = buildCurrentQuoteRecord();
                   printQuoteDocument(rec, companyIssuer, companyLogo, rec.designMode);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
               >
                 <Printer className="w-4 h-4" />
                 <span>Yazdır</span>
               </button>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={handleDirectWhatsAppFromEditor}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/30 text-xs sm:text-sm font-extrabold transition active:scale-95"
-                title="Banka dekontu gibi doğrudan PDF dosyası olarak WhatsApp'tan gönder"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>WhatsApp PDF</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isSaving}
-                onClick={handleSaveAndDownloadPdf}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-sm transition active:scale-95 disabled:opacity-60"
-              >
-                <Download className="w-4 h-4" />
-                <span>Kaydet ve PDF İndir</span>
-              </button>
-
+            <div className="flex items-center gap-2.5 flex-wrap">
               <button
                 type="button"
                 disabled={isSaving}
                 onClick={handleSaveQuoteOnly}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-extrabold shadow-sm transition active:scale-95 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-extrabold transition active:scale-95 disabled:opacity-60"
               >
                 <Check className="w-4 h-4" />
                 <span>{editingQuoteId ? 'Değişiklikleri Kaydet' : 'Teklifi Kaydet'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleCreateAndShowPdf}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 transition active:scale-95 disabled:opacity-60"
+              >
+                <FileCheck2 className="w-4 h-4" />
+                <span>PDF Oluştur</span>
               </button>
             </div>
           </div>
@@ -2044,10 +1961,11 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
         </div>
       )}
 
-      {/* CANLI A4 ÖNİZLEME MODALI (GÖRSEL-6 & GÖRSEL-7) */}
+      {/* CEP BANKACILIĞI HAZIR A4 PDF EKRANI (PAYLAŞ & İNDİR) */}
       <QuotePreviewModal
         isOpen={!!previewQuote}
         quote={previewQuote}
+        initialMode={previewMode}
         issuer={companyIssuer}
         companyLogo={companyLogo}
         onUploadCompanyLogo={handleUploadCompanyLogo}

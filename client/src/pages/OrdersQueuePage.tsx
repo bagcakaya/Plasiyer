@@ -25,9 +25,7 @@ import {
   User,
   Users,
   FileSignature,
-  Eye,
-  Download,
-  Share2,
+  FileCheck2,
   Copy,
   Trash2,
 } from 'lucide-react';
@@ -38,12 +36,10 @@ import { QuotePreviewModal } from '../components/QuotePreviewModal';
 import { quoteService } from '../services/quoteService';
 import { getEffectiveCompanyCode } from '../services/apiService';
 import {
-  downloadQuotePdf,
   formatQuoteDateTR,
   formatQuoteMoney,
   preloadQuoteImages,
   printQuoteDocument,
-  shareQuotePdfDirectly,
 } from '../utils/quoteExport';
 
 const toLocalDateStr = (d: Date = new Date()): string => {
@@ -142,6 +138,9 @@ export const OrdersQueuePage: React.FC = () => {
   const [isQuoteEditorOpen, setIsQuoteEditorOpen] = useState(false);
   const [editingQuoteRecord, setEditingQuoteRecord] = useState<QuoteRecord | null>(null);
   const [previewQuoteRecord, setPreviewQuoteRecord] = useState<QuoteRecord | null>(null);
+  const [previewQuoteMode, setPreviewQuoteMode] = useState<'priced' | 'unpriced' | undefined>(
+    undefined
+  );
 
   const applyDatePreset = (preset: 'today' | 'yesterday' | 'week' | 'month' | 'all') => {
     const now = new Date();
@@ -889,41 +888,33 @@ export const OrdersQueuePage: React.FC = () => {
                   )}
                 </div>
 
-                {/* Görsel-7 Birebir Aksiyon Çubuğu */}
+                {/* Cep Bankacılığı Mantığı: PDF Oluştur -> Hazır PDF Ekranı + Paylaş / İndir */}
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         preloadQuoteImages(companyLogo, q.items);
+                        setPreviewQuoteMode('priced');
                         setPreviewQuoteRecord(q);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/30 text-xs font-bold transition active:scale-95"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Önizle</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        downloadQuotePdf(q, companyIssuer, companyLogo, 'priced')
-                      }
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Fiyatlı PDF</span>
+                      <FileCheck2 className="w-3.5 h-3.5" />
+                      <span>Fiyatlı PDF Oluştur</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() =>
-                        downloadQuotePdf(q, companyIssuer, companyLogo, 'unpriced')
-                      }
+                      onClick={() => {
+                        preloadQuoteImages(companyLogo, q.items);
+                        setPreviewQuoteMode('unpriced');
+                        setPreviewQuoteRecord(q);
+                      }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Fiyatsız Liste PDF</span>
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Fiyatsız PDF Oluştur</span>
                     </button>
 
                     <button
@@ -935,17 +926,6 @@ export const OrdersQueuePage: React.FC = () => {
                     >
                       <Printer className="w-3.5 h-3.5" />
                       <span>Yazdır</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        shareQuotePdfDirectly(q, companyIssuer, companyLogo, q.designMode)
-                      }
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-xs font-bold transition active:scale-95"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
                     </button>
                   </div>
 
@@ -1640,10 +1620,11 @@ export const OrdersQueuePage: React.FC = () => {
         }}
       />
 
-      {/* Kurumsal Teklif A4 Canlı Önizleme Modalı */}
+      {/* Kurumsal Teklif Hazır A4 PDF Ekranı (Cep Bankacılığı Paylaş & İndir) */}
       <QuotePreviewModal
         isOpen={!!previewQuoteRecord}
         quote={previewQuoteRecord}
+        initialMode={previewQuoteMode}
         issuer={companyIssuer}
         companyLogo={companyLogo}
         onUploadCompanyLogo={async (dataUrl) => {
