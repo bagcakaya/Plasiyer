@@ -283,9 +283,11 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     }
 
     // Harita alanını pinleri kapsayacak şekilde genişlet
-    if (boundsPoints.length > 0) {
+    if (boundsPoints.length === 1) {
+      map.setView([currentLocation.latitude, currentLocation.longitude], 13);
+    } else if (boundsPoints.length > 1) {
       const bounds = L.latLngBounds(boundsPoints);
-      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
     }
   }, [visits, customerMap, currentLocation, selectedVisitId, onSelectVisit, onCheckIn, onStartOrder]);
 

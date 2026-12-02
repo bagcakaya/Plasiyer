@@ -17,6 +17,7 @@ import {
   formatDistance, 
   getNavigationUrl, 
   sortVisitsByProximity, 
+  resolveFirmDefaultLocation,
   SIMULATED_LOCATIONS 
 } from '../services/geoService';
 
@@ -43,27 +44,42 @@ export const RoutePlanPage: React.FC = () => {
   const { 
     currentUser,
     isCompanyManager,
+    companyIssuer,
     salesRep, 
     selectCustomer, 
     setActiveTab, 
     openCollectionModal, 
     openReturnModal,
     openDailyReportModal,
-    serverConfig 
+    serverConfig
   } = useApp();
 
   const today = new Date();
   const currentDayOfWeek = today.getDay() === 0 ? 1 : Math.min(today.getDay(), 6);
   const [selectedDay, setSelectedDay] = useState<number>(currentDayOfWeek);
+
+  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const customers = useMemo(
+    () => filterCustomersForPlasiyer(rawCustomers, currentUser, isCompanyManager),
+    [rawCustomers, currentUser, isCompanyManager]
+  );
+
+  const firmBaseLocation = useMemo(
+    () => resolveFirmDefaultLocation(companyIssuer, customers),
+    [companyIssuer, customers]
+  );
   
-  // AŞAMA 9: GPS & Harita State'leri
+  // AŞAMA 9: GPS & Harita State'leri (İstanbul yerine firmanın gerçek il/ilçesinden başlar)
   const [viewMode, setViewMode] = useState<'split' | 'map' | 'list'>('split');
   const [selectedVisitId, setSelectedVisitId] = useState<number | null>(null);
-  const [currentLocation, setCurrentLocation] = useState<GeoLocationState>({
-    latitude: 40.9880,
-    longitude: 29.0260,
-    accuracy: 12,
-    isSimulated: false,
+  const [currentLocation, setCurrentLocation] = useState<GeoLocationState>(() => {
+    const initial = resolveFirmDefaultLocation(companyIssuer);
+    return {
+      latitude: initial.latitude,
+      longitude: initial.longitude,
+      accuracy: 20,
+      isSimulated: false,
+    };
   });
   const [isGpsLive, setIsGpsLive] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
@@ -71,6 +87,38 @@ export const RoutePlanPage: React.FC = () => {
   const [isGpsActive, setIsGpsActive] = useState(true);
   const [isRefreshingLocation, setIsRefreshingLocation] = useState(false);
   const [isOptimizing, setIsOptimizing] = useState(false);
+
+  // Canlı GPS henüz bağlanmadıysa veya HTTP nedeniyle kapalıysa konumu firmanın gerçek şehriyle (örn: Erzurum) eşitle
+  useEffect(() => {
+    if (!isGpsLive && simulationIndex === 'real') {
+      setCurrentLocation({
+        latitude: firmBaseLocation.latitude,
+        longitude: firmBaseLocation.longitude,
+        accuracy: 25,
+        isSimulated: false,
+      });
+    }
+  }, [firmBaseLocation.latitude, firmBaseLocation.longitude, isGpsLive, simulationIndex]);
+
+  const formatGeoErrorTR = (err: GeolocationPositionError, fallbackLabel: string): string => {
+    const rawMsg = String(err?.message || '');
+    if (
+      (typeof window !== 'undefined' && !window.isSecureContext) ||
+      rawMsg.toLowerCase().includes('only secure origins')
+    ) {
+      return `HTTP bağlantısında tarayıcı donanım GPS'ine izin vermediği için harita ${fallbackLabel} merkezine odaklandı. Canlı uydu GPS takibi için https://plasiyer.vercel.app adresinden giriş yapabilirsiniz.`;
+    }
+    if (err.code === 1) {
+      return `Cihaz konum izni kapalı olduğu için ${fallbackLabel} merkezi gösteriliyor.`;
+    }
+    if (err.code === 2) {
+      return `Anlık GPS sinyali alınamadı; ${fallbackLabel} merkezi gösteriliyor.`;
+    }
+    if (err.code === 3) {
+      return `GPS yanıt süresi doldu; ${fallbackLabel} merkezi gösteriliyor.`;
+    }
+    return `GPS sinyali alınamadı; ${fallbackLabel} merkezi gösteriliyor.`;
+  };
 
   // Modallar
   const [statementCustomer, setStatementCustomer] = useState<Customer | null>(null);
@@ -124,7 +172,13 @@ export const RoutePlanPage: React.FC = () => {
         },
         (err) => {
           setIsGpsLive(false);
-          setGpsError('GPS sinyali alınamadı: ' + err.message);
+          setCurrentLocation({
+            latitude: firmBaseLocation.latitude,
+            longitude: firmBaseLocation.longitude,
+            accuracy: 25,
+            isSimulated: true,
+          });
+          setGpsError(formatGeoErrorTR(err, firmBaseLocation.label));
         },
         {
           enableHighAccuracy: true,
@@ -179,7 +233,7 @@ export const RoutePlanPage: React.FC = () => {
         setIsRefreshingLocation(false);
       },
       (err) => {
-        setGpsError('Konum alınamadı: ' + err.message);
+        setGpsError(formatGeoErrorTR(err, firmBaseLocation.label));
         setIsRefreshingLocation(false);
       },
       { enableHighAccuracy: true, timeout: 8000 }
@@ -203,11 +257,10 @@ export const RoutePlanPage: React.FC = () => {
             setIsGpsLive(true);
           },
           () => {
-            // Hata olursa varsayılan Kadıköy lokasyonu
             setCurrentLocation({
-              latitude: 40.9880,
-              longitude: 29.0260,
-              accuracy: 15,
+              latitude: firmBaseLocation.latitude,
+              longitude: firmBaseLocation.longitude,
+              accuracy: 25,
               isSimulated: true,
             });
           }
@@ -234,11 +287,6 @@ export const RoutePlanPage: React.FC = () => {
     [selectedDay]
   ) || [];
 
-  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
-  const customers = useMemo(
-    () => filterCustomersForPlasiyer(rawCustomers, currentUser, isCompanyManager),
-    [rawCustomers, currentUser, isCompanyManager]
-  );
   const customerMap = useMemo(() => {
     const m = new Map<string, Customer>();
     customers.forEach((c) => m.set(c.id, c));
@@ -599,7 +647,7 @@ export const RoutePlanPage: React.FC = () => {
         {gpsError && (
           <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-[11px] flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-            <span>{gpsError} (Simülasyon konumundan devam edebilirsiniz)</span>
+            <span>{gpsError}</span>
           </div>
         )}
       </div>
