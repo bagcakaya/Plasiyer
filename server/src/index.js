@@ -193,64 +193,7 @@ app.use(express.json({ limit: '12mb' }));
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 
 // HTTP Sunucu (örn. http://81.213.219.69:4000) üzerinden açılan cihazlar için
-// HTTPS Uydu GPS Köprüsü (/konum-al.html <-> /api/gps-relay) ve IP Yaklaşık Konum Servisi
-const gpsRelayStore = new Map();
-
-function cleanupGpsRelayStore() {
-  const now = Date.now();
-  for (const [key, val] of gpsRelayStore.entries()) {
-    if (!val || now - val.savedAt > 3 * 60 * 1000) {
-      gpsRelayStore.delete(key);
-    }
-  }
-}
-
-app.post('/api/gps-relay', (req, res) => {
-  cleanupGpsRelayStore();
-  const sid = String(req.body?.sid || '').trim();
-  const latitude = Number(req.body?.latitude);
-  const longitude = Number(req.body?.longitude);
-  const accuracy = Number(req.body?.accuracy || 20);
-  if (
-    !sid ||
-    sid.length < 6 ||
-    sid.length > 80 ||
-    !Number.isFinite(latitude) ||
-    !Number.isFinite(longitude) ||
-    Math.abs(latitude) > 90 ||
-    Math.abs(longitude) > 180
-  ) {
-    return res.status(400).json({ success: false, error: 'Geçersiz GPS verisi' });
-  }
-  gpsRelayStore.set(sid, {
-    latitude,
-    longitude,
-    accuracy: Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 20,
-    timestamp: Number(req.body?.timestamp) || Date.now(),
-    savedAt: Date.now(),
-  });
-  return res.json({ success: true });
-});
-
-app.get('/api/gps-relay', (req, res) => {
-  cleanupGpsRelayStore();
-  const sid = String(req.query?.sid || '').trim();
-  if (!sid) {
-    return res.json({ found: false });
-  }
-  const entry = gpsRelayStore.get(sid);
-  if (!entry) {
-    return res.json({ found: false });
-  }
-  return res.json({
-    found: true,
-    latitude: entry.latitude,
-    longitude: entry.longitude,
-    accuracy: entry.accuracy,
-    timestamp: entry.timestamp,
-  });
-});
-
+// uygulama içi sessiz IP / Ağ Konum Çözümleme Servisi (Hiçbir dış pencere / popup açmaz!)
 app.get('/api/client-geo', async (req, res) => {
   try {
     const rawIp = getClientIp(req).replace(/^::ffff:/, '').trim();
@@ -2716,7 +2659,6 @@ if (!process.env.VERCEL) {
         if (
           filePath.endsWith('index.html') ||
           filePath.endsWith('pdf-paylas.html') ||
-          filePath.endsWith('konum-al.html') ||
           filePath.endsWith('yenile.html') ||
           filePath.endsWith('sw.js') ||
           filePath.endsWith('version.json') ||

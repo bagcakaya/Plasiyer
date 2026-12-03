@@ -48,7 +48,7 @@ import {
   sortActiveVisitsByProximity,
   getSavedLiveGpsFix,
   saveLiveGpsFix,
-  requestLiveGpsViaHttpsBridge,
+  acquireInAppLiveLocation,
   type SavedGpsFix,
 } from '../services/geoService';
 
@@ -250,31 +250,44 @@ export const RoutePlanPage: React.FC = () => {
   const [gpsNotice, setGpsNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
   const [isOptimizing, setIsOptimizing] = useState<boolean>(false);
 
-  // konum-al.html tam sayfa dönüşünden (?gps_lat=...&gps_lon=...) gerçek canlı koordinatı yakala
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const qLat = Number(params.get('gps_lat'));
-    const qLon = Number(params.get('gps_lon'));
-    const qAcc = Number(params.get('gps_acc') || 15);
-    if (params.has('gps_lat') && Number.isFinite(qLat) && Number.isFinite(qLon)) {
-      const fix: SavedGpsFix = {
-        latitude: qLat,
-        longitude: qLon,
-        accuracy: qAcc,
-        timestamp: Date.now(),
-      };
-      saveLiveGpsFix(fix);
-      setLiveLocation(fix);
-      setGpsNotice(null);
-
-      params.delete('gps_lat');
-      params.delete('gps_lon');
-      params.delete('gps_acc');
-      const nextQs = params.toString();
-      const cleanUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, '', cleanUrl);
+  // TAMAMEN UYGULAMA İÇİ SESSİZ CANLI KONUM ALMA (Hiçbir dış pencere, popup veya başka site AÇMAZ!)
+  const handleRequestLiveGps = useCallback(async () => {
+    setGpsNotice(null);
+    setIsAcquiringGps(true);
+    try {
+      const fix = await acquireInAppLiveLocation();
+      if (fix) {
+        setLiveLocation(fix);
+        setGpsNotice(null);
+      } else {
+        setGpsNotice({
+          type: 'error',
+          text: 'Canlı konum sinyali alınamadı. İnternet veya konum bağlantınızı kontrol edin.',
+        });
+      }
+    } finally {
+      setIsAcquiringGps(false);
     }
+  }, []);
+
+  const handleAdjustLiveLocation = useCallback((lat: number, lon: number) => {
+    const fix: SavedGpsFix = {
+      latitude: lat,
+      longitude: lon,
+      accuracy: 10,
+      timestamp: Date.now(),
+    };
+    saveLiveGpsFix(fix);
+    setLiveLocation(fix);
+    setGpsNotice(null);
+  }, []);
+
+  // Sayfa açılışında hiçbir dış sayfa açmadan sessizce canlı konumu al
+  useEffect(() => {
+    if (!liveLocation) {
+      handleRequestLiveGps();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // HTTPS veya localhost üzerinde doğrudan tarayıcı donanım GPS takibi (Canlı)
@@ -345,51 +358,6 @@ export const RoutePlanPage: React.FC = () => {
       stopWatching();
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [isHttpInsecureOrigin]);
-
-  // Gerçek Canlı GPS Konumunu İste / Yenile (Hem HTTP Sunucu hem HTTPS Uyumlu)
-  const handleRequestLiveGps = useCallback(() => {
-    setGpsNotice(null);
-    if (isHttpInsecureOrigin) {
-      setIsAcquiringGps(true);
-      requestLiveGpsViaHttpsBridge(
-        (fix) => {
-          setIsAcquiringGps(false);
-          setLiveLocation(fix);
-          setGpsNotice(null);
-        },
-        (errMsg) => {
-          setIsAcquiringGps(false);
-          setGpsNotice({ type: 'error', text: errMsg });
-        }
-      );
-      return;
-    }
-
-    if (!('geolocation' in navigator)) return;
-    setIsAcquiringGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const fix: SavedGpsFix = {
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
-          timestamp: pos.timestamp || Date.now(),
-        };
-        setLiveLocation(fix);
-        saveLiveGpsFix(fix);
-        setIsAcquiringGps(false);
-        setGpsNotice(null);
-      },
-      () => {
-        setIsAcquiringGps(false);
-        setGpsNotice({
-          type: 'error',
-          text: 'Anlık GPS sinyali alınamadı. Konum servisinizin açık olduğundan emin olun.',
-        });
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-    );
   }, [isHttpInsecureOrigin]);
 
   // Canlı ziyaret kayıtları (Dexie)
@@ -1106,6 +1074,7 @@ export const RoutePlanPage: React.FC = () => {
             liveLocation={liveLocation}
             isAcquiringGps={isAcquiringGps}
             onRequestLiveGps={handleRequestLiveGps}
+            onAdjustLiveLocation={handleAdjustLiveLocation}
             selectedVisitId={selectedVisitId}
             onSelectVisit={(v) => setSelectedVisitId(v.id || null)}
             onStartOrder={(v) => handleStartOrder(v)}

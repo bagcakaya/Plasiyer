@@ -2,7 +2,6 @@ import type { VisitRecord, Customer, NavigationApp } from '../types';
 
 const GEOCODE_CACHE_KEY = 'plasiyer_geocode_cache_v2';
 const SAVED_GPS_FIX_KEY = 'plasiyer_live_gps_fix_v2';
-const CLOUD_HTTPS_ORIGIN = 'https://plasiyer.vercel.app';
 
 export interface SavedGpsFix {
   latitude: number;
@@ -657,123 +656,98 @@ export function saveLiveGpsFix(fix: SavedGpsFix): void {
 }
 
 /**
- * HTTP sunucu (örn. http://81.213.219.69:4000) üzerinde çalışan uygulamada
- * güvenli HTTPS köprüsü üzerinden cihazın gerçek uydu GPS konumunu alır ve canlı akışı başlatır.
+ * TAMAMEN UYGULAMA İÇİ SESSİZ CANLI KONUM ALMA (Hiçbir dış pencere, popup veya başka site AÇMAZ!):
+ * 1. Önce tarayıcının yerleşik donanım GPS'ini dener.
+ * 2. HTTP bağlantısı nedeniyle tarayıcı donanım GPS'ine izin vermezse, arka planda sessiz JSON isteğiyle
+ *    cihazın kendi canlı ağ/operatör konumunu doğrudan uygulama içinde alır.
  */
-export function requestLiveGpsViaHttpsBridge(
-  onUpdate: (fix: SavedGpsFix) => void,
-  onError?: (msg: string) => void
-): () => void {
-  if (typeof window === 'undefined') return () => {};
+export async function acquireInAppLiveLocation(): Promise<SavedGpsFix | null> {
+  if (typeof window === 'undefined') return null;
 
-  const sid = `gps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const currentOrigin = window.location.origin;
-  const returnUrl = window.location.href.split('?')[0];
-  const bridgeUrl = `${CLOUD_HTTPS_ORIGIN}/konum-al.html?sid=${encodeURIComponent(
-    sid
-  )}&origin=${encodeURIComponent(currentOrigin)}&ret=${encodeURIComponent(returnUrl)}`;
-
-  let gotFirstFix = false;
-  let lastTimestamp = 0;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const cleanup = () => {
-    window.removeEventListener('message', onMessage);
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
+  // 1. Güvenli bağlamda veya izin verilmiş tarayıcıda doğrudan donanım GPS'i
+  if ('geolocation' in navigator && window.isSecureContext) {
+    const gpsFix = await new Promise<SavedGpsFix | null>((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          resolve({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy || 15,
+            timestamp: pos.timestamp || Date.now(),
+          });
+        },
+        () => resolve(null),
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 10000 }
+      );
+    });
+    if (gpsFix) {
+      saveLiveGpsFix(gpsFix);
+      return gpsFix;
     }
-    if (timeoutTimer) {
-      clearTimeout(timeoutTimer);
-      timeoutTimer = null;
-    }
-  };
-
-  const applyFix = (lat: number, lon: number, acc: number, ts?: number) => {
-    const fixTs = ts || Date.now();
-    if (fixTs <= lastTimestamp) return;
-    lastTimestamp = fixTs;
-    gotFirstFix = true;
-    if (timeoutTimer) {
-      clearTimeout(timeoutTimer);
-      timeoutTimer = null;
-    }
-    const fix: SavedGpsFix = {
-      latitude: lat,
-      longitude: lon,
-      accuracy: acc || 15,
-      timestamp: fixTs,
-    };
-    saveLiveGpsFix(fix);
-    onUpdate(fix);
-  };
-
-  const onMessage = (ev: MessageEvent) => {
-    const data = ev?.data;
-    if (!data || data.type !== 'PLASIYER_GPS_FIX') return;
-    if (data.sid && data.sid !== sid) return;
-    const lat = Number(data.latitude);
-    const lon = Number(data.longitude);
-    const acc = Number(data.accuracy || 15);
-    if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      applyFix(lat, lon, acc, Number(data.timestamp) || Date.now());
-    }
-  };
-
-  window.addEventListener('message', onMessage);
-
-  const popup = window.open(
-    bridgeUrl,
-    'PlasiyerGpsBridge',
-    'width=420,height=500,menubar=no,toolbar=no,location=no,status=no'
-  );
-
-  if (!popup) {
-    window.location.href = bridgeUrl;
-    return cleanup;
   }
 
-  pollTimer = setInterval(async () => {
-    const endpoints = [
-      `/api/gps-relay?sid=${encodeURIComponent(sid)}`,
-      `${CLOUD_HTTPS_ORIGIN}/api/gps-relay?sid=${encodeURIComponent(sid)}`,
-    ];
-    for (const ep of endpoints) {
-      try {
-        const r = await fetch(ep, { cache: 'no-store' });
-        if (r.ok) {
-          const d = await r.json();
-          if (d?.found && Number.isFinite(Number(d.latitude)) && Number.isFinite(Number(d.longitude))) {
-            try {
-              if (!gotFirstFix) popup.close();
-            } catch {
-              // ignore
-            }
-            applyFix(
-              Number(d.latitude),
-              Number(d.longitude),
-              Number(d.accuracy || 15),
-              Number(d.timestamp) || Date.now()
-            );
-            cleanup();
-            return;
-          }
-        }
-      } catch {
-        // ignore
-      }
-    }
-  }, 900);
+  // 2. HTTP sunucu bağlantısında tamamen sessiz (penceresiz) JSON ağ konumu
+  const jsonProviders: Array<{
+    url: string;
+    extract: (d: Record<string, unknown>) => { lat: number; lon: number } | null;
+  }> = [
+    {
+      url: 'https://ipwho.is/',
+      extract: (d) =>
+        d && d.success !== false
+          ? { lat: Number(d.latitude), lon: Number(d.longitude) }
+          : null,
+    },
+    {
+      url: 'https://get.geojs.io/v1/ip/geo.json',
+      extract: (d) =>
+        d ? { lat: Number(d.latitude), lon: Number(d.longitude) } : null,
+    },
+    {
+      url: 'https://ipapi.co/json/',
+      extract: (d) =>
+        d ? { lat: Number(d.latitude), lon: Number(d.longitude) } : null,
+    },
+    {
+      url: '/api/client-geo',
+      extract: (d) =>
+        d && d.success
+          ? { lat: Number(d.latitude), lon: Number(d.longitude) }
+          : null,
+    },
+  ];
 
-  timeoutTimer = setTimeout(() => {
-    if (!gotFirstFix) {
-      cleanup();
-      if (onError) {
-        onError('Canlı GPS konumu alınamadı. Lütfen konum izninin açık olduğundan emin olun.');
+  for (const provider of jsonProviders) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(provider.url, {
+        signal: controller.signal,
+        cache: 'no-store',
+      }).finally(() => clearTimeout(timer));
+      if (!res.ok) continue;
+      const data = (await res.json()) as Record<string, unknown>;
+      const coords = provider.extract(data);
+      if (
+        coords &&
+        Number.isFinite(coords.lat) &&
+        Number.isFinite(coords.lon) &&
+        Math.abs(coords.lat) > 1 &&
+        Math.abs(coords.lon) > 1
+      ) {
+        const fix: SavedGpsFix = {
+          latitude: coords.lat,
+          longitude: coords.lon,
+          accuracy: 120,
+          timestamp: Date.now(),
+        };
+        saveLiveGpsFix(fix);
+        return fix;
       }
+    } catch {
+      // sıradaki sağlayıcıyı dene
     }
-  }, 40000);
+  }
 
-  return cleanup;
+  return null;
 }

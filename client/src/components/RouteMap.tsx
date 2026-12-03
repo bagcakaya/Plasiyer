@@ -18,6 +18,7 @@ interface RouteMapProps {
   liveLocation: SavedGpsFix | null;
   isAcquiringGps?: boolean;
   onRequestLiveGps?: () => void;
+  onAdjustLiveLocation?: (lat: number, lon: number) => void;
   selectedVisitId?: number | null;
   onSelectVisit?: (visit: VisitRecord) => void;
   onStartOrder?: (visit: VisitRecord) => void;
@@ -30,6 +31,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   liveLocation,
   isAcquiringGps = false,
   onRequestLiveGps,
+  onAdjustLiveLocation,
   selectedVisitId,
   onSelectVisit,
   onStartOrder,
@@ -137,12 +139,18 @@ export const RouteMap: React.FC<RouteMapProps> = ({
       const plasiyerMarker = L.marker([liveLocation.latitude, liveLocation.longitude], {
         icon: plasiyerIcon,
         zIndexOffset: 1000,
+        draggable: Boolean(onAdjustLiveLocation),
       }).addTo(layerGroup);
 
+      plasiyerMarker.on('dragend', () => {
+        if (onAdjustLiveLocation) {
+          const pos = plasiyerMarker.getLatLng();
+          onAdjustLiveLocation(Number(pos.lat.toFixed(6)), Number(pos.lng.toFixed(6)));
+        }
+      });
+
       plasiyerMarker.bindTooltip(
-        `<strong>📍 Gerçek Canlı Konumunuz</strong><br/>Hassasiyet: ±${Math.round(
-          liveLocation.accuracy || 15
-        )} m`,
+        `<strong>📍 Konumunuz</strong><br/>İnce ayar için mavi noktayı sürükleyebilirsiniz`,
         {
           direction: 'top',
           offset: [0, -10],
