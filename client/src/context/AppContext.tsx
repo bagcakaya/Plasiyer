@@ -48,6 +48,11 @@ import {
   plasiyerAuthService,
 } from '../services/plasiyerAuthService';
 
+export interface QuotePriceOverride {
+  unitPriceInclVat: number;
+  discountPercent: number;
+}
+
 interface AppContextType {
   isOnline: boolean;
   theme: AppTheme;
@@ -160,6 +165,13 @@ interface AppContextType {
   editingQuoteRecord: QuoteRecord | null;
   quoteModalInitialTab: 'editor' | 'saved';
   quoteFromCartActive: boolean;
+  quoteCustomPrices: Record<string, QuotePriceOverride>;
+  setQuoteProductCustomPrice: (
+    productId: string,
+    unitPriceInclVat: number,
+    discountPercent?: number
+  ) => void;
+  clearQuoteProductCustomPrice: (productId: string) => void;
   startQuoteProductSelection: (customer?: Customer | null) => void;
   cancelQuoteProductSelection: () => void;
   openQuoteCompletionModal: (customer?: Customer | null) => void;
@@ -2646,6 +2658,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [editingQuoteRecord, setEditingQuoteRecord] = useState<QuoteRecord | null>(null);
   const [quoteModalInitialTab, setQuoteModalInitialTab] = useState<'editor' | 'saved'>('editor');
   const [quoteFromCartActive, setQuoteFromCartActive] = useState(false);
+  const [quoteCustomPrices, setQuoteCustomPrices] = useState<Record<string, QuotePriceOverride>>({});
+
+  const setQuoteProductCustomPrice = (
+    productId: string,
+    unitPriceInclVat: number,
+    discountPercent = 0
+  ) => {
+    const safePrice = Math.max(0, Number((Number(unitPriceInclVat) || 0).toFixed(2)));
+    const safeDisc = Math.max(0, Math.min(99.99, Number((Number(discountPercent) || 0).toFixed(2))));
+    setQuoteCustomPrices((prev) => ({
+      ...prev,
+      [productId]: {
+        unitPriceInclVat: safePrice,
+        discountPercent: safeDisc,
+      },
+    }));
+  };
+
+  const clearQuoteProductCustomPrice = (productId: string) => {
+    setQuoteCustomPrices((prev) => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
 
   const startQuoteProductSelection = (customer?: Customer | null) => {
     if (customer) {
@@ -2664,6 +2702,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const cancelQuoteProductSelection = () => {
     setIsQuoteSelectMode(false);
     setQuoteFromCartActive(false);
+    setQuoteCustomPrices({});
   };
 
   const openQuoteCompletionModal = (customer?: Customer | null) => {
@@ -2704,8 +2743,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const completeQuoteFromCart = () => {
-    // Teklife aktarılmış seçili sepet ürünlerini temizle (işareti kaldırılmış ürünler varsa koru)
+    // Teklife aktarılmış seçili sepet ürünlerini ve geçici teklif özel fiyatlarını temizle
     setRawCart((prev) => prev.filter((item) => item.selected === false));
+    setQuoteCustomPrices({});
     setIsQuoteSelectMode(false);
     setQuoteFromCartActive(false);
   };
@@ -2772,6 +2812,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         editingQuoteRecord,
         quoteModalInitialTab,
         quoteFromCartActive,
+        quoteCustomPrices,
+        setQuoteProductCustomPrice,
+        clearQuoteProductCustomPrice,
         startQuoteProductSelection,
         cancelQuoteProductSelection,
         openQuoteCompletionModal,

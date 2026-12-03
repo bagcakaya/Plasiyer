@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
@@ -27,6 +27,8 @@ import {
   ChevronRight,
   FileSignature,
   FolderOpen,
+  Pencil,
+  RotateCcw,
 } from 'lucide-react';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { ProductDetailModal } from '../components/ProductDetailModal';
@@ -69,6 +71,9 @@ export const CatalogPage: React.FC = () => {
     setSelectedSubCategory,
     isQuoteSelectMode,
     quoteTargetCustomer,
+    quoteCustomPrices,
+    setQuoteProductCustomPrice,
+    clearQuoteProductCustomPrice,
     cancelQuoteProductSelection,
     openQuoteCompletionModal,
     openSavedQuotesModal,
@@ -97,6 +102,25 @@ export const CatalogPage: React.FC = () => {
   });
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [onlyInStock, setOnlyInStock] = useState<boolean>(true);
+  const prevOnlyInStockRef = useRef<boolean>(true);
+
+  // Teklif Moduna Özel Hızlı Satır İçi Fiyat / İskonto Düzenleme Durumu
+  const [editingPriceProductId, setEditingPriceProductId] = useState<string | null>(null);
+  const [quotePriceDraft, setQuotePriceDraft] = useState<string>('');
+  const [quoteDiscountDraft, setQuoteDiscountDraft] = useState<string>('');
+
+  // Teklif moduna girildiğinde stokta 0 / Tükendi görünen ürünlerin de teklif edilebilmesi için filtreyi otomatik aç
+  useEffect(() => {
+    if (isQuoteSelectMode) {
+      prevOnlyInStockRef.current = onlyInStock;
+      setOnlyInStock(false);
+      setEditingPriceProductId(null);
+    } else {
+      setOnlyInStock(prevOnlyInStockRef.current);
+      setEditingPriceProductId(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isQuoteSelectMode]);
 
   const handlePageSizeChange = (nextSize: number) => {
     setPageSize(nextSize);
@@ -224,6 +248,154 @@ export const CatalogPage: React.FC = () => {
     return cartQtyMap.get(productId) || 0;
   };
 
+  // Teklif modunda özel fiyat girilmiş ürünleri hesaba katarak alt çubuk toplamını canlı hesapla
+  const quoteGrandTotal = useMemo(() => {
+    if (!isQuoteSelectMode) return cartSummary.grandTotal;
+    return cart
+      .filter((item) => item.selected !== false && !item.isGift)
+      .reduce((sum, item) => {
+        const ov = quoteCustomPrices[item.productId];
+        if (ov) {
+          const netUnit = ov.unitPriceInclVat * (1 - (ov.discountPercent || 0) / 100);
+          return sum + Number((netUnit * item.quantity).toFixed(2));
+        }
+        return sum + item.grandTotal;
+      }, 0);
+  }, [isQuoteSelectMode, cart, quoteCustomPrices, cartSummary.grandTotal]);
+
+  const openInlineQuotePriceEditor = (
+    product: Product,
+    defaultCustomerPrice: number
+  ) => {
+    const existing = quoteCustomPrices[product.id];
+    const baseVal = existing
+      ? existing.unitPriceInclVat
+      : Number(defaultCustomerPrice.toFixed(2));
+    const discVal = existing ? existing.discountPercent : 0;
+    setEditingPriceProductId(product.id);
+    setQuotePriceDraft(String(baseVal));
+    setQuoteDiscountDraft(discVal > 0 ? String(discVal) : '');
+  };
+
+  const applyInlineQuotePrice = (productId: string) => {
+    const parsedPrice = parseFloat(quotePriceDraft.replace(',', '.').trim());
+    const parsedDisc = parseFloat(quoteDiscountDraft.replace(',', '.').trim());
+    const safePrice = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0;
+    const safeDisc =
+      Number.isFinite(parsedDisc) && parsedDisc > 0 ? Math.min(99.99, parsedDisc) : 0;
+    setQuoteProductCustomPrice(productId, safePrice, safeDisc);
+    setEditingPriceProductId(null);
+  };
+
+  const renderQuoteInlineEditor = (product: Product, defaultCustomerPrice: number) => {
+    const parsedPrice = parseFloat(quotePriceDraft.replace(',', '.').trim());
+    const parsedDisc = parseFloat(quoteDiscountDraft.replace(',', '.').trim());
+    const previewBase = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0;
+    const previewDisc =
+      Number.isFinite(parsedDisc) && parsedDisc > 0 ? Math.min(99.99, parsedDisc) : 0;
+    const previewNet = Number((previewBase * (1 - previewDisc / 100)).toFixed(2));
+    const hasExistingOverride = Boolean(quoteCustomPrices[product.id]);
+
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full min-w-0 max-w-full rounded-xl border border-sky-400 dark:border-sky-500/70 bg-sky-50/90 dark:bg-sky-950/60 p-2 space-y-1.5 mb-2"
+      >
+        <div className="grid grid-cols-12 gap-1.5">
+          <div className="col-span-7 min-w-0">
+            <label className="block text-[9px] font-extrabold uppercase text-sky-700 dark:text-sky-300 mb-0.5 truncate">
+              Teklif Fiyatı (₺)
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              data-no-autoscroll="true"
+              autoFocus
+              value={quotePriceDraft}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) =>
+                setQuotePriceDraft(e.target.value.replace(/[^0-9.,]/g, ''))
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  applyInlineQuotePrice(product.id);
+                } else if (e.key === 'Escape') {
+                  setEditingPriceProductId(null);
+                }
+              }}
+              className="w-full min-w-0 max-w-full px-2 py-1 rounded-lg border border-sky-300 dark:border-sky-600 bg-white dark:bg-slate-900 text-xs font-extrabold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+            />
+          </div>
+
+          <div className="col-span-5 min-w-0">
+            <label className="block text-[9px] font-extrabold uppercase text-sky-700 dark:text-sky-300 mb-0.5 truncate">
+              İsk. %
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              data-no-autoscroll="true"
+              placeholder="0"
+              value={quoteDiscountDraft}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) =>
+                setQuoteDiscountDraft(e.target.value.replace(/[^0-9.,]/g, ''))
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  applyInlineQuotePrice(product.id);
+                } else if (e.key === 'Escape') {
+                  setEditingPriceProductId(null);
+                }
+              }}
+              className="w-full min-w-0 max-w-full px-2 py-1 rounded-lg border border-sky-300 dark:border-sky-600 bg-white dark:bg-slate-900 text-xs font-bold text-rose-600 dark:text-rose-400 text-center focus:outline-none focus:ring-2 focus:ring-sky-500"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-1 pt-0.5">
+          <span className="text-[10px] font-extrabold text-sky-800 dark:text-sky-200 truncate">
+            Net: {formatCurrency(previewNet)}
+          </span>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {hasExistingOverride && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearQuoteProductCustomPrice(product.id);
+                  setEditingPriceProductId(null);
+                }}
+                className="p-1 rounded-lg bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-700 hover:bg-amber-50 transition"
+                title={`Orijinal fiyata sıfırla (${formatCurrency(defaultCustomerPrice)})`}
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setEditingPriceProductId(null)}
+              className="p-1 rounded-lg bg-white dark:bg-slate-800 text-slate-500 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 transition"
+              title="İptal"
+            >
+              <X className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => applyInlineQuotePrice(product.id)}
+              className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-extrabold shadow-2xs transition active:scale-95"
+            >
+              <Check className="w-3 h-3" />
+              <span>Uygula</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const handleBarcodeScanned = (scannedCode: string, matchedProd?: Product) => {
     const matched =
       matchedProd || findProductByScannedBarcode(products || [], scannedCode);
@@ -281,6 +453,9 @@ export const CatalogPage: React.FC = () => {
                 {(quoteTargetCustomer || activeCustomer)?.name
                   ? `Cari: ${(quoteTargetCustomer || activeCustomer)?.name}`
                   : 'Ürünleri + ile seçip alttan Devam Et butonuna basın'}
+              </p>
+              <p className="text-[11px] text-sky-100/90 truncate mt-0.5">
+                Ürün fiyatına dokunarak sadece bu teklife özel fiyat / iskonto girebilirsiniz (Tükenen ürünler de seçilebilir).
               </p>
             </div>
           </div>
@@ -712,7 +887,63 @@ export const CatalogPage: React.FC = () => {
 
                   {/* Fiyat & Sepet Aksiyon Satırı */}
                   <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800">
-                    {priceInfo.hasSpecialPrice ? (
+                    {isQuoteSelectMode && userRole !== 'customer' ? (
+                      editingPriceProductId === product.id ? (
+                        renderQuoteInlineEditor(product, priceInfo.customerPrice)
+                      ) : (
+                        (() => {
+                          const ov = quoteCustomPrices[product.id];
+                          const effectiveQuotePrice = ov
+                            ? Number(
+                                (
+                                  ov.unitPriceInclVat *
+                                  (1 - (ov.discountPercent || 0) / 100)
+                                ).toFixed(2)
+                              )
+                            : priceInfo.customerPrice;
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openInlineQuotePriceEditor(product, priceInfo.customerPrice);
+                              }}
+                              className={`w-full text-left mb-2 rounded-xl px-2 py-1 border transition group/price ${
+                                ov
+                                  ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-300 dark:border-sky-600'
+                                  : 'bg-slate-50/70 dark:bg-slate-800/50 border-dashed border-sky-300/80 dark:border-sky-700/70 hover:bg-sky-50/70 dark:hover:bg-sky-950/30'
+                              }`}
+                              title="Bu teklife özel fiyat / iskonto girmek için dokunun"
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 truncate">
+                                  {ov ? (
+                                    <span className="line-through">
+                                      {formatCurrency(priceInfo.customerPrice)}
+                                    </span>
+                                  ) : (
+                                    'Teklif Fiyatı'
+                                  )}
+                                </span>
+                                <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-sky-700 dark:text-sky-300 bg-sky-100 dark:bg-sky-900/60 px-1.5 py-0.5 rounded-md shrink-0">
+                                  <Pencil className="w-2.5 h-2.5" />
+                                  <span>
+                                    {ov
+                                      ? ov.discountPercent > 0
+                                        ? `-%${ov.discountPercent}`
+                                        : 'Özel'
+                                      : 'Fiyat'}
+                                  </span>
+                                </span>
+                              </div>
+                              <div className="text-sm font-extrabold text-sky-600 dark:text-sky-400 leading-tight truncate">
+                                {formatCurrency(effectiveQuotePrice)}
+                              </div>
+                            </button>
+                          );
+                        })()
+                      )
+                    ) : priceInfo.hasSpecialPrice ? (
                       <div className="mb-2">
                         <div className="text-[10px] text-slate-400 dark:text-slate-500 line-through leading-none">
                           {formatCurrency(priceInfo.standardPrice)}
@@ -733,7 +964,9 @@ export const CatalogPage: React.FC = () => {
                     {/* Miktar Sayacı / Sepete Ekle Butonu */}
                     {inCartQty > 0 ? (
                       <div className={`flex items-center justify-between rounded-xl p-1 ${
-                        userRole === 'customer'
+                        isQuoteSelectMode
+                          ? 'bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60'
+                          : userRole === 'customer'
                           ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60'
                           : 'bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60'
                       }`}>
@@ -747,14 +980,16 @@ export const CatalogPage: React.FC = () => {
                           type="button"
                           onClick={() => setDetailProduct(product)}
                           className="font-extrabold text-xs text-slate-900 dark:text-white px-1.5 py-0.5 rounded hover:bg-white/80 dark:hover:bg-slate-700/80 transition"
-                          title="Miktarı klavyeden girmek için dokunun"
+                          title="Miktarı veya teklif fiyatını girmek için dokunun"
                         >
                           {inCartQty}
                         </button>
                         <button
                           onClick={() => updateCartItemQuantity(product.id, inCartQty + 1)}
                           className={`w-6 h-6 text-white rounded-lg flex items-center justify-center font-bold shadow-xs active:scale-90 transition ${
-                            userRole === 'customer'
+                            isQuoteSelectMode
+                              ? 'bg-sky-600 hover:bg-sky-700'
+                              : userRole === 'customer'
                               ? 'bg-emerald-600 hover:bg-emerald-700'
                               : 'bg-blue-600 hover:bg-blue-700'
                           }`}
@@ -765,17 +1000,19 @@ export const CatalogPage: React.FC = () => {
                     ) : (
                       <button
                         onClick={() => addToCart(product, 1)}
-                        disabled={isOutOfStock}
+                        disabled={isOutOfStock && !isQuoteSelectMode}
                         className={`w-full flex items-center justify-center gap-1 py-1.5 rounded-xl text-xs font-bold transition active:scale-95 shadow-xs ${
-                          isOutOfStock
+                          isOutOfStock && !isQuoteSelectMode
                             ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                            : isQuoteSelectMode
+                            ? 'bg-sky-600 hover:bg-sky-700 text-white'
                             : userRole === 'customer'
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                             : 'bg-blue-600 hover:bg-blue-700 text-white'
                         }`}
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Ekle</span>
+                        <span>{isQuoteSelectMode ? 'Teklife Ekle' : 'Ekle'}</span>
                       </button>
                     )}
                   </div>
@@ -956,9 +1193,70 @@ export const CatalogPage: React.FC = () => {
                 </div>
 
                 {/* Alt Fiyat ve Sepet Aksiyon Satırı */}
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                  <div>
-                    {priceInfo.hasSpecialPrice ? (
+                {isQuoteSelectMode && userRole !== 'customer' && editingPriceProductId === product.id && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                    {renderQuoteInlineEditor(product, priceInfo.customerPrice)}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    {isQuoteSelectMode && userRole !== 'customer' ? (
+                      (() => {
+                        const ov = quoteCustomPrices[product.id];
+                        const effectiveQuotePrice = ov
+                          ? Number(
+                              (
+                                ov.unitPriceInclVat *
+                                (1 - (ov.discountPercent || 0) / 100)
+                              ).toFixed(2)
+                            )
+                          : priceInfo.customerPrice;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openInlineQuotePriceEditor(product, priceInfo.customerPrice);
+                            }}
+                            className={`text-left rounded-xl px-2.5 py-1 border transition max-w-full ${
+                              ov
+                                ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-300 dark:border-sky-600'
+                                : 'bg-slate-50/70 dark:bg-slate-800/50 border-dashed border-sky-300/80 dark:border-sky-700/70 hover:bg-sky-50/70 dark:hover:bg-sky-950/30'
+                            }`}
+                            title="Bu teklife özel fiyat / iskonto girmek için dokunun"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                                {ov ? (
+                                  <span className="line-through">
+                                    {formatCurrency(priceInfo.customerPrice)}
+                                  </span>
+                                ) : (
+                                  'Teklif Birim Fiyatı'
+                                )}
+                              </span>
+                              <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-sky-700 dark:text-sky-300 bg-sky-100 dark:bg-sky-900/60 px-1.5 py-0.5 rounded-md">
+                                <Pencil className="w-2.5 h-2.5" />
+                                <span>
+                                  {ov
+                                    ? ov.discountPercent > 0
+                                      ? `Teklif Özel (-%${ov.discountPercent})`
+                                      : 'Teklif Özel'
+                                    : 'Fiyatı Değiştir'}
+                                </span>
+                              </span>
+                            </div>
+                            <div className="text-base font-extrabold text-sky-600 dark:text-sky-400 leading-tight">
+                              {formatCurrency(effectiveQuotePrice)}
+                              <span className="text-xs font-normal text-slate-500 dark:text-slate-400 ml-1">
+                                / {product.unit}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })()
+                    ) : priceInfo.hasSpecialPrice ? (
                       <div>
                         <div className="text-[10px] text-slate-400 dark:text-slate-500 line-through leading-none">
                           {formatCurrency(priceInfo.standardPrice)}
@@ -985,10 +1283,12 @@ export const CatalogPage: React.FC = () => {
                     )}
                   </div>
 
-                  <div>
+                  <div className="shrink-0">
                     {inCartQty > 0 ? (
                       <div className={`flex items-center rounded-xl p-1 gap-2 ${
-                        userRole === 'customer'
+                        isQuoteSelectMode
+                          ? 'bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60'
+                          : userRole === 'customer'
                           ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60'
                           : 'bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60'
                       }`}>
@@ -1002,14 +1302,16 @@ export const CatalogPage: React.FC = () => {
                           type="button"
                           onClick={() => setDetailProduct(product)}
                           className="font-extrabold text-sm text-slate-900 dark:text-white px-2 py-0.5 rounded hover:bg-white/80 dark:hover:bg-slate-700/80 transition"
-                          title="Miktarı klavyeden girmek için dokunun"
+                          title="Miktarı veya teklif fiyatını girmek için dokunun"
                         >
                           {inCartQty}
                         </button>
                         <button
                           onClick={() => updateCartItemQuantity(product.id, inCartQty + 1)}
                           className={`w-7 h-7 text-white rounded-lg flex items-center justify-center font-bold shadow-xs active:scale-90 transition ${
-                            userRole === 'customer'
+                            isQuoteSelectMode
+                              ? 'bg-sky-600 hover:bg-sky-700'
+                              : userRole === 'customer'
                               ? 'bg-emerald-600 hover:bg-emerald-700'
                               : 'bg-blue-600 hover:bg-blue-700'
                           }`}
@@ -1020,17 +1322,19 @@ export const CatalogPage: React.FC = () => {
                     ) : (
                       <button
                         onClick={() => addToCart(product, 1)}
-                        disabled={isOutOfStock}
+                        disabled={isOutOfStock && !isQuoteSelectMode}
                         className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition active:scale-95 shadow-xs ${
-                          isOutOfStock
+                          isOutOfStock && !isQuoteSelectMode
                             ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                            : isQuoteSelectMode
+                            ? 'bg-sky-600 hover:bg-sky-700 text-white'
                             : userRole === 'customer'
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                             : 'bg-blue-600 hover:bg-blue-700 text-white'
                         }`}
                       >
                         <Plus className="w-4 h-4" />
-                        <span>Sepete Ekle</span>
+                        <span>{isQuoteSelectMode ? 'Teklife Ekle' : 'Sepete Ekle'}</span>
                       </button>
                     )}
                   </div>
@@ -1169,8 +1473,8 @@ export const CatalogPage: React.FC = () => {
                 </span>
                 <span className="font-extrabold text-sm text-white block truncate">
                   {cartSummary.totalItems > 0
-                    ? formatCurrency(cartSummary.grandTotal)
-                    : 'Ürünlerden + Ekle seçin'}
+                    ? formatCurrency(quoteGrandTotal)
+                    : 'Ürünlerden + Teklife Ekle seçin'}
                 </span>
               </div>
             </div>

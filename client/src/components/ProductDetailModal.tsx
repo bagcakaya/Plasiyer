@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  X, ShoppingBag, Plus, Minus, Check, TrendingDown, Barcode, Camera, Maximize2 
+  X, ShoppingBag, Plus, Minus, Check, TrendingDown, Barcode, Camera, Maximize2, FileSignature, RotateCcw 
 } from 'lucide-react';
 import type { Product, Customer } from '../types';
 import { useApp } from '../context/AppContext';
@@ -21,9 +21,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onClose,
   activeCustomer,
 }) => {
-  const { calculateCustomerPrice, addToCart, cart, userRole } = useApp();
+  const {
+    calculateCustomerPrice,
+    addToCart,
+    updateCartItemQuantity,
+    cart,
+    userRole,
+    isQuoteSelectMode,
+    quoteCustomPrices,
+    setQuoteProductCustomPrice,
+    clearQuoteProductCustomPrice,
+  } = useApp();
   const [selectedQuantity, setSelectedQuantity] = useState(1);
   const [quantityInput, setQuantityInput] = useState('1');
+  const [quoteUnitPriceInput, setQuoteUnitPriceInput] = useState('');
+  const [quoteDiscountInput, setQuoteDiscountInput] = useState('');
+  const [hasTouchedQuotePrice, setHasTouchedQuotePrice] = useState(false);
   const [addedAnimation, setAddedAnimation] = useState(false);
   const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
   const [isFullscreenImageOpen, setIsFullscreenImageOpen] = useState(false);
@@ -36,10 +49,21 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   useEffect(() => {
     if (isOpen && product) {
-      setSelectedQuantity(1);
-      setQuantityInput('1');
+      const existingCartQty = cart.find((i) => i.productId === product.id && !i.isGift)?.quantity || 0;
+      const initQty = isQuoteSelectMode && existingCartQty > 0 ? existingCartQty : 1;
+      setSelectedQuantity(initQty);
+      setQuantityInput(String(initQty));
+
+      const defaultPrice = Number(
+        calculateCustomerPrice(product, activeCustomer).customerPrice.toFixed(2)
+      );
+      const ov = quoteCustomPrices[product.id];
+      setQuoteUnitPriceInput(String(ov ? ov.unitPriceInclVat : defaultPrice));
+      setQuoteDiscountInput(ov && ov.discountPercent > 0 ? String(ov.discountPercent) : '');
+      setHasTouchedQuotePrice(Boolean(ov));
       setIsFullscreenImageOpen(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product?.id, isOpen]);
 
   useEffect(() => {
@@ -139,8 +163,40 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     ? selectedQuantity 
     : (parseFloat(quantityInput.replace(',', '.')) > 0 ? parseFloat(quantityInput.replace(',', '.')) : 1);
 
+  const isQuotePricingEnabled = isQuoteSelectMode && userRole !== 'customer';
+  const defaultCustPrice = Number(priceInfo.customerPrice.toFixed(2));
+  const parsedQuoteBase = parseFloat(quoteUnitPriceInput.replace(',', '.').trim());
+  const safeQuoteBase =
+    Number.isFinite(parsedQuoteBase) && parsedQuoteBase >= 0 ? parsedQuoteBase : 0;
+  const parsedQuoteDisc = parseFloat(quoteDiscountInput.replace(',', '.').trim());
+  const safeQuoteDisc =
+    Number.isFinite(parsedQuoteDisc) && parsedQuoteDisc > 0
+      ? Math.min(99.99, parsedQuoteDisc)
+      : 0;
+  const effectiveUnitPrice = isQuotePricingEnabled
+    ? Number((safeQuoteBase * (1 - safeQuoteDisc / 100)).toFixed(2))
+    : priceInfo.customerPrice;
+
   const handleAddToCart = () => {
-    addToCart(product, effectiveQty);
+    if (isQuotePricingEnabled) {
+      if (
+        hasTouchedQuotePrice ||
+        Math.abs(safeQuoteBase - defaultCustPrice) >= 0.005 ||
+        safeQuoteDisc > 0
+      ) {
+        setQuoteProductCustomPrice(product.id, safeQuoteBase, safeQuoteDisc);
+      } else {
+        clearQuoteProductCustomPrice(product.id);
+      }
+
+      if (inCartQty > 0) {
+        updateCartItemQuantity(product.id, effectiveQty);
+      } else {
+        addToCart(product, effectiveQty);
+      }
+    } else {
+      addToCart(product, effectiveQty);
+    }
     setAddedAnimation(true);
     setTimeout(() => {
       setAddedAnimation(false);
@@ -156,7 +212,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     }).format(val);
   };
 
-  const lineTotal = priceInfo.customerPrice * effectiveQty;
+  const lineTotal = effectiveUnitPrice * effectiveQty;
 
   const modalContent = (
     <div className="fixed inset-0 z-[100] bg-slate-950 sm:bg-black/75 sm:backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overscroll-none animate-in fade-in">
@@ -250,8 +306,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           </div>
         </div>
 
-        {/* Ürün Detayları (Kaydırmasız Tek Ekran Yerleşimi) */}
-        <div className="px-4 py-3 sm:p-5 overflow-hidden flex-1 min-h-0 flex flex-col justify-between gap-2.5 sm:gap-3.5">
+        {/* Ürün Detayları (iPhone Uyumlu Dikey Kaydırılabilir, Yatay Taşmasız Gövde) */}
+        <div className="px-4 py-3 sm:p-5 overflow-y-auto overflow-x-hidden flex-1 min-h-0 flex flex-col justify-between gap-2.5 sm:gap-3.5">
           <div>
             {product.barcode && (
               <div className="flex items-center gap-2 mb-0.5">
@@ -267,32 +323,112 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </h2>
           </div>
 
-          {/* Fiyat Kartı */}
-          <div className="px-3.5 py-2.5 sm:p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <div>
-              <span className="text-[11px] text-slate-400 font-medium block">
-                {priceInfo.hasSpecialPrice ? 'Size Özel Net Fiyat' : 'Birim Fiyat'}
-              </span>
-              <div className="flex items-baseline gap-2 mt-0.5">
-                <span className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
-                  {formatCurrency(priceInfo.customerPrice)}
+          {/* Fiyat Kartı (Teklif Modunda Düzenlenebilir Özel Fiyat & İskonto) */}
+          {isQuotePricingEnabled ? (
+            <div className="p-3 sm:p-3.5 rounded-2xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/70 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wide text-sky-700 dark:text-sky-300">
+                  <FileSignature className="w-3.5 h-3.5 shrink-0" />
+                  <span>Bu Teklife Özel Fiyat & İskonto</span>
                 </span>
-                {priceInfo.hasSpecialPrice && (
-                  <span className="text-xs sm:text-sm text-slate-400 line-through">
-                    {formatCurrency(priceInfo.standardPrice)}
-                  </span>
-                )}
-                <span className="text-xs text-slate-500">/ {product.unit}</span>
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Liste: {formatCurrency(priceInfo.customerPrice)}</span>
+                  {(hasTouchedQuotePrice ||
+                    Math.abs(safeQuoteBase - defaultCustPrice) >= 0.005 ||
+                    safeQuoteDisc > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuoteUnitPriceInput(String(defaultCustPrice));
+                        setQuoteDiscountInput('');
+                        setHasTouchedQuotePrice(false);
+                        clearQuoteProductCustomPrice(product.id);
+                      }}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 font-bold text-[10px] hover:bg-amber-50 transition"
+                      title="Orijinal liste fiyatına sıfırla"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      <span>Sıfırla</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="min-w-0">
+                  <label className="block text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400 mb-1 truncate">
+                    Birim Fiyat (₺ KDV Dahil)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    data-no-autoscroll="true"
+                    value={quoteUnitPriceInput}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      setHasTouchedQuotePrice(true);
+                      setQuoteUnitPriceInput(e.target.value.replace(/[^0-9.,]/g, ''));
+                    }}
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-sky-300 dark:border-sky-600 bg-white dark:bg-slate-900 text-sm font-black text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400 mb-1 truncate">
+                    İskonto (%)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    data-no-autoscroll="true"
+                    placeholder="0"
+                    value={quoteDiscountInput}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      setHasTouchedQuotePrice(true);
+                      setQuoteDiscountInput(e.target.value.replace(/[^0-9.,]/g, ''));
+                    }}
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-sky-300 dark:border-sky-600 bg-white dark:bg-slate-900 text-sm font-black text-rose-600 dark:text-rose-400 text-center focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1 border-t border-sky-200/70 dark:border-sky-800/60 text-xs">
+                <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                  Teklif Net Birim Fiyatı (KDV %{product.vatRate}):
+                </span>
+                <span className="text-base font-black text-sky-600 dark:text-sky-400">
+                  {formatCurrency(effectiveUnitPrice)} / {product.unit}
+                </span>
               </div>
             </div>
+          ) : (
+            <div className="px-3.5 py-2.5 sm:p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">
+                  {priceInfo.hasSpecialPrice ? 'Size Özel Net Fiyat' : 'Birim Fiyat'}
+                </span>
+                <div className="flex items-baseline gap-2 mt-0.5">
+                  <span className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                    {formatCurrency(priceInfo.customerPrice)}
+                  </span>
+                  {priceInfo.hasSpecialPrice && (
+                    <span className="text-xs sm:text-sm text-slate-400 line-through">
+                      {formatCurrency(priceInfo.standardPrice)}
+                    </span>
+                  )}
+                  <span className="text-xs text-slate-500">/ {product.unit}</span>
+                </div>
+              </div>
 
-            <div className="text-right">
-              <span className="text-[11px] text-slate-400 block font-medium">KDV Oranı</span>
-              <span className="font-bold text-xs text-slate-700 dark:text-slate-300">
-                %{product.vatRate} Toptan
-              </span>
+              <div className="text-right">
+                <span className="text-[11px] text-slate-400 block font-medium">KDV Oranı</span>
+                <span className="font-bold text-xs text-slate-700 dark:text-slate-300">
+                  %{product.vatRate} Toptan
+                </span>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Sipariş Miktarı Bölümü */}
           <div className="space-y-2.5 p-3 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
@@ -406,13 +542,24 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             className={`px-5 py-3.5 rounded-2xl font-extrabold text-xs sm:text-sm shadow-lg transition active:scale-95 flex items-center gap-2 shrink-0 ${
               addedAnimation 
                 ? 'bg-emerald-600 text-white shadow-emerald-600/30' 
+                : isQuotePricingEnabled
+                ? 'bg-sky-600 hover:bg-sky-700 text-white shadow-sky-600/30'
                 : 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/30'
             }`}
           >
             {addedAnimation ? (
               <>
                 <Check className="w-4 h-4 animate-bounce" />
-                <span>Sepete Eklendi!</span>
+                <span>{isQuotePricingEnabled ? 'Teklife Kaydedildi!' : 'Sepete Eklendi!'}</span>
+              </>
+            ) : isQuotePricingEnabled ? (
+              <>
+                <FileSignature className="w-4 h-4" />
+                <span>
+                  {inCartQty > 0
+                    ? `Teklifte Güncelle (${effectiveQty} ${product.unit})`
+                    : `Teklife Ekle (${effectiveQty} ${product.unit})`}
+                </span>
               </>
             ) : (
               <>

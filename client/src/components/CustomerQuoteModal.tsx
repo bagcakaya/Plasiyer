@@ -137,6 +137,8 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     cart,
     updateCartItemQuantity,
     removeFromCart,
+    quoteCustomPrices,
+    setQuoteProductCustomPrice,
   } = useApp();
 
   const isManagerUser = isCompanyManager || userRole === 'admin';
@@ -238,7 +240,13 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   const mapOrderItemToQuoteItem = (ci: OrderItem, useVat = true): QuoteItem => {
     const vatRate = ci.vatRate ?? 20;
     const vatMult = useVat ? 1 + vatRate / 100 : 1;
-    const baseIncl = Number((ci.unitPrice || 0).toFixed(2));
+    const customOverride = quoteCustomPrices[ci.productId];
+    const baseIncl = customOverride
+      ? Number(customOverride.unitPriceInclVat.toFixed(2))
+      : Number((ci.unitPrice || 0).toFixed(2));
+    const discPct = customOverride
+      ? customOverride.discountPercent
+      : ci.discountPercent || 0;
     const baseExcl = Number((baseIncl / vatMult).toFixed(4));
     return {
       id: `qi-${ci.productId}-${Math.random().toString(36).slice(2, 6)}`,
@@ -251,7 +259,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
       unit: ci.unit || 'Adet',
       unitPriceExclVat: baseExcl,
       unitPriceInclVat: baseIncl,
-      discountPercent: ci.discountPercent || 0,
+      discountPercent: discPct,
       vatRate,
       lineSubtotalExclVat: 0,
       lineVatAmount: 0,
@@ -373,6 +381,17 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
         const syncedFromCart = activeCartItems.map((ci) => {
           const existing = prevByProdId.get(ci.productId);
           if (existing) {
+            const customOv = quoteCustomPrices[ci.productId];
+            if (customOv) {
+              const vatMult = showVat ? 1 + (existing.vatRate ?? 20) / 100 : 1;
+              return {
+                ...existing,
+                quantity: ci.quantity,
+                unitPriceInclVat: Number(customOv.unitPriceInclVat.toFixed(2)),
+                unitPriceExclVat: Number((customOv.unitPriceInclVat / vatMult).toFixed(4)),
+                discountPercent: customOv.discountPercent,
+              };
+            }
             return {
               ...existing,
               quantity: ci.quantity,
@@ -510,14 +529,21 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
       prev.map((it) => {
         if (it.id !== itemId) return it;
         const nextItem = { ...it, ...patch };
-        if (
-          fromCart &&
-          !editingQuoteId &&
-          nextItem.productId &&
-          typeof patch.quantity === 'number' &&
-          patch.quantity > 0
-        ) {
-          updateCartItemQuantity(nextItem.productId, patch.quantity);
+        if (fromCart && !editingQuoteId && nextItem.productId) {
+          if (typeof patch.quantity === 'number' && patch.quantity > 0) {
+            updateCartItemQuantity(nextItem.productId, patch.quantity);
+          }
+          if (
+            patch.unitPriceInclVat !== undefined ||
+            patch.unitPriceExclVat !== undefined ||
+            patch.discountPercent !== undefined
+          ) {
+            setQuoteProductCustomPrice(
+              nextItem.productId,
+              nextItem.unitPriceInclVat,
+              nextItem.discountPercent || 0
+            );
+          }
         }
         return nextItem;
       })
