@@ -2584,23 +2584,88 @@ export const erpQueries = {
         });
       }
 
-      // 2) Finans / Tahsilat / Fatura / Devir işlemleri
-      const finQuery = `
+      // 2) Finans / Tahsilat / Fatura / Devir işlemleri (Banka, POS, Kasa, Vade Tarihi, Döviz ve Personel Detaylarıyla)
+      const richFinQuery = `
         DECLARE @cid bigint;
         SELECT TOP 1 @cid = ID FROM [${dbName}].dbo.CARI WITH(NOLOCK) WHERE KOD = '${safeCode}';
 
         IF @cid IS NOT NULL
         BEGIN
-          SELECT TOP 1000
+          SELECT TOP 1500
             CAST(FD.ID AS varchar(30)) AS id,
+            FD.ID AS rawId,
             YEAR(FD.ISLEM_TARIHI) AS [year],
             CONVERT(varchar(10), FD.ISLEM_TARIHI, 120) AS [date],
             CONVERT(varchar(5), FD.ISLEM_TARIHI, 108) AS [time],
+            CONVERT(varchar(10), ISNULL(FD.VADE_TARIHI, FD.ISLEM_TARIHI), 120) AS dueDate,
+            ISNULL(NULLIF(LTRIM(RTRIM(FD.BELGENO)), ''), ISNULL(NULLIF(LTRIM(RTRIM(F.BELGENO)), ''), '-')) AS docNo,
+            ISNULL(FIT.AD, 'Finans İşlemi') AS transactionType,
+            ISNULL(FD.ACIKLAMA, '') AS description,
+            CASE WHEN FD.KART_BORCLU = @cid THEN FD.TUTAR ELSE 0 END AS debit,
+            CASE WHEN FD.KART_ALACAKLI = @cid THEN FD.TUTAR ELSE 0 END AS credit,
+            ISNULL(NULLIF(LTRIM(RTRIM(DA.AD)), ''), 'TRY') AS currency,
+            ISNULL(FD.KUR, 1) AS exchangeRate,
+            ISNULL(FD.TAKSIT_SAYISI, 1) AS installments,
+            LTRIM(RTRIM(COALESCE(NULLIF(B_POS.AD, ''), NULLIF(B_HES.AD, ''), ''))) AS bankName,
+            LTRIM(RTRIM(COALESCE(NULLIF(B_POS.SUBE, ''), NULLIF(B_HES.SUBE, ''), ''))) AS bankBranch,
+            LTRIM(RTRIM(COALESCE(
+              NULLIF(BP.AD, ''),
+              CASE WHEN BP.ID IS NOT NULL AND NULLIF(L_POS.AD, '') IS NOT NULL THEN 'POS / ' + LTRIM(RTRIM(L_POS.AD)) ELSE NULL END,
+              NULLIF(BH.AD, ''),
+              NULLIF(K.AD, ''),
+              ''
+            ))) AS counterAccountName,
+            LTRIM(RTRIM(COALESCE(
+              NULLIF(BP.POSNO, ''),
+              NULLIF(BP.IBAN, ''),
+              NULLIF(BP.HESAP_NO, ''),
+              NULLIF(BH.IBAN, ''),
+              NULLIF(BH.HESAP_NO, ''),
+              ''
+            ))) AS ibanOrAccountNo,
+            LTRIM(RTRIM(ISNULL(LOK.AD, ''))) AS locationName,
+            LTRIM(RTRIM(ISNULL(PC.AD, ''))) AS personnelName
+          FROM [${dbName}].dbo.FINANS_DETAY FD WITH(NOLOCK)
+          CROSS APPLY (
+            SELECT CASE WHEN FD.KART_BORCLU = @cid THEN FD.KART_ALACAKLI ELSE FD.KART_BORCLU END AS counterId
+          ) CX
+          LEFT JOIN [${dbName}].dbo.FINANS F WITH(NOLOCK) ON F.ID = FD.FINANS
+          LEFT JOIN [${dbName}].dbo.FINANS_ISLEM_TURU FIT WITH(NOLOCK) ON FIT.ID = FD.FINANS_ISLEM_TURU
+          LEFT JOIN [${dbName}].dbo.DOVIZ_AD DA WITH(NOLOCK) ON DA.ID = FD.DOVIZ_AD
+          LEFT JOIN [${dbName}].dbo.BANKA_POS BP WITH(NOLOCK) ON BP.ID = CX.counterId
+          LEFT JOIN [${dbName}].dbo.BANKA B_POS WITH(NOLOCK) ON B_POS.ID = BP.BANKA
+          LEFT JOIN [${dbName}].dbo.LOKASYON L_POS WITH(NOLOCK) ON L_POS.ID = BP.LOKASYON
+          LEFT JOIN [${dbName}].dbo.BANKA_HESAP BH WITH(NOLOCK) ON BH.ID = CX.counterId
+          LEFT JOIN [${dbName}].dbo.BANKA B_HES WITH(NOLOCK) ON B_HES.ID = BH.BANKA
+          LEFT JOIN [${dbName}].dbo.KASA_AD K WITH(NOLOCK) ON K.ID = COALESCE(NULLIF(CX.counterId, 0), F.KASA_AD)
+          LEFT JOIN [${dbName}].dbo.LOKASYON LOK WITH(NOLOCK) ON LOK.ID = F.LOKASYON
+          LEFT JOIN [${dbName}].dbo.CARI PC WITH(NOLOCK) ON PC.ID = FD.FK_PERSONEL
+          WHERE (FD.KART_BORCLU = @cid OR FD.KART_ALACAKLI = @cid)
+          ORDER BY FD.ISLEM_TARIHI DESC, FD.ID DESC;
+        END
+      `;
+
+      const minimalFinQuery = `
+        DECLARE @cid bigint;
+        SELECT TOP 1 @cid = ID FROM [${dbName}].dbo.CARI WITH(NOLOCK) WHERE KOD = '${safeCode}';
+
+        IF @cid IS NOT NULL
+        BEGIN
+          SELECT TOP 1500
+            CAST(FD.ID AS varchar(30)) AS id,
+            FD.ID AS rawId,
+            YEAR(FD.ISLEM_TARIHI) AS [year],
+            CONVERT(varchar(10), FD.ISLEM_TARIHI, 120) AS [date],
+            CONVERT(varchar(5), FD.ISLEM_TARIHI, 108) AS [time],
+            CONVERT(varchar(10), ISNULL(FD.VADE_TARIHI, FD.ISLEM_TARIHI), 120) AS dueDate,
             ISNULL(NULLIF(FD.BELGENO, ''), ISNULL(F.BELGENO, '-')) AS docNo,
             ISNULL(FIT.AD, 'Finans İşlemi') AS transactionType,
             ISNULL(FD.ACIKLAMA, '') AS description,
             CASE WHEN FD.KART_BORCLU = @cid THEN FD.TUTAR ELSE 0 END AS debit,
-            CASE WHEN FD.KART_ALACAKLI = @cid THEN FD.TUTAR ELSE 0 END AS credit
+            CASE WHEN FD.KART_ALACAKLI = @cid THEN FD.TUTAR ELSE 0 END AS credit,
+            'TRY' AS currency,
+            1 AS exchangeRate,
+            1 AS installments
           FROM [${dbName}].dbo.FINANS_DETAY FD WITH(NOLOCK)
           LEFT JOIN [${dbName}].dbo.FINANS F WITH(NOLOCK) ON F.ID = FD.FINANS
           LEFT JOIN [${dbName}].dbo.FINANS_ISLEM_TURU FIT WITH(NOLOCK) ON FIT.ID = FD.FINANS_ISLEM_TURU
@@ -2609,29 +2674,66 @@ export const erpQueries = {
         END
       `;
 
-      const dbFins = await executeJsonQuery(finQuery).catch((err) => {
-        console.warn(`[${dbName}] finans geçmişi sorgu uyarısı:`, err.message);
-        return [];
+      const dbFins = await executeJsonQuery(richFinQuery).catch(async () => {
+        return await executeJsonQuery(minimalFinQuery).catch((err) => {
+          console.warn(`[${dbName}] finans geçmişi sorgu uyarısı:`, err.message);
+          return [];
+        });
       });
 
       if (Array.isArray(dbFins)) {
         dbFins.forEach((fn) => {
+          const rawCurr = String(fn.currency || 'TRY').trim().toUpperCase();
+          const normCurr = rawCurr === 'TL' || rawCurr === '₺' ? 'TRY' : rawCurr || 'TRY';
+          const rawIban = fn.ibanOrAccountNo ? String(fn.ibanOrAccountNo).trim() : '';
+          const cleanIban =
+            rawIban && !/^TR(0+|1+)([- ]?(0+|1+))+$/i.test(rawIban) ? rawIban : undefined;
           allFinancials.push({
             id: `${dbName}-fin-${fn.id}`,
+            _rawId: Number(fn.rawId || 0),
             year: Number(fn.year) || new Date().getFullYear(),
             date: String(fn.date || ''),
             time: String(fn.time || ''),
+            dueDate: String(fn.dueDate || fn.date || ''),
             docNo: String(fn.docNo || '-'),
             transactionType: String(fn.transactionType || 'Finans İşlemi'),
             description: String(fn.description || ''),
             debit: Math.round(Number(fn.debit || 0) * 100) / 100,
             credit: Math.round(Number(fn.credit || 0) * 100) / 100,
+            currency: normCurr,
+            exchangeRate: Number(fn.exchangeRate || 1),
+            installments: Number(fn.installments || 1),
+            bankName: fn.bankName ? String(fn.bankName) : undefined,
+            bankBranch:
+              fn.bankBranch && fn.bankBranch !== fn.bankName
+                ? String(fn.bankBranch)
+                : undefined,
+            counterAccountName: fn.counterAccountName ? String(fn.counterAccountName) : undefined,
+            ibanOrAccountNo: cleanIban,
+            locationName: fn.locationName ? String(fn.locationName) : undefined,
+            personnelName: fn.personnelName ? String(fn.personnelName) : undefined,
           });
         });
       }
     }
 
-    // Kronolojik sırala (en yeni en üstte)
+    // Önce eskiden yeniye doğru para birimi bazlı kümülatif bakiye (Borç - Alacak) hesapla
+    const ascFinancials = [...allFinancials].sort((a, b) => {
+      const cmp = `${a.date} ${a.time || '00:00'}`.localeCompare(`${b.date} ${b.time || '00:00'}`);
+      if (cmp !== 0) return cmp;
+      return (a._rawId || 0) - (b._rawId || 0);
+    });
+    const runningByCurrency = new Map();
+    for (const fn of ascFinancials) {
+      const curr = fn.currency || 'TRY';
+      const prev = runningByCurrency.get(curr) || 0;
+      const next = Math.round((prev + (fn.debit || 0) - (fn.credit || 0)) * 100) / 100;
+      fn.balance = next;
+      runningByCurrency.set(curr, next);
+      delete fn._rawId;
+    }
+
+    // Arayüz için kronolojik sırala (en yeni en üstte)
     allItems.sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
     allFinancials.sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
 

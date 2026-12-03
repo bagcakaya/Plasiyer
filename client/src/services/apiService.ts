@@ -1389,11 +1389,21 @@ export const apiService = {
             year: yr,
             date: d,
             time: t,
+            dueDate: col.checkDueDate || d,
             docNo: col.receiptNo || col.tempId,
             transactionType: methodLabel,
             description: col.notes || 'Mobil saha tahsilatı',
             debit: 0,
             credit: col.amount,
+            currency: 'TRY',
+            exchangeRate: 1,
+            bankName: col.posBankName || col.checkBank || undefined,
+            counterAccountName:
+              col.posCardName ||
+              (col.paymentMethod === 'nakit' ? 'Saha Nakit Kasa' : undefined),
+            ibanOrAccountNo: col.checkNo || undefined,
+            locationName: col.posLocationName || undefined,
+            personnelName: col.salesRepName || col.salesRepCode || undefined,
           });
         });
 

@@ -335,11 +335,22 @@ export interface CustomerHistoryFinancial {
   year: number;
   date: string;
   time?: string;
+  dueDate?: string;
   docNo: string;
   transactionType: string;
   description: string;
   debit: number;
   credit: number;
+  balance?: number;
+  currency?: string;
+  exchangeRate?: number;
+  bankName?: string;
+  bankBranch?: string;
+  counterAccountName?: string;
+  ibanOrAccountNo?: string;
+  installments?: number;
+  locationName?: string;
+  personnelName?: string;
 }
 
 export interface CustomerHistoryResponse {
