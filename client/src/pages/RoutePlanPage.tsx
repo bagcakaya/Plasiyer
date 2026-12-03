@@ -6,7 +6,6 @@ import type {
   VisitRecord,
   Customer,
   NoOrderReason,
-  GeoLocationState,
   ErpRouteDefinition,
 } from '../types';
 import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
@@ -32,8 +31,6 @@ import {
   List,
   Sparkles,
   ShieldCheck,
-  ShieldAlert,
-  BatteryCharging,
   RefreshCw,
   Search,
   Route as RouteIcon,
@@ -46,16 +43,13 @@ import {
   checkGeofence,
   formatDistance,
   getNavigationUrl,
-  sortVisitsByProximity,
-  resolveActiveRouteLocation,
-  resolveCustomerCoordinates,
-  geocodeStopAddressOnline,
-  getSavedGpsFix,
-  saveGpsFixLocal,
-  clearSavedGpsFixLocal,
-  fetchApproxNetworkLocation,
-  requestSatelliteGpsViaHttpsBridge,
-  SIMULATED_LOCATIONS,
+  getStartedCustomerSyncCoords,
+  resolveStartedCustomerExactCoords,
+  sortActiveVisitsByProximity,
+  getSavedLiveGpsFix,
+  saveLiveGpsFix,
+  requestLiveGpsViaHttpsBridge,
+  type SavedGpsFix,
 } from '../services/geoService';
 
 const toLocalIsoDate = (d: Date = new Date()): string => {
@@ -88,7 +82,6 @@ export const RoutePlanPage: React.FC = () => {
     userRole,
     currentUser,
     isCompanyManager,
-    companyIssuer,
     salesRep,
     selectCustomer,
     setActiveTab,
@@ -119,7 +112,7 @@ export const RoutePlanPage: React.FC = () => {
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
   const [stopSearchTerm, setStopSearchTerm] = useState<string>('');
   const [visibleStopLimit, setVisibleStopLimit] = useState<number>(STOPS_INITIAL_LIMIT);
-  const [geocodeTick, setGeocodeTick] = useState<number>(0);
+  const [coordRefreshTick, setCoordRefreshTick] = useState<number>(0);
 
   const loadErpRoutes = useCallback(
     async (forceRefresh = false) => {
@@ -143,7 +136,6 @@ export const RoutePlanPage: React.FC = () => {
     return () => window.removeEventListener('plasiyer-erp-routes-updated', onRoutesUpdated);
   }, [loadErpRoutes, serverConfig]);
 
-  // Eski simüle Pzt-Cmt (erpRouteId olmayan) bekleyen sahte ziyaret kayıtlarını temizle
   useEffect(() => {
     db.visits
       .filter((v) => !v.erpRouteId && v.status === 'pending')
@@ -151,7 +143,6 @@ export const RoutePlanPage: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  // Giriş yapan personele ait ERP12 Rutlarını eşleştir (Yönetici ise tüm personel rutlarını görebilir)
   const matchedSelfAccount = useMemo(() => {
     const cCode = (currentUser?.companyCode || serverConfig.companyCode || '').trim().toUpperCase();
     const rCode = (currentUser?.salesRepCode || currentUser?.code || salesRep.code || '')
@@ -184,7 +175,9 @@ export const RoutePlanPage: React.FC = () => {
       const normSalesName = normalizePersonText(salesRep.name);
       const normUserName = normalizePersonText(currentUser?.name);
       const normAccName = matchedSelfAccount
-        ? normalizePersonText(formatFullName(matchedSelfAccount.firstName, matchedSelfAccount.lastName))
+        ? normalizePersonText(
+            formatFullName(matchedSelfAccount.firstName, matchedSelfAccount.lastName)
+          )
         : '';
 
       const rRepCode = String(route.repCode || '').trim().toUpperCase();
@@ -249,179 +242,15 @@ export const RoutePlanPage: React.FC = () => {
     [rawCustomers, currentUser, isCompanyManager]
   );
 
-  // Her müşteri ve seçili rut durağı için gerçek veya il/ilçe/mahalle bazlı koordinatları eksiksiz hazırla
-  const { customerMap, exactCoordCustomerIds } = useMemo(() => {
-    const m = new Map<string, Customer>();
-    const exactIds = new Set<string>();
-
-    rawCustomers.forEach((c) => {
-      if (c.latitude && c.longitude) exactIds.add(c.id);
-      m.set(c.id, c);
-    });
-    customers.forEach((c) => {
-      if (c.latitude && c.longitude) exactIds.add(c.id);
-      m.set(c.id, c);
-    });
-
-    if (activeRoute) {
-      for (const stop of activeRoute.stops) {
-        const existing = m.get(stop.customerId);
-        const mergedCity =
-          stop.city ||
-          (existing?.city && existing.city !== 'Erzurum' ? existing.city : undefined) ||
-          undefined;
-        const mergedDistrict =
-          stop.district ||
-          (existing?.district && existing.district !== 'Merkez' ? existing.district : undefined) ||
-          undefined;
-        const mergedAddress = stop.address || existing?.address || '';
-        const directLat = stop.latitude ?? existing?.latitude;
-        const directLon = stop.longitude ?? existing?.longitude;
-
-        const resolved = resolveCustomerCoordinates(
-          {
-            id: stop.customerId,
-            code: stop.customerCode || stop.cardCode || existing?.code,
-            name: stop.customerName || existing?.name,
-            city: mergedCity || existing?.city,
-            district: mergedDistrict || existing?.district,
-            regionCode: existing?.regionCode,
-            address: mergedAddress,
-            latitude: directLat,
-            longitude: directLon,
-          },
-          {
-            routeName: activeRoute.routeName,
-            cardCode: stop.cardCode,
-            extraName: stop.extraName,
-          }
-        );
-
-        if (!resolved.isEstimated) {
-          exactIds.add(stop.customerId);
-        }
-
-        if (existing) {
-          m.set(stop.customerId, {
-            ...existing,
-            city: mergedCity || resolved.label || existing.city,
-            district: mergedDistrict || activeRoute.routeName || existing.district,
-            address: mergedAddress,
-            phone: stop.phone || existing.phone,
-            latitude: resolved.latitude,
-            longitude: resolved.longitude,
-          });
-        } else {
-          m.set(stop.customerId, {
-            id: stop.customerId,
-            code: stop.customerCode || stop.cardCode,
-            name: stop.customerName,
-            city: mergedCity || resolved.label || activeRoute.routeName || 'Merkez',
-            district: mergedDistrict || activeRoute.routeName || 'Merkez',
-            address: mergedAddress,
-            phone: stop.phone || '',
-            balance: 0,
-            riskLimit: 0,
-            salesRepCode: activeRoute.repCode || salesRep.code,
-            priceList: 1,
-            specialDiscount: 0,
-            latitude: resolved.latitude,
-            longitude: resolved.longitude,
-          });
-        }
-      }
-    }
-    return { customerMap: m, exactCoordCustomerIds: exactIds };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawCustomers, customers, activeRoute, salesRep.code, geocodeTick]);
-
-  // Açık sokak adresi olan rut duraklarını arka planda sessizce gerçek cadde/sokak koordinatına çözümle
-  useEffect(() => {
-    if (!activeRoute || typeof navigator === 'undefined' || !navigator.onLine) return;
-    let cancelled = false;
-
-    const candidates = activeRoute.stops
-      .filter((s) => !s.latitude && !s.longitude && s.address && s.address.trim().length >= 8)
-      .slice(0, 25);
-
-    if (candidates.length === 0) return;
-
-    (async () => {
-      let updatedCount = 0;
-      for (const st of candidates) {
-        if (cancelled) return;
-        const found = await geocodeStopAddressOnline({
-          address: st.address,
-          district: st.district,
-          city: st.city,
-          routeName: activeRoute.routeName,
-        });
-        if (found && !cancelled) {
-          updatedCount++;
-          if (updatedCount % 3 === 0) {
-            setGeocodeTick((t) => t + 1);
-          }
-        }
-        await new Promise((r) => setTimeout(r, 650));
-      }
-      if (!cancelled && updatedCount > 0) {
-        setGeocodeTick((t) => t + 1);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeRoute?.routeId]);
-
-  // Seçili Rutun Gerçek Bölge Merkezi (Örn: KARS seçiliyse Kars Merkez, İZMİR seçiliyse İzmir Merkez!)
-  const routeBaseLocation = useMemo(
-    () => resolveActiveRouteLocation(activeRoute, customerMap, companyIssuer, customers),
-    [activeRoute, customerMap, companyIssuer, customers]
-  );
-
-  // GPS & Harita State'leri
+  // SADECE GERÇEK CANLI KONUM STATE'İ (Sahte / Simüle Konum Yok!)
   const [viewMode, setViewMode] = useState<'split' | 'map' | 'list'>('split');
   const [selectedVisitId, setSelectedVisitId] = useState<number | null>(null);
-  const [hasCustomUserFix, setHasCustomUserFix] = useState<boolean>(() => Boolean(getSavedGpsFix()));
-  const [locationLabel, setLocationLabel] = useState<string | null>(() => {
-    const saved = getSavedGpsFix();
-    return saved?.label || null;
-  });
-  const [currentLocation, setCurrentLocation] = useState<GeoLocationState>(() => {
-    const saved = getSavedGpsFix();
-    if (saved) {
-      return {
-        latitude: saved.latitude,
-        longitude: saved.longitude,
-        accuracy: saved.accuracy,
-        timestamp: saved.timestamp,
-        isSimulated: false,
-      };
-    }
-    const initial = resolveActiveRouteLocation(null, undefined, companyIssuer, customers);
-    return {
-      latitude: initial.latitude,
-      longitude: initial.longitude,
-      accuracy: 25,
-      isSimulated: true,
-    };
-  });
-  const [isGpsLive, setIsGpsLive] = useState<boolean>(() => {
-    const saved = getSavedGpsFix();
-    return Boolean(saved && (saved.source === 'gps' || saved.source === 'bridge'));
-  });
-  const [gpsError, setGpsError] = useState<string | null>(null);
-  const [optimizeNotice, setOptimizeNotice] = useState<string | null>(null);
-  const [simulationIndex, setSimulationIndex] = useState<string>('real');
-  const [isGpsActive, setIsGpsActive] = useState(true);
-  const [isRefreshingLocation, setIsRefreshingLocation] = useState(false);
-  const [isBridgeLoading, setIsBridgeLoading] = useState(false);
-  const [isPickLocationMode, setIsPickLocationMode] = useState(false);
-  const [isOptimizing, setIsOptimizing] = useState(false);
-  const [mapFitCounter, setMapFitCounter] = useState(0);
+  const [liveLocation, setLiveLocation] = useState<SavedGpsFix | null>(() => getSavedLiveGpsFix());
+  const [isAcquiringGps, setIsAcquiringGps] = useState<boolean>(false);
+  const [gpsNotice, setGpsNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
+  const [isOptimizing, setIsOptimizing] = useState<boolean>(false);
 
-  // konum-al.html tam sayfa yönlendirmesinden dönüldüyse (?gps_lat=...&gps_lon=...) koordinatı yakala ve URL'yi temizle
+  // konum-al.html tam sayfa dönüşünden (?gps_lat=...&gps_lon=...) gerçek canlı koordinatı yakala
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -429,25 +258,15 @@ export const RoutePlanPage: React.FC = () => {
     const qLon = Number(params.get('gps_lon'));
     const qAcc = Number(params.get('gps_acc') || 15);
     if (params.has('gps_lat') && Number.isFinite(qLat) && Number.isFinite(qLon)) {
-      saveGpsFixLocal({
+      const fix: SavedGpsFix = {
         latitude: qLat,
         longitude: qLon,
         accuracy: qAcc,
         timestamp: Date.now(),
-        source: 'bridge',
-        label: 'Canlı Uydu GPS',
-      });
-      setCurrentLocation({
-        latitude: qLat,
-        longitude: qLon,
-        accuracy: qAcc,
-        timestamp: Date.now(),
-        isSimulated: false,
-      });
-      setIsGpsLive(true);
-      setHasCustomUserFix(true);
-      setLocationLabel('Canlı Uydu GPS');
-      setGpsError(null);
+      };
+      saveLiveGpsFix(fix);
+      setLiveLocation(fix);
+      setGpsNotice(null);
 
       params.delete('gps_lat');
       params.delete('gps_lon');
@@ -458,79 +277,9 @@ export const RoutePlanPage: React.FC = () => {
     }
   }, []);
 
-  // Canlı GPS veya manuel seçim yoksa seçili rutun gerçek şehrine (örn: KARS) odaklan — yanlışlıkla Erzurum'da kalma!
+  // HTTPS veya localhost üzerinde doğrudan tarayıcı donanım GPS takibi (Canlı)
   useEffect(() => {
-    if (!isGpsLive && !hasCustomUserFix && simulationIndex === 'real') {
-      setCurrentLocation({
-        latitude: routeBaseLocation.latitude,
-        longitude: routeBaseLocation.longitude,
-        accuracy: 30,
-        isSimulated: true,
-      });
-      setLocationLabel(routeBaseLocation.label);
-    }
-  }, [
-    routeBaseLocation.latitude,
-    routeBaseLocation.longitude,
-    routeBaseLocation.label,
-    isGpsLive,
-    hasCustomUserFix,
-    simulationIndex,
-  ]);
-
-  // HTTP sunucuda hiç rut seçili değilse yaklaşık ağ/IP konumunu yedek olarak kontrol et
-  useEffect(() => {
-    if (!isHttpInsecureOrigin || activeRoute || hasCustomUserFix || isGpsLive) return;
-    let cancelled = false;
-    fetchApproxNetworkLocation().then((approx) => {
-      if (cancelled || !approx) return;
-      setCurrentLocation({
-        latitude: approx.latitude,
-        longitude: approx.longitude,
-        accuracy: 250,
-        isSimulated: true,
-      });
-      if (approx.city) setLocationLabel(`${approx.city} (Ağ Konumu)`);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isHttpInsecureOrigin, activeRoute, hasCustomUserFix, isGpsLive]);
-
-  const formatGeoErrorTR = (err: GeolocationPositionError, fallbackLabel: string): string => {
-    if (err.code === 1) {
-      return `Cihaz konum izni kapalı olduğu için harita ${fallbackLabel} bölgesine odaklandı.`;
-    }
-    if (err.code === 2) {
-      return `Anlık GPS sinyali alınamadı; ${fallbackLabel} bölgesi gösteriliyor.`;
-    }
-    if (err.code === 3) {
-      return `GPS yanıt süresi doldu; ${fallbackLabel} bölgesi gösteriliyor.`;
-    }
-    return `GPS sinyali alınamadı; ${fallbackLabel} bölgesi gösteriliyor.`;
-  };
-
-  // Modallar
-  const [statementCustomer, setStatementCustomer] = useState<Customer | null>(null);
-  const [noOrderModalVisit, setNoOrderModalVisit] = useState<VisitRecord | null>(null);
-  const [selectedReason, setSelectedReason] = useState<NoOrderReason>('stok_yeterli');
-  const [reasonNotes, setReasonNotes] = useState('');
-
-  const [geofenceWarning, setGeofenceWarning] = useState<{
-    visit: VisitRecord;
-    distance: number;
-    radius: number;
-    customerName: string;
-  } | null>(null);
-
-  // Gerçek Cihaz GPS Takibi (Yalnızca HTTPS veya localhost güvenli bağlamında doğrudan çalışır; HTTP'de hata basmak yerine HTTPS GPS Köprüsü kullanılır)
-  useEffect(() => {
-    if (
-      isHttpInsecureOrigin ||
-      !('geolocation' in navigator) ||
-      simulationIndex !== 'real' ||
-      !isGpsActive
-    ) {
+    if (isHttpInsecureOrigin || !('geolocation' in navigator)) {
       return;
     }
 
@@ -551,42 +300,28 @@ export const RoutePlanPage: React.FC = () => {
 
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
-          setIsGpsLive(true);
-          setHasCustomUserFix(true);
-          setLocationLabel('Canlı Cihaz GPS');
-          setGpsError(null);
-          const fix = {
+          const fix: SavedGpsFix = {
             latitude: pos.coords.latitude,
             longitude: pos.coords.longitude,
             accuracy: pos.coords.accuracy,
-            timestamp: pos.timestamp,
+            timestamp: pos.timestamp || Date.now(),
           };
-          setCurrentLocation({
-            ...fix,
-            isSimulated: false,
-          });
-          saveGpsFixLocal({
-            ...fix,
-            source: 'gps',
-            label: 'Canlı Cihaz GPS',
-          });
+          setLiveLocation(fix);
+          saveLiveGpsFix(fix);
+          setGpsNotice(null);
         },
         (err) => {
-          if (!hasCustomUserFix) {
-            setIsGpsLive(false);
-            setCurrentLocation({
-              latitude: routeBaseLocation.latitude,
-              longitude: routeBaseLocation.longitude,
-              accuracy: 30,
-              isSimulated: true,
+          if (err.code === 1) {
+            setGpsNotice({
+              type: 'error',
+              text: 'Cihaz konum izni kapalı. Canlı konumunuzu görmek için tarayıcıdan konum izni verin.',
             });
-            setGpsError(formatGeoErrorTR(err, routeBaseLocation.label));
           }
         },
         {
           enableHighAccuracy: true,
           timeout: 15000,
-          maximumAge: 30000,
+          maximumAge: 10000,
         }
       );
     };
@@ -600,190 +335,70 @@ export const RoutePlanPage: React.FC = () => {
 
     startWatching();
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        stopWatching();
-      } else {
-        startWatching();
-      }
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') stopWatching();
+      else startWatching();
     };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('visibilitychange', onVis);
 
     return () => {
       stopWatching();
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('visibilitychange', onVis);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isHttpInsecureOrigin, simulationIndex, isGpsActive, routeBaseLocation.latitude, routeBaseLocation.longitude]);
+  }, [isHttpInsecureOrigin]);
 
-  // HTTP Sunucuda Tek Tıkla Canlı Uydu GPS Köprüsünü Çalıştır
-  const handleAcquireSatelliteBridgeGps = () => {
-    setIsBridgeLoading(true);
-    setGpsError(null);
-    requestSatelliteGpsViaHttpsBridge(
-      (fix) => {
-        setIsBridgeLoading(false);
-        setIsGpsLive(true);
-        setHasCustomUserFix(true);
-        setSimulationIndex('real');
-        setLocationLabel('Canlı Uydu GPS');
-        setCurrentLocation({
-          latitude: fix.latitude,
-          longitude: fix.longitude,
-          accuracy: fix.accuracy,
-          timestamp: fix.timestamp,
-          isSimulated: false,
-        });
-        setMapFitCounter((c) => c + 1);
-      },
-      (errMsg) => {
-        setIsBridgeLoading(false);
-        setGpsError(errMsg);
-      }
-    );
-  };
-
-  // Haritaya dokunarak manuel başlangıç konumu seçme
-  const handlePickLocationOnMap = (lat: number, lon: number) => {
-    setIsPickLocationMode(false);
-    setHasCustomUserFix(true);
-    setIsGpsLive(false);
-    setSimulationIndex('real');
-    setLocationLabel('Haritadan Seçilen Konum');
-    setGpsError(null);
-    setCurrentLocation({
-      latitude: lat,
-      longitude: lon,
-      accuracy: 10,
-      timestamp: Date.now(),
-      isSimulated: false,
-    });
-    saveGpsFixLocal({
-      latitude: lat,
-      longitude: lon,
-      accuracy: 10,
-      timestamp: Date.now(),
-      source: 'manual',
-      label: 'Haritadan Seçilen Konum',
-    });
-  };
-
-  // Tek seferlik anlık konum yenileme
-  const handleRefreshLocation = () => {
+  // Gerçek Canlı GPS Konumunu İste / Yenile (Hem HTTP Sunucu hem HTTPS Uyumlu)
+  const handleRequestLiveGps = useCallback(() => {
+    setGpsNotice(null);
     if (isHttpInsecureOrigin) {
-      handleAcquireSatelliteBridgeGps();
+      setIsAcquiringGps(true);
+      requestLiveGpsViaHttpsBridge(
+        (fix) => {
+          setIsAcquiringGps(false);
+          setLiveLocation(fix);
+          setGpsNotice(null);
+        },
+        (errMsg) => {
+          setIsAcquiringGps(false);
+          setGpsNotice({ type: 'error', text: errMsg });
+        }
+      );
       return;
     }
-    if (!('geolocation' in navigator) || simulationIndex !== 'real') return;
-    setIsRefreshingLocation(true);
+
+    if (!('geolocation' in navigator)) return;
+    setIsAcquiringGps(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setIsGpsLive(true);
-        setHasCustomUserFix(true);
-        setLocationLabel('Canlı Cihaz GPS');
-        setGpsError(null);
-        setCurrentLocation({
+        const fix: SavedGpsFix = {
           latitude: pos.coords.latitude,
           longitude: pos.coords.longitude,
           accuracy: pos.coords.accuracy,
-          timestamp: pos.timestamp,
-          isSimulated: false,
-        });
-        saveGpsFixLocal({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
-          timestamp: pos.timestamp,
-          source: 'gps',
-          label: 'Canlı Cihaz GPS',
-        });
-        setIsRefreshingLocation(false);
+          timestamp: pos.timestamp || Date.now(),
+        };
+        setLiveLocation(fix);
+        saveLiveGpsFix(fix);
+        setIsAcquiringGps(false);
+        setGpsNotice(null);
       },
-      (err) => {
-        setGpsError(formatGeoErrorTR(err, routeBaseLocation.label));
-        setIsRefreshingLocation(false);
+      () => {
+        setIsAcquiringGps(false);
+        setGpsNotice({
+          type: 'error',
+          text: 'Anlık GPS sinyali alınamadı. Konum servisinizin açık olduğundan emin olun.',
+        });
       },
-      { enableHighAccuracy: true, timeout: 8000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
-  };
+  }, [isHttpInsecureOrigin]);
 
-  // Simülasyon / Bölge Konumu Seçimi
-  const handleSelectSimulation = (val: string) => {
-    setSimulationIndex(val);
-    if (val === 'real') {
-      clearSavedGpsFixLocal();
-      setHasCustomUserFix(false);
-      if (!isHttpInsecureOrigin && 'geolocation' in navigator) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            setCurrentLocation({
-              latitude: pos.coords.latitude,
-              longitude: pos.coords.longitude,
-              accuracy: pos.coords.accuracy,
-              isSimulated: false,
-            });
-            setIsGpsLive(true);
-            setHasCustomUserFix(true);
-            setLocationLabel('Canlı Cihaz GPS');
-          },
-          () => {
-            setCurrentLocation({
-              latitude: routeBaseLocation.latitude,
-              longitude: routeBaseLocation.longitude,
-              accuracy: 25,
-              isSimulated: true,
-            });
-            setLocationLabel(routeBaseLocation.label);
-          }
-        );
-      } else {
-        setCurrentLocation({
-          latitude: routeBaseLocation.latitude,
-          longitude: routeBaseLocation.longitude,
-          accuracy: 25,
-          isSimulated: true,
-        });
-        setIsGpsLive(false);
-        setLocationLabel(routeBaseLocation.label);
-      }
-    } else if (val === 'route_center') {
-      clearSavedGpsFixLocal();
-      setHasCustomUserFix(false);
-      setIsGpsLive(false);
-      setLocationLabel(routeBaseLocation.label);
-      setCurrentLocation({
-        latitude: routeBaseLocation.latitude,
-        longitude: routeBaseLocation.longitude,
-        accuracy: 20,
-        isSimulated: true,
-      });
-      setMapFitCounter((c) => c + 1);
-    } else {
-      const idx = parseInt(val, 10);
-      const loc = SIMULATED_LOCATIONS[idx];
-      if (loc) {
-        setCurrentLocation({
-          latitude: loc.latitude,
-          longitude: loc.longitude,
-          accuracy: 5,
-          isSimulated: true,
-        });
-        setIsGpsLive(false);
-        setLocationLabel(loc.name);
-        setMapFitCounter((c) => c + 1);
-      }
-    }
-  };
-
-  // Canlı veriler (Dexie) - ERP12'de personele tanımlı Rut (CARI_ROOT / CARI_ROOT_CARI) durakları
+  // Canlı ziyaret kayıtları (Dexie)
   const rawTodayVisits =
     useLiveQuery(
       () => db.visits.where('visitDate').equals(todayIso).toArray(),
       [todayIso]
     ) || [];
 
-  // Seçili ERP12 Rutunun duraklarını günün yerel ziyaret tablosuyla eşitle
   const ensureRouteVisitsSynced = useCallback(async (): Promise<VisitRecord[]> => {
     if (!activeRoute) return [];
     const existingAll = await db.visits.where('visitDate').equals(todayIso).toArray();
@@ -893,10 +508,134 @@ export const RoutePlanPage: React.FC = () => {
     }));
   }, [activeRoute, rawTodayVisits, salesRep.code, todayIso, todayDayNum]);
 
+  // YALNIZCA Ziyaret Başlatılmış (in_progress) Aktif Cariler!
+  const activeInProgressVisits = useMemo(
+    () =>
+      visits
+        .filter((v) => v.status === 'in_progress')
+        .sort((a, b) => (a.routeOrder ?? 999999) - (b.routeOrder ?? 999999)),
+    [visits]
+  );
+
+  // Müşteri haritası (Koordinatlar sadece gerçek ENLEM/BOYLAM veya ziyaret başlatılan carilerin gerçek adresinden gelir)
+  const customerMap = useMemo(() => {
+    const m = new Map<string, Customer>();
+    rawCustomers.forEach((c) => m.set(c.id, c));
+    customers.forEach((c) => m.set(c.id, c));
+
+    const startedIds = new Set(activeInProgressVisits.map((v) => v.customerId));
+
+    if (activeRoute) {
+      for (const stop of activeRoute.stops) {
+        const existing = m.get(stop.customerId);
+        const mergedCity =
+          stop.city ||
+          (existing?.city && existing.city !== 'Erzurum' ? existing.city : undefined) ||
+          activeRoute.routeName ||
+          '';
+        const mergedDistrict =
+          stop.district ||
+          (existing?.district && existing.district !== 'Merkez' ? existing.district : undefined) ||
+          '';
+        const mergedAddress = stop.address || existing?.address || '';
+        const directLat = stop.latitude ?? existing?.latitude;
+        const directLon = stop.longitude ?? existing?.longitude;
+
+        let resolvedLat = directLat;
+        let resolvedLon = directLon;
+
+        // Sadece ziyaret başlatılmış cariler için senkron/önbellek koordinat çözümlemesi uygula
+        if (startedIds.has(stop.customerId) && (!resolvedLat || !resolvedLon)) {
+          const syncCoord = getStartedCustomerSyncCoords(
+            {
+              id: stop.customerId,
+              code: stop.customerCode || stop.cardCode,
+              name: stop.customerName,
+              city: mergedCity,
+              district: mergedDistrict,
+              regionCode: existing?.regionCode,
+              address: mergedAddress,
+              latitude: directLat,
+              longitude: directLon,
+            },
+            {
+              routeName: activeRoute.routeName,
+              cardCode: stop.cardCode,
+            }
+          );
+          if (syncCoord) {
+            resolvedLat = syncCoord.latitude;
+            resolvedLon = syncCoord.longitude;
+          }
+        }
+
+        m.set(stop.customerId, {
+          id: stop.customerId,
+          code: stop.customerCode || stop.cardCode || existing?.code || '',
+          name: stop.customerName || existing?.name || '',
+          city: mergedCity,
+          district: mergedDistrict,
+          regionCode: existing?.regionCode,
+          address: mergedAddress,
+          phone: stop.phone || existing?.phone || '',
+          balance: existing?.balance ?? 0,
+          riskLimit: existing?.riskLimit ?? 0,
+          salesRepCode: activeRoute.repCode || existing?.salesRepCode || salesRep.code,
+          priceList: existing?.priceList ?? 1,
+          specialDiscount: existing?.specialDiscount ?? 0,
+          latitude: resolvedLat,
+          longitude: resolvedLon,
+        });
+      }
+    }
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawCustomers, customers, activeRoute, activeInProgressVisits, salesRep.code, coordRefreshTick]);
+
+  // Ziyaret başlatılmış (in_progress) carilerin açık adreslerini anında nokta atışı geocode et
+  useEffect(() => {
+    if (activeInProgressVisits.length === 0 || !activeRoute) return;
+    let cancelled = false;
+
+    (async () => {
+      let changed = false;
+      for (const v of activeInProgressVisits) {
+        if (cancelled) return;
+        const cust = customerMap.get(v.customerId);
+        if (!cust) continue;
+        const exact = await resolveStartedCustomerExactCoords(cust, {
+          routeName: activeRoute.routeName,
+          cardCode: v.cardCode,
+        });
+        if (
+          exact &&
+          (cust.latitude !== exact.latitude || cust.longitude !== exact.longitude)
+        ) {
+          changed = true;
+        }
+      }
+      if (!cancelled && changed) {
+        setCoordRefreshTick((t) => t + 1);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeInProgressVisits.map((v) => v.customerId).join(','), activeRoute?.routeId]);
+
   const filteredVisits = useMemo(() => {
     const q = stopSearchTerm.trim().toLocaleLowerCase('tr-TR');
-    if (!q) return visits;
-    return visits.filter(
+    // Aktif ziyaret başlatılanlar listenin en üstünde görünsün ki plasiyer hemen yönetebilsin
+    const ordered = [...visits].sort((a, b) => {
+      const aActive = a.status === 'in_progress' ? 0 : 1;
+      const bActive = b.status === 'in_progress' ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      return (a.routeOrder ?? 999999) - (b.routeOrder ?? 999999);
+    });
+    if (!q) return ordered;
+    return ordered.filter(
       (v) =>
         v.customerName.toLocaleLowerCase('tr-TR').includes(q) ||
         v.customerCode.toLocaleLowerCase('tr-TR').includes(q) ||
@@ -906,8 +645,14 @@ export const RoutePlanPage: React.FC = () => {
     );
   }, [visits, stopSearchTerm]);
 
-  // Geofence Kontrollü Ziyaret Başlatma (Check-in)
-  const handleCheckIn = async (visit: VisitRecord, bypassGeofence = false) => {
+  // Modallar
+  const [statementCustomer, setStatementCustomer] = useState<Customer | null>(null);
+  const [noOrderModalVisit, setNoOrderModalVisit] = useState<VisitRecord | null>(null);
+  const [selectedReason, setSelectedReason] = useState<NoOrderReason>('stok_yeterli');
+  const [reasonNotes, setReasonNotes] = useState('');
+
+  // Ziyaret Başlat: Carinin konumunu çözer ve haritada canlı konumunuzdan o cariye rota oluşturur!
+  const handleStartVisit = async (visit: VisitRecord) => {
     let targetVisitId = visit.id;
     if (!targetVisitId && visit.erpRouteId) {
       const syncedRows = await ensureRouteVisitsSynced();
@@ -917,53 +662,70 @@ export const RoutePlanPage: React.FC = () => {
       targetVisitId = found?.id;
     }
     if (!targetVisitId) return;
+
     const cust = customerMap.get(visit.customerId);
-    const radius = cust?.geofenceRadiusMeters || 150;
-    const hasExactCustCoords = exactCoordCustomerIds.has(visit.customerId);
-
-    let distance = 0;
-    let isWithin = true;
-    let status: 'inside' | 'outside' | 'unknown' = 'unknown';
-
-    if (cust && cust.latitude && cust.longitude) {
-      const gf = checkGeofence(
-        currentLocation.latitude,
-        currentLocation.longitude,
-        cust.latitude,
-        cust.longitude,
-        radius
-      );
-      distance = gf.distanceMeters;
-      // Yalnızca gerçek GPS açıkken ve müşterinin kesin koordinatı varken konum dışı uyarısı göster
-      if (isGpsLive && hasExactCustCoords) {
-        isWithin = gf.isWithin;
-        status = gf.status;
-      }
+    let exactCoords: { latitude: number; longitude: number } | null = null;
+    if (cust) {
+      exactCoords = await resolveStartedCustomerExactCoords(cust, {
+        routeName: activeRoute?.routeName,
+        cardCode: visit.cardCode,
+      });
     }
 
-    if (!isWithin && !bypassGeofence) {
-      setGeofenceWarning({
-        visit,
-        distance,
-        radius,
-        customerName: cust?.name || visit.customerName,
-      });
-      return;
+    let distance = 0;
+    let isWithin: boolean | undefined = undefined;
+    let status: 'inside' | 'outside' | 'unknown' = 'unknown';
+
+    if (liveLocation && exactCoords) {
+      const gf = checkGeofence(
+        liveLocation.latitude,
+        liveLocation.longitude,
+        exactCoords.latitude,
+        exactCoords.longitude,
+        cust?.geofenceRadiusMeters || 150
+      );
+      distance = gf.distanceMeters;
+      isWithin = gf.isWithin;
+      status = gf.status;
     }
 
     const nowIso = new Date().toISOString();
     await db.visits.update(targetVisitId, {
       status: 'in_progress',
       checkInTime: nowIso,
-      checkInLatitude: currentLocation.latitude,
-      checkInLongitude: currentLocation.longitude,
-      distanceMeters: distance,
+      checkInLatitude: liveLocation?.latitude,
+      checkInLongitude: liveLocation?.longitude,
+      distanceMeters: distance || undefined,
       isWithinGeofence: isWithin,
       geofenceStatus: status,
     });
 
-    setGeofenceWarning(null);
+    setCoordRefreshTick((t) => t + 1);
     setSelectedVisitId(targetVisitId);
+
+    // Eğer henüz canlı konum açık değilse kullanıcıyı bilgilendir
+    if (!liveLocation) {
+      setGpsNotice({
+        type: 'info',
+        text: `"${visit.customerName}" haritaya eklendi. Kendi konumunuzdan rota çizilmesi için "Canlı Konumumu Aç" butonuna dokunun.`,
+      });
+    } else {
+      setGpsNotice(null);
+    }
+  };
+
+  // Yanlışlıkla başlatılan ziyareti rotadan çıkar (Bekliyor durumuna geri al)
+  const handleCancelActiveVisit = async (visit: VisitRecord) => {
+    if (!visit.id) return;
+    await db.visits.update(visit.id, {
+      status: 'pending',
+      checkInTime: undefined,
+      isWithinGeofence: undefined,
+      distanceMeters: undefined,
+    });
+    if (selectedVisitId === visit.id) {
+      setSelectedVisitId(null);
+    }
   };
 
   const handleStartOrder = (visit: VisitRecord) => {
@@ -1028,21 +790,46 @@ export const RoutePlanPage: React.FC = () => {
     setNoOrderModalVisit(null);
   };
 
-  // En Yakına Göre Rotayı Akıllı Sırala (HTTP & HTTPS her ortamda tek atomik işlemle çalışır!)
-  const handleOptimizeRoute = async () => {
-    if (!activeRoute || visits.length === 0) return;
-    setIsOptimizing(true);
-    setOptimizeNotice(null);
-    try {
-      const syncedRows = await ensureRouteVisitsSynced();
-      const targetVisits = syncedRows.length > 0 ? syncedRows : visits;
+  // SADECE Ziyaret Başlatılmış (in_progress) Carileri Gerçek Canlı Konumunuza Göre Optimize Et!
+  const handleOptimizeActiveRoute = async () => {
+    if (activeInProgressVisits.length === 0) {
+      setGpsNotice({
+        type: 'info',
+        text: 'Rota oluşturmak için önce listeden gideceğiniz cari veya carilerde "Ziyaret Başlat" butonuna dokunun.',
+      });
+      return;
+    }
 
-      const { sorted, totalDistanceMeters } = sortVisitsByProximity(
-        targetVisits,
-        customerMap,
-        currentLocation.latitude,
-        currentLocation.longitude,
-        activeRoute.routeName
+    if (!liveLocation) {
+      setGpsNotice({
+        type: 'info',
+        text: 'Gerçek konumunuza göre sıralamak için önce canlı GPS konumunuz alınıyor...',
+      });
+      handleRequestLiveGps();
+      return;
+    }
+
+    setIsOptimizing(true);
+    try {
+      const coordsMap = new Map<string, { latitude: number; longitude: number }>();
+      for (const v of activeInProgressVisits) {
+        const cust = customerMap.get(v.customerId);
+        if (cust) {
+          const resolved = await resolveStartedCustomerExactCoords(cust, {
+            routeName: activeRoute?.routeName,
+            cardCode: v.cardCode,
+          });
+          if (resolved) {
+            coordsMap.set(v.customerId, resolved);
+          }
+        }
+      }
+
+      const { sorted, totalDistanceMeters } = sortActiveVisitsByProximity(
+        activeInProgressVisits,
+        coordsMap,
+        liveLocation.latitude,
+        liveLocation.longitude
       );
 
       await db.transaction('rw', db.visits, async () => {
@@ -1053,50 +840,24 @@ export const RoutePlanPage: React.FC = () => {
         }
       });
 
-      setStopSearchTerm('');
+      setCoordRefreshTick((t) => t + 1);
       setSelectedVisitId(sorted[0]?.id || null);
-      setMapFitCounter((c) => c + 1);
-      setOptimizeNotice(
-        `✓ ${sorted.length} durak başlangıç konumunuza (${
-          locationLabel || routeBaseLocation.label
-        }) göre en yakından uzağa sıralandı • Tahmini mesafe: ${formatDistance(
+      setGpsNotice({
+        type: 'info',
+        text: `✓ Ziyaret başlattığınız ${sorted.length} cari gerçek canlı konumunuza göre en yakından uzağa sıralandı (${formatDistance(
           totalDistanceMeters
-        )}`
-      );
+        )}).`,
+      });
     } finally {
       setIsOptimizing(false);
     }
   };
 
-  // ERP12'deki orijinal Sıra No dizilimine geri döndür
-  const handleResetToErpOrder = async () => {
-    if (!activeRoute) return;
-    const syncedRows = await ensureRouteVisitsSynced();
-    const orderByStopId = new Map<string, number>();
-    activeRoute.stops.forEach((st, idx) => {
-      orderByStopId.set(st.stopId || st.customerId, idx + 1);
-    });
-
-    await db.transaction('rw', db.visits, async () => {
-      for (const row of syncedRows) {
-        if (row.id) {
-          const origOrder = orderByStopId.get(row.erpStopId || row.customerId) || 9999;
-          await db.visits.update(row.id, { routeOrder: origOrder });
-        }
-      }
-    });
-    setOptimizeNotice(null);
-    setSelectedVisitId(null);
-    setMapFitCounter((c) => c + 1);
-  };
-
-  // Rut İstatistikleri
   const totalVisits = visits.length;
   const completedVisits = visits.filter(
     (v) => v.status === 'completed' || v.status === 'skipped'
   ).length;
-  const inProgressVisits = visits.filter((v) => v.status === 'in_progress').length;
-  const pendingVisits = visits.filter((v) => v.status === 'pending').length;
+  const inProgressCount = activeInProgressVisits.length;
 
   return (
     <div className="p-3 md:p-6 pb-36 md:pb-12 space-y-4 max-w-7xl mx-auto text-slate-900 dark:text-slate-100 animate-fadeIn w-full">
@@ -1105,18 +866,19 @@ export const RoutePlanPage: React.FC = () => {
         <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-blue-200">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center font-bold">
-              <Compass className="w-4 h-4 animate-spin-slow" />
+              <Compass className="w-4 h-4" />
             </div>
             <div>
-              <span className="font-bold text-white text-sm block">GPS &amp; Canlı Saha Rotası</span>
+              <span className="font-bold text-white text-sm block">Canlı Konum &amp; Ziyaret Rotası</span>
               <span className="text-[10px] text-blue-300">
-                Başlangıç: {locationLabel || routeBaseLocation.label}
+                Haritada yalnızca gerçek canlı konumunuz ve ziyaret başlattığınız cariler gösterilir
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
             <button
+              type="button"
               onClick={openDailyReportModal}
               className="bg-amber-500 hover:bg-amber-400 text-slate-950 px-2.5 py-1 rounded-xl text-xs font-black flex items-center gap-1 shadow-sm transition active:scale-95"
               title="Günün Kapanış ve Z Raporunu İncele"
@@ -1130,174 +892,71 @@ export const RoutePlanPage: React.FC = () => {
           </div>
         </div>
 
-        {/* İlerleme ve İstatistikler */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-blue-800/40 text-xs">
+        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-blue-800/40 text-xs">
+          <div>
+            <span className="text-[10px] text-blue-300 block">Aktif Rota Carisi</span>
+            <span className="text-lg font-black text-amber-400">{inProgressCount}</span>
+          </div>
           <div>
             <span className="text-[10px] text-blue-300 block">Tamamlanan</span>
-            <span className="text-lg font-black text-white">
+            <span className="text-lg font-black text-emerald-400">
               {completedVisits} / {totalVisits}
             </span>
           </div>
           <div>
-            <span className="text-[10px] text-blue-300 block">Kalan Ziyaret</span>
-            <span className="text-lg font-black text-amber-400">
-              {pendingVisits + inProgressVisits}
-            </span>
-          </div>
-          <div>
-            <span className="text-[10px] text-blue-300 block">Tamamlanma Oranı</span>
-            <span className="text-lg font-black text-emerald-400">
-              %{totalVisits > 0 ? Math.round((completedVisits / totalVisits) * 100) : 0}
-            </span>
-          </div>
-          <div>
-            <span className="text-[10px] text-blue-300 block">Konum Kaynağı</span>
-            <span className="text-xs font-bold text-white flex items-center gap-1 mt-1 truncate">
+            <span className="text-[10px] text-blue-300 block">Canlı GPS</span>
+            <span className="text-xs font-bold text-white flex items-center gap-1.5 mt-1 truncate">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  isGpsLive
-                    ? 'bg-emerald-400 animate-ping'
-                    : hasCustomUserFix
-                    ? 'bg-sky-400'
-                    : 'bg-amber-400'
+                  liveLocation ? 'bg-emerald-400 animate-ping' : 'bg-rose-400'
                 }`}
               ></span>
-              <span className="truncate">
-                {isGpsLive
-                  ? 'Canlı Uydu GPS'
-                  : hasCustomUserFix
-                  ? 'Seçili Konum'
-                  : `${activeRoute?.routeName || 'Rut'} Merkezi`}
-              </span>
+              <span className="truncate">{liveLocation ? 'Açık (Canlı)' : 'Bekleniyor'}</span>
             </span>
           </div>
-        </div>
-
-        {/* İlerleme Çubuğu */}
-        <div className="w-full bg-blue-950/80 rounded-full h-2 overflow-hidden border border-blue-800/40">
-          <div
-            className="bg-gradient-to-r from-emerald-400 to-teal-300 h-full rounded-full transition-all duration-500 shadow-sm"
-            style={{ width: `${totalVisits > 0 ? (completedVisits / totalVisits) * 100 : 0}%` }}
-          />
         </div>
       </div>
 
-      {/* GPS & Rota Optimizasyon Araç Çubuğu */}
+      {/* Sadeleştirilmiş Canlı GPS & Aktif Ziyaret Rota Çubuğu */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs space-y-2.5 text-xs">
-        {/* Satır 1: Konum Seçici & Canlı Uydu GPS / Haritadan Seç */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <div className="flex-1 flex items-center gap-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-xl px-2.5 py-1.5 min-w-0">
-            <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            <select
-              value={simulationIndex}
-              onChange={(e) => handleSelectSimulation(e.target.value)}
-              className="w-full bg-transparent text-slate-800 dark:text-slate-200 text-xs font-semibold focus:outline-none cursor-pointer truncate"
-            >
-              <option value="real">
-                📡 {isGpsLive ? 'Canlı Uydu GPS Konumum' : `Otomatik Konum (${locationLabel || routeBaseLocation.label})`}
-              </option>
-              {activeRoute && (
-                <option value="route_center">
-                  🧭 Seçili Rut Merkezi ({routeBaseLocation.label})
-                </option>
-              )}
-              {SIMULATED_LOCATIONS.map((loc, idx) => (
-                <option key={idx} value={idx}>
-                  🎯 {loc.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {isHttpInsecureOrigin ? (
-              <button
-                type="button"
-                onClick={handleAcquireSatelliteBridgeGps}
-                disabled={isBridgeLoading}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-extrabold transition shadow-xs text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white active:scale-95"
-                title="Cihazınızın gerçek uydu GPS konumunu güvenli bağlantı üzerinden tek tıkla alır"
-              >
-                <LocateFixed className={`w-3.5 h-3.5 shrink-0 ${isBridgeLoading ? 'animate-spin' : ''}`} />
-                <span>{isBridgeLoading ? 'GPS Alınıyor...' : 'Canlı Uydu GPS Al'}</span>
-              </button>
-            ) : (
-              simulationIndex === 'real' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setIsGpsActive(!isGpsActive)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-bold transition shadow-xs text-[11px] cursor-pointer ${
-                      isGpsActive
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25'
-                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 hover:bg-amber-500/25'
-                    }`}
-                  >
-                    <BatteryCharging className="w-3.5 h-3.5" />
-                    <span>{isGpsActive ? 'Canlı GPS Açık' : 'GPS Duraklatıldı'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleRefreshLocation}
-                    disabled={isRefreshingLocation}
-                    className="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl border border-slate-200 dark:border-slate-700 transition shadow-xs active:scale-95 cursor-pointer"
-                    title="Konumumu Yenile"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${isRefreshingLocation ? 'animate-spin text-blue-500' : ''}`}
-                    />
-                  </button>
-                </>
-              )
-            )}
-
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap flex-1 min-w-[220px]">
             <button
               type="button"
-              onClick={() => {
-                if (viewMode === 'list') setViewMode('split');
-                setIsPickLocationMode((prev) => !prev);
-              }}
-              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold transition border text-[11px] active:scale-95 ${
-                isPickLocationMode
-                  ? 'bg-indigo-600 text-white border-indigo-600'
-                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+              onClick={handleRequestLiveGps}
+              disabled={isAcquiringGps}
+              className={`px-3 py-2 rounded-xl font-extrabold flex items-center gap-1.5 transition active:scale-95 shadow-xs ${
+                liveLocation
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'
               }`}
-              title="Harita üzerine dokunarak başlangıç noktanızı elle belirleyin"
             >
-              <MapPin className="w-3.5 h-3.5 shrink-0" />
-              <span>{isPickLocationMode ? 'Haritaya Dokunun...' : 'Haritadan Seç'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Satır 2: Optimizasyon Butonu & Görünüm Seçici */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
-            <button
-              type="button"
-              onClick={handleOptimizeRoute}
-              disabled={isOptimizing || visits.length === 0}
-              className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-extrabold py-2 px-3 rounded-xl transition active:scale-95 flex items-center justify-center gap-1.5 shadow-xs min-w-0"
-              title="Başlangıç konumunuza en yakın müşteriden başlayarak tüm rutu sıralar"
-            >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {isOptimizing ? 'Rota Sıralanıyor...' : 'Rotayı Optimize Et'}
+              <LocateFixed className={`w-3.5 h-3.5 shrink-0 ${isAcquiringGps ? 'animate-spin' : ''}`} />
+              <span>
+                {isAcquiringGps
+                  ? 'Canlı Konum Alınıyor...'
+                  : liveLocation
+                  ? 'Canlı Konum Aktif (Yenile)'
+                  : 'Canlı Konumumu Aç'}
               </span>
             </button>
 
-            {optimizeNotice && (
-              <button
-                type="button"
-                onClick={handleResetToErpOrder}
-                className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1 shrink-0 border border-slate-200 dark:border-slate-700 transition active:scale-95"
-                title="ERP12'deki orijinal sıra numarasına geri dön"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>ERP12 Sırası</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleOptimizeActiveRoute}
+              disabled={isOptimizing}
+              className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-extrabold flex items-center gap-1.5 transition active:scale-95 shadow-xs"
+              title="Ziyaret başlattığınız carileri gerçek konumunuza en yakından uzağa sıralar"
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isOptimizing
+                  ? 'Rota Sıralanıyor...'
+                  : inProgressCount > 0
+                  ? `Aktif Rotayı Optimize Et (${inProgressCount})`
+                  : 'Rotayı Optimize Et'}
+              </span>
+            </button>
           </div>
 
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl shrink-0 border border-slate-200 dark:border-slate-700">
@@ -1340,33 +999,22 @@ export const RoutePlanPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Optimizasyon Başarı Bildirimi */}
-        {optimizeNotice && (
-          <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-between gap-2 animate-fadeIn">
-            <span>{optimizeNotice}</span>
+        {gpsNotice && (
+          <div
+            className={`p-2.5 rounded-xl text-[11px] font-semibold flex items-center justify-between gap-2 ${
+              gpsNotice.type === 'error'
+                ? 'bg-rose-500/10 border border-rose-500/30 text-rose-800 dark:text-rose-300'
+                : 'bg-blue-500/10 border border-blue-500/30 text-blue-900 dark:text-blue-200'
+            }`}
+          >
+            <span>{gpsNotice.text}</span>
             <button
               type="button"
-              onClick={() => setOptimizeNotice(null)}
-              className="text-emerald-700 dark:text-emerald-300 hover:opacity-75 p-0.5"
+              onClick={() => setGpsNotice(null)}
+              className="p-0.5 opacity-70 hover:opacity-100 shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
-          </div>
-        )}
-
-        {/* HTTP Sunucu Bilgilendirmesi (Yalnızca henüz canlı GPS alınmamışsa kibar yardımcı çubuk) */}
-        {isHttpInsecureOrigin && !isGpsLive && !hasCustomUserFix && (
-          <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/25 text-blue-900 dark:text-blue-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
-            <span>
-              Harita seçili rut bölgenize (<strong>{routeBaseLocation.label}</strong>) odaklandı. Bulunduğunuz sokağa göre sıralamak için <strong>Canlı Uydu GPS Al</strong> veya <strong>Haritadan Seç</strong> butonunu kullanabilirsiniz.
-            </span>
-          </div>
-        )}
-
-        {gpsError && (
-          <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-[11px] flex items-center gap-1.5">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-            <span>{gpsError}</span>
           </div>
         )}
       </div>
@@ -1391,7 +1039,6 @@ export const RoutePlanPage: React.FC = () => {
               onClick={() => loadErpRoutes(true)}
               disabled={isLoadingRoutes}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-[11px] font-bold transition active:scale-95 shrink-0"
-              title="ERP12 Rut tanımlarını yeniden çek"
             >
               <RefreshCw
                 className={`w-3 h-3 ${isLoadingRoutes ? 'animate-spin text-blue-500' : ''}`}
@@ -1411,7 +1058,6 @@ export const RoutePlanPage: React.FC = () => {
                     setSelectedRouteId(r.routeId);
                     setVisibleStopLimit(STOPS_INITIAL_LIMIT);
                     setStopSearchTerm('');
-                    setOptimizeNotice(null);
                     setSelectedVisitId(null);
                   }}
                   className={`shrink-0 px-3.5 py-2 rounded-xl text-left transition border flex items-center gap-2 ${
@@ -1422,9 +1068,7 @@ export const RoutePlanPage: React.FC = () => {
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-extrabold tracking-tight">
-                        {r.routeName}
-                      </span>
+                      <span className="text-xs font-extrabold tracking-tight">{r.routeName}</span>
                       <span
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
                           isSelected
@@ -1453,37 +1097,39 @@ export const RoutePlanPage: React.FC = () => {
         </div>
       )}
 
-      {/* Canlı İnteraktif Harita Alanı */}
+      {/* HARİTA: Yalnızca Gerçek Canlı Konum + Ziyaret Başlatılan Cariler & Karayolu Rotası */}
       {viewMode !== 'list' && (
-        <div className={`transition-all duration-300 ${viewMode === 'map' ? 'h-[65vh]' : 'h-[380px]'}`}>
+        <div className={`transition-all duration-300 ${viewMode === 'map' ? 'h-[65vh]' : 'h-[390px]'}`}>
           <RouteMap
-            visits={visits}
+            activeVisits={activeInProgressVisits}
             customerMap={customerMap}
-            currentLocation={currentLocation}
+            liveLocation={liveLocation}
+            isAcquiringGps={isAcquiringGps}
+            onRequestLiveGps={handleRequestLiveGps}
             selectedVisitId={selectedVisitId}
-            routeKey={`${activeRoute?.routeId || 'none'}-${mapFitCounter}`}
-            isPickLocationMode={isPickLocationMode}
-            onPickLocation={handlePickLocationOnMap}
-            onTogglePickLocationMode={() => setIsPickLocationMode((prev) => !prev)}
             onSelectVisit={(v) => setSelectedVisitId(v.id || null)}
-            onCheckIn={(v) => handleCheckIn(v)}
             onStartOrder={(v) => handleStartOrder(v)}
+            onFinishVisit={(v) => handleFinishVisit(v)}
           />
         </div>
       )}
 
-      {/* ERP12 Rut Ziyaret Listesi */}
+      {/* ERP12 Rut Cari Listesi */}
       {viewMode !== 'map' && (
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
             <span className="font-bold uppercase tracking-wider text-[11px]">
               {activeRoute
-                ? `${activeRoute.routeName} RUT SIRALAMASI${
+                ? `${activeRoute.routeName} RUT LİSTESİ${
                     activeRoute.personelName ? ` • ${activeRoute.personelName}` : ''
                   }`
-                : 'ERP12 RUT SIRALAMASI'}
+                : 'ERP12 RUT LİSTESİ'}
             </span>
-            <span>{visits.length} Ziyaret Noktası</span>
+            <span>
+              {inProgressCount > 0
+                ? `${inProgressCount} Aktif Ziyaret • Toplam ${visits.length} Cari`
+                : `${visits.length} Cari (Rota için Ziyaret Başlat'a dokunun)`}
+            </span>
           </div>
 
           {visits.length > 6 && (
@@ -1515,32 +1161,18 @@ export const RoutePlanPage: React.FC = () => {
           {visits.length === 0 ? (
             <div className="py-12 text-center text-slate-400 bg-white dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-3">
               <RouteIcon className="w-10 h-10 mx-auto opacity-35 text-blue-500" />
-              <div className="space-y-1">
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                  {isLoadingRoutes
-                    ? 'ERP12 Rut tanımları yükleniyor...'
-                    : visibleRoutes.length === 0
-                    ? 'ERP12 sisteminde bu personele tanımlı bir Rut bulunamadı.'
-                    : 'Seçili rutta henüz tanımlı cari bulunmuyor.'}
-                </p>
-                <p className="text-xs text-slate-400">
-                  ERP12 masaüstü uygulamasında <strong>Ayarlar → Araçta Satış → Rut</strong> ekranından personele rut ve cari tanımlandığında burada otomatik görünür.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => loadErpRoutes(true)}
-                disabled={isLoadingRoutes}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRoutes ? 'animate-spin' : ''}`} />
-                <span>ERP12'den Tekrar Kontrol Et</span>
-              </button>
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                {isLoadingRoutes
+                  ? 'ERP12 Rut tanımları yükleniyor...'
+                  : visibleRoutes.length === 0
+                  ? 'ERP12 sisteminde bu personele tanımlı bir Rut bulunamadı.'
+                  : 'Seçili rutta henüz tanımlı cari bulunmuyor.'}
+              </p>
             </div>
           ) : filteredVisits.length === 0 ? (
             <div className="py-10 text-center text-slate-400 bg-white dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
               <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                Aramanızla eşleşen rut durağı bulunamadı.
+                Aramanızla eşleşen cari bulunamadı.
               </p>
             </div>
           ) : (
@@ -1551,37 +1183,49 @@ export const RoutePlanPage: React.FC = () => {
                 const isCompleted = visit.status === 'completed';
                 const isSkipped = visit.status === 'skipped';
                 const isSelected = selectedVisitId !== null && selectedVisitId === visit.id;
-                const displayOrder = visit.routeOrder || idx + 1;
+                const activeIdx = isInProgress
+                  ? activeInProgressVisits.findIndex((a) => a.customerId === visit.customerId) + 1
+                  : 0;
+                const displayOrder = isInProgress ? activeIdx : visit.routeOrder || idx + 1;
                 const displayCode = visit.cardCode || visit.customerCode;
 
-                const geofence = checkGeofence(
-                  currentLocation.latitude,
-                  currentLocation.longitude,
-                  cust?.latitude,
-                  cust?.longitude,
-                  cust?.geofenceRadiusMeters || 150
-                );
+                const geofence =
+                  isInProgress && liveLocation && cust?.latitude && cust?.longitude
+                    ? checkGeofence(
+                        liveLocation.latitude,
+                        liveLocation.longitude,
+                        cust.latitude,
+                        cust.longitude,
+                        cust.geofenceRadiusMeters || 150
+                      )
+                    : null;
 
                 const navHref =
-                  cust?.address && cust.address.trim().length >= 8
-                    ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-                        [cust.address, cust.district, cust.city].filter(Boolean).join(', ')
-                      )}&travelmode=driving`
-                    : cust?.latitude && cust?.longitude
-                    ? getNavigationUrl(cust.latitude, cust.longitude, cust.name, 'google')
+                  isInProgress && cust
+                    ? cust.address && cust.address.trim().length >= 8
+                      ? `https://www.google.com/maps/dir/?api=1&${
+                          liveLocation
+                            ? `origin=${liveLocation.latitude},${liveLocation.longitude}&`
+                            : ''
+                        }destination=${encodeURIComponent(
+                          [cust.address, cust.district, cust.city].filter(Boolean).join(', ')
+                        )}&travelmode=driving`
+                      : cust.latitude && cust.longitude
+                      ? getNavigationUrl(cust.latitude, cust.longitude, cust.name, 'google')
+                      : undefined
                     : undefined;
 
                 return (
                   <div
                     key={visit.id || visit.erpStopId || `${visit.customerId}-${idx}`}
-                    onClick={() => visit.id && setSelectedVisitId(visit.id)}
-                    className={`bg-white dark:bg-slate-900 rounded-2xl p-4 border transition-all shadow-xs cursor-pointer ${
+                    onClick={() => isInProgress && visit.id && setSelectedVisitId(visit.id)}
+                    className={`bg-white dark:bg-slate-900 rounded-2xl p-4 border transition-all shadow-xs ${
                       isInProgress
-                        ? 'border-blue-500 ring-2 ring-blue-500/20 shadow-md shadow-blue-500/10'
+                        ? 'border-amber-500 ring-2 ring-amber-500/20 shadow-md cursor-pointer'
                         : isCompleted
                         ? 'border-emerald-500/40 bg-emerald-50/20 dark:bg-emerald-950/10'
                         : isSkipped
-                        ? 'border-amber-500/40 bg-amber-50/20 dark:bg-amber-950/10'
+                        ? 'border-slate-300 dark:border-slate-700 opacity-80'
                         : isSelected
                         ? 'border-indigo-500 ring-2 ring-indigo-500/20'
                         : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
@@ -1592,11 +1236,11 @@ export const RoutePlanPage: React.FC = () => {
                         <div
                           className={`w-7 h-7 rounded-lg font-bold text-xs flex items-center justify-center shrink-0 ${
                             isInProgress
-                              ? 'bg-blue-600 text-white animate-pulse'
+                              ? 'bg-amber-600 text-white'
                               : isCompleted
                               ? 'bg-emerald-600 text-white'
                               : isSkipped
-                              ? 'bg-amber-600 text-white'
+                              ? 'bg-slate-500 text-white'
                               : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                           }`}
                         >
@@ -1615,33 +1259,28 @@ export const RoutePlanPage: React.FC = () => {
                               </span>
                             )}
 
-                            {cust?.latitude && cust?.longitude && (
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 border ${
-                                  geofence.isWithin && isGpsLive
-                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                                }`}
-                              >
-                                {geofence.isWithin && isGpsLive ? (
+                            {isInProgress && (
+                              <span className="flex items-center gap-1 text-[10px] font-extrabold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/70 px-2 py-0.5 rounded-full">
+                                <Clock className="w-3 h-3" /> Haritada &amp; Rotada Aktif
+                              </span>
+                            )}
+
+                            {geofence && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 border bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
+                                {geofence.isWithin ? (
                                   <>
                                     <ShieldCheck className="w-3 h-3 text-emerald-600" />
                                     <span>Konumdasınız ({formatDistance(geofence.distanceMeters)})</span>
                                   </>
                                 ) : (
                                   <>
-                                    <MapPin className="w-3 h-3 text-slate-400" />
-                                    <span>{formatDistance(geofence.distanceMeters)}</span>
+                                    <MapPin className="w-3 h-3" />
+                                    <span>Mesafe: {formatDistance(geofence.distanceMeters)}</span>
                                   </>
                                 )}
                               </span>
                             )}
 
-                            {isInProgress && (
-                              <span className="flex items-center gap-1 text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-100 dark:bg-blue-950/70 px-2 py-0.5 rounded-full animate-pulse">
-                                <Clock className="w-3 h-3" /> Ziyarette
-                              </span>
-                            )}
                             {isCompleted && (
                               <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 rounded-full">
                                 <CheckCircle2 className="w-3 h-3" /> Tamamlandı
@@ -1658,16 +1297,16 @@ export const RoutePlanPage: React.FC = () => {
                             {visit.customerName}
                           </h3>
 
-                          <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
-                            <MapPin className="w-3 h-3 shrink-0 text-slate-400" />
-                            <span className="truncate">
-                              {visit.customerAddress ||
-                                cust?.address ||
-                                [cust?.district, cust?.city || activeRoute?.routeName]
-                                  .filter(Boolean)
-                                  .join(' / ')}
-                            </span>
-                          </p>
+                          {(visit.customerAddress || cust?.address || cust?.district || cust?.city) && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+                              <MapPin className="w-3 h-3 shrink-0 text-slate-400" />
+                              <span className="truncate">
+                                {visit.customerAddress ||
+                                  cust?.address ||
+                                  [cust?.district, cust?.city].filter(Boolean).join(' / ')}
+                              </span>
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -1688,23 +1327,6 @@ export const RoutePlanPage: React.FC = () => {
                         </div>
                       )}
                     </div>
-
-                    {visit.isWithinGeofence !== undefined && (
-                      <div className="mt-2 px-2.5 py-1 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-[10px] flex items-center justify-between text-slate-500 dark:text-slate-400">
-                        <span>Check-in Denetimi:</span>
-                        <span
-                          className={`font-bold flex items-center gap-1 ${
-                            visit.isWithinGeofence
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {visit.isWithinGeofence
-                            ? '✓ Geofence Alanında Başlatıldı'
-                            : `⚠️ Konum Dışı (${formatDistance(visit.distanceMeters)})`}
-                        </span>
-                      </div>
-                    )}
 
                     {isSkipped && visit.noOrderReason && (
                       <div className="mt-2.5 p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300">
@@ -1780,11 +1402,11 @@ export const RoutePlanPage: React.FC = () => {
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center gap-1.5 flex-wrap" onClick={(e) => e.stopPropagation()}>
                         {visit.status === 'pending' && (
                           <button
                             type="button"
-                            onClick={() => handleCheckIn(visit)}
+                            onClick={() => handleStartVisit(visit)}
                             className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-xs transition active:scale-95 flex items-center gap-1 text-[11px]"
                           >
                             <Play className="w-3 h-3 fill-white" />
@@ -1807,8 +1429,16 @@ export const RoutePlanPage: React.FC = () => {
                               onClick={() => handleFinishVisit(visit)}
                               className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs transition active:scale-95 flex items-center gap-1 text-[11px]"
                             >
-                              <Check className="w-3.5 h-3.5" />
+                              <Check className="w-3 h-3.5" />
                               <span>Ziyareti Bitir</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCancelActiveVisit(visit)}
+                              className="px-2 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-bold rounded-xl transition active:scale-95 text-[11px]"
+                              title="Rotadan çıkar"
+                            >
+                              Rotadan Çıkar
                             </button>
                           </>
                         )}
@@ -1816,10 +1446,10 @@ export const RoutePlanPage: React.FC = () => {
                         {(isCompleted || isSkipped) && (
                           <button
                             type="button"
-                            onClick={() => handleCheckIn(visit)}
+                            onClick={() => handleStartVisit(visit)}
                             className="px-2 py-1 text-slate-400 hover:text-blue-500 text-[11px] underline"
                           >
-                            Tekrar Aç
+                            Tekrar Başlat
                           </button>
                         )}
                       </div>
@@ -1835,7 +1465,7 @@ export const RoutePlanPage: React.FC = () => {
                     onClick={() => setVisibleStopLimit((prev) => prev + 50)}
                     className="px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs transition active:scale-95"
                   >
-                    Daha Fazla Ziyaret Noktası Göster ({visibleStopLimit} / {filteredVisits.length})
+                    Daha Fazla Cari Göster ({visibleStopLimit} / {filteredVisits.length})
                   </button>
                   <button
                     type="button"
@@ -1848,53 +1478,6 @@ export const RoutePlanPage: React.FC = () => {
               )}
             </>
           )}
-        </div>
-      )}
-
-      {/* Geofence İhlal Uyarı Modalı */}
-      {geofenceWarning && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 text-center">
-            <div className="w-14 h-14 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
-              <ShieldAlert className="w-8 h-8" />
-            </div>
-
-            <div>
-              <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
-                Konum Dışı Ziyaret Uyarısı!
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                <strong>{geofenceWarning.customerName}</strong> konumundan yaklaşık{' '}
-                <strong>{formatDistance(geofenceWarning.distance)}</strong> uzaktasınız. (Belirlenen
-                alan: {geofenceWarning.radius}m)
-              </p>
-            </div>
-
-            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-left text-xs text-amber-900 dark:text-amber-200 space-y-1">
-              <span className="font-bold block">Saha Denetim Kaydı:</span>
-              <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                Bu ziyareti yine de başlatabilirsiniz; ancak sistem denetim kayıtlarına{' '}
-                <em>"Konum Dışı Check-in"</em> ve anlık GPS koordinatlarınız işlenecektir.
-              </p>
-            </div>
-
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setGeofenceWarning(null)}
-                className="flex-1 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs transition"
-              >
-                Vazgeç
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCheckIn(geofenceWarning.visit, true)}
-                className="flex-1 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs shadow-md transition"
-              >
-                Yine de Başlat
-              </button>
-            </div>
-          </div>
         </div>
       )}
 

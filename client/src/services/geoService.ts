@@ -1,32 +1,24 @@
-import type {
-  VisitRecord,
-  Customer,
-  NavigationApp,
-  ErpRouteDefinition,
-} from '../types';
+import type { VisitRecord, Customer, NavigationApp } from '../types';
 
-const GEOCODE_CACHE_KEY = 'plasiyer_geocode_cache_v1';
-const SAVED_GPS_FIX_KEY = 'plasiyer_saved_gps_fix_v1';
+const GEOCODE_CACHE_KEY = 'plasiyer_geocode_cache_v2';
+const SAVED_GPS_FIX_KEY = 'plasiyer_live_gps_fix_v2';
 const CLOUD_HTTPS_ORIGIN = 'https://plasiyer.vercel.app';
-
-export interface ResolvedCoord {
-  latitude: number;
-  longitude: number;
-  label: string;
-  isEstimated: boolean;
-}
 
 export interface SavedGpsFix {
   latitude: number;
   longitude: number;
   accuracy: number;
   timestamp: number;
-  source: 'gps' | 'bridge' | 'manual' | 'ip';
-  label?: string;
+}
+
+export interface DrivingRouteResult {
+  coordinates: Array<[number, number]>; // [lat, lon]
+  distanceMeters: number;
+  durationSeconds: number;
 }
 
 /**
- * İki GPS koordinatı arasındaki mesafeyi Haversine formülü ile metre cinsinden hesaplar.
+ * İki GPS koordinatı arasındaki kuş uçuşu mesafeyi Haversine formülü ile metre cinsinden hesaplar.
  */
 export function calculateDistanceMeters(
   lat1: number,
@@ -34,7 +26,7 @@ export function calculateDistanceMeters(
   lat2: number,
   lon2: number
 ): number {
-  const R = 6371e3; // Dünya yarıçapı (metre)
+  const R = 6371e3;
   const phi1 = (lat1 * Math.PI) / 180;
   const phi2 = (lat2 * Math.PI) / 180;
   const deltaPhi = ((lat2 - lat1) * Math.PI) / 180;
@@ -48,22 +40,25 @@ export function calculateDistanceMeters(
   return Math.round(R * c);
 }
 
-/**
- * Metre cinsinden mesafeyi insan tarafından okunabilir formata dönüştürür (örn. 85 m, 1.4 km).
- */
 export function formatDistance(meters?: number | null): string {
   if (meters === undefined || meters === null || isNaN(meters)) {
     return 'Bilinmiyor';
   }
   if (meters < 1000) {
-    return `${meters} m`;
+    return `${Math.round(meters)} m`;
   }
   return `${(meters / 1000).toFixed(1)} km`;
 }
 
-/**
- * Plasiyerin müşterinin Geofence (coğrafi çit) alanı içinde olup olmadığını denetler.
- */
+export function formatDurationMinutes(seconds?: number | null): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const mins = Math.max(1, Math.round(seconds / 60));
+  if (mins < 60) return `${mins} dk`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs} sa ${rem} dk` : `${hrs} sa`;
+}
+
 export function checkGeofence(
   currentLat: number,
   currentLon: number,
@@ -89,9 +84,6 @@ export function checkGeofence(
   };
 }
 
-/**
- * Harici navigasyon uygulaması bağlantısı oluşturur (Google Maps, Apple Maps, Yandex).
- */
 export function getNavigationUrl(
   lat: number,
   lon: number,
@@ -110,10 +102,11 @@ export function getNavigationUrl(
 }
 
 /**
- * Türkiye 81 İl + Başlıca İlçeler, Sanayi Siteleri ve Mahalle Koordinat Sözlüğü
+ * Türkiye 81 İl ve İlçe Merkez Koordinatları (Sadece İl ve İlçe alanları için kullanılır;
+ * "İstanbul Kapı Cad." gibi sokak isimlerinin yanlış şehre sıçramaması için ham sokak metninde il aranmaz!)
  */
-const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
-  // KARS & İLÇELERİ / MAHALLELERİ
+const TURKEY_CITY_DISTRICT_COORDS: Record<string, [number, number]> = {
+  // KARS & İLÇELERİ
   KARS: [40.6013, 43.0975],
   SARIKAMIS: [40.3381, 42.5731],
   KAGIZMAN: [40.1558, 43.1336],
@@ -122,21 +115,14 @@ const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
   SELIM: [40.4569, 42.7828],
   SUSUZ: [40.7819, 43.1319],
   AKYAKA: [40.7408, 43.6214],
-  DOGUTAS: [40.6095, 43.0885],
-  ORTAKAPI: [40.6032, 43.0968],
-  YUSUFPASA: [40.6005, 43.0938],
-  HALITPASA: [40.6112, 43.0912],
-  BULBUL: [40.5964, 43.0865],
 
-  // ERZURUM & İLÇELERİ / MAHALLELERİ
+  // ERZURUM & İLÇELERİ
   ERZURUM: [39.9055, 41.2658],
-  ERZ: [39.9055, 41.2658],
   YAKUTIYE: [39.9055, 41.2658],
   PALANDOKEN: [39.8828, 41.2722],
   AZIZIYE: [39.9472, 41.1086],
   ILICA: [39.9472, 41.1086],
   OLTU: [40.5404, 41.9963],
-  OLT: [40.5404, 41.9963],
   OLUR: [40.8217, 42.1306],
   ISPIR: [40.4851, 40.9992],
   UZUNDERE: [40.5339, 41.5472],
@@ -153,32 +139,8 @@ const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
   CAT: [39.6106, 40.9778],
   ASKALE: [39.9208, 40.6950],
   PAZARYOLU: [40.4142, 40.7719],
-  LALAPASA: [39.9063, 41.2708],
-  SUKRUPASA: [39.9165, 41.2485],
-  DADASKENT: [39.9362, 41.1965],
-  YILDIZKENT: [39.8785, 41.2545],
-  HILALKENT: [39.9235, 41.2392],
-  GEZKOY: [39.9312, 41.2185],
-  GURCUKAPI: [39.9095, 41.2742],
 
-  // DOĞU ANADOLU & KARADENİZ İL / İLÇELERİ
-  ERZINCAN: [39.7500, 39.5000],
-  ERZC: [39.7500, 39.5000],
-  TERCAN: [39.7783, 40.3869],
-  TER: [39.7783, 40.3869],
-  CAYIRLI: [39.8053, 40.0369],
-  UZUMLU: [39.7081, 39.7011],
-  REFAHIYE: [39.9008, 38.7667],
-  KEMAH: [39.6028, 39.0358],
-  KEMALIYE: [39.2619, 38.4969],
-  ILIC: [39.4547, 38.5633],
-  ARTVIN: [41.1828, 41.8183],
-  HOPA: [41.3906, 41.4375],
-  ARHAVI: [41.3522, 41.3056],
-  BORCKA: [41.3611, 41.6656],
-  SAVSAT: [41.2464, 42.3611],
-  YUSUFELI: [40.8203, 41.5450],
-  ARDANUC: [41.1272, 42.0608],
+  // ÇEVRE İLLER & İLÇELER
   ARDAHAN: [41.1105, 42.7022],
   GOLE: [40.7994, 42.6039],
   CILDIR: [41.1264, 43.1369],
@@ -196,37 +158,31 @@ const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
   ELESKIRT: [39.7989, 42.6775],
   TUTAK: [39.5397, 42.7717],
   TASLICAY: [39.6350, 43.3792],
+  ARTVIN: [41.1828, 41.8183],
+  HOPA: [41.3906, 41.4375],
+  ARHAVI: [41.3522, 41.3056],
+  BORCKA: [41.3611, 41.6656],
+  SAVSAT: [41.2464, 42.3611],
+  YUSUFELI: [40.8203, 41.5450],
+  ERZINCAN: [39.7500, 39.5000],
+  TERCAN: [39.7783, 40.3869],
+  UZUMLU: [39.7081, 39.7011],
+  CAYIRLI: [39.8053, 40.0369],
+  REFAHIYE: [39.9008, 38.7667],
   BAYBURT: [40.2552, 40.2249],
   GUMUSHANE: [40.4603, 39.4814],
-  KELKIT: [40.1283, 39.4369],
   TRABZON: [41.0027, 39.7168],
-  AKCAABAT: [41.0206, 39.5708],
-  OF: [40.9467, 40.2697],
   RIZE: [41.0201, 40.5234],
-  CAYELI: [41.0922, 40.7294],
-  ARDESEN: [41.1911, 40.9875],
-  PAZAR: [41.1792, 40.8842],
   BINGOL: [38.8854, 40.4966],
-  KARLIOVA: [39.2939, 41.0117],
-  SOLHAN: [38.9639, 41.0539],
   MUS: [38.7432, 41.5065],
-  MALAZGIRT: [39.1467, 42.5353],
-  BULANIK: [39.0936, 42.2681],
-  VARTO: [39.1708, 41.4556],
   VAN: [38.4942, 43.3800],
-  ERCIS: [39.0286, 43.3586],
-  IPEKYOLU: [38.4992, 43.3911],
-  TUSBA: [38.5322, 43.3564],
-  EDREMIT: [38.4239, 43.2575],
   BITLIS: [38.4006, 42.1095],
-  TATVAN: [38.5022, 42.2819],
-  AHLAT: [38.7533, 42.4947],
   ELAZIG: [38.6810, 39.2264],
   MALATYA: [38.3552, 38.3095],
   TUNCELI: [39.1079, 39.5401],
   SIVAS: [39.7477, 37.0179],
 
-  // DİĞER TÜM TÜRKİYE 81 İL MERKEZLERİ & BÜYÜK İLÇELER
+  // DİĞER İLLER
   ADANA: [37.0000, 35.3213],
   ADIYAMAN: [37.7648, 38.2786],
   AFYONKARAHISAR: [38.7507, 30.5567],
@@ -234,9 +190,6 @@ const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
   AKSARAY: [38.3687, 34.0370],
   AMASYA: [40.6499, 35.8353],
   ANKARA: [39.9334, 32.8597],
-  CANKAYA: [39.9030, 32.8597],
-  YENIMAHALLE: [39.9722, 32.8114],
-  OSTIM: [39.9725, 32.7472],
   ANTALYA: [36.8969, 30.7133],
   AYDIN: [37.8560, 27.8416],
   BALIKESIR: [39.6484, 27.8826],
@@ -246,8 +199,6 @@ const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
   BOLU: [40.7392, 31.6089],
   BURDUR: [37.7203, 30.2908],
   BURSA: [40.1885, 29.0610],
-  NILUFER: [40.2144, 28.9769],
-  OSMANGAZI: [40.1975, 29.0608],
   CANAKKALE: [40.1553, 26.4142],
   CANKIRI: [40.6013, 33.6134],
   CORUM: [40.5506, 34.9556],
@@ -259,27 +210,10 @@ const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
   GAZIANTEP: [37.0662, 37.3833],
   GIRESUN: [40.9128, 38.3895],
   HAKKARI: [37.5833, 43.7333],
-  YUKSEKOVA: [37.5736, 44.2872],
   HATAY: [36.4018, 36.3498],
-  ANTAKYA: [36.2025, 36.1606],
-  ISKENDERUN: [36.5872, 36.1733],
   ISPARTA: [37.7648, 30.5566],
   ISTANBUL: [41.0082, 28.9784],
-  BAYRAMPASA: [41.0469, 28.9028],
-  IKITELLI: [41.0736, 28.7981],
-  UMRANIYE: [41.0164, 29.1248],
-  KADIKOY: [40.9903, 29.0292],
   IZMIR: [38.4237, 27.1428],
-  KONAK: [38.4189, 27.1287],
-  BORNOVA: [38.4628, 27.2164],
-  KARSIYAKA: [38.4597, 27.1156],
-  BUCA: [38.3892, 27.1764],
-  CIGLI: [38.4981, 27.0608],
-  GAZIEMIR: [38.3239, 27.1319],
-  KARABAGLAR: [38.3747, 27.1189],
-  BAYRAKLI: [38.4622, 27.1669],
-  MENEMEN: [38.6067, 27.0692],
-  TORBALI: [38.1558, 27.3622],
   KAHRAMANMARAS: [37.5858, 36.9371],
   KARABUK: [41.2061, 32.6204],
   KARAMAN: [37.1759, 33.2287],
@@ -290,14 +224,10 @@ const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
   KIRSEHIR: [39.1425, 34.1709],
   KILIS: [36.7184, 37.1212],
   KOCAELI: [40.8533, 29.8815],
-  IZMIT: [40.7654, 29.9408],
-  GEBZE: [40.8028, 29.4307],
   KONYA: [37.8746, 32.4932],
-  SELCOKLU: [37.9489, 32.4958],
   KUTAHYA: [39.4167, 29.9833],
   MANISA: [38.6191, 27.4289],
   MARDIN: [37.3212, 40.7245],
-  KIZILTEPE: [37.1939, 40.5861],
   MERSIN: [36.8121, 34.6415],
   MUGLA: [37.2153, 28.3636],
   NEVSEHIR: [38.6939, 34.6857],
@@ -305,24 +235,17 @@ const TURKEY_REGION_COORDS: Record<string, [number, number]> = {
   ORDU: [40.9839, 37.8764],
   OSMANIYE: [37.0742, 36.2478],
   SAKARYA: [40.7569, 30.3783],
-  ADAPAZARI: [40.7769, 30.4014],
   SAMSUN: [41.2867, 36.3300],
   SIIRT: [37.9333, 41.9500],
   SINOP: [42.0231, 35.1531],
   SANLIURFA: [37.1591, 38.7969],
-  URFA: [37.1591, 38.7969],
   SIRNAK: [37.5164, 42.4611],
-  CIZRE: [37.3303, 42.1856],
-  SILOPI: [37.2486, 42.4689],
   TEKIRDAG: [40.9833, 27.5167],
-  CORLU: [41.1592, 27.8000],
   TOKAT: [40.3167, 36.5500],
   USAK: [38.6823, 29.4082],
   YALOVA: [40.6500, 29.2667],
   YOZGAT: [39.8181, 34.8147],
   ZONGULDAK: [41.4564, 31.7987],
-  ZONG: [41.4564, 31.7987],
-  CAYCUMA: [41.4267, 32.0756],
 };
 
 function normalizeAsciiUpper(val?: string | null): string {
@@ -337,86 +260,59 @@ function normalizeAsciiUpper(val?: string | null): string {
     .replace(/Ç/g, 'C');
 }
 
-function hashDeterministic(text: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
 /**
- * Aynı ilçe/mahalle merkezine düşen ve henüz sokak bazlı GPS koordinatı olmayan müşterilerin
- * harita üzerinde üst üste tek noktada binmemesi ve aynı mahalledeki müşterilerin birbirine yakın
- * kümelenmesi için deterministik sokak/mahalle dağılımı üretir.
+ * Yalnızca İl, İlçe, Rut Adı veya Kart Kodu alanlarından bölge merkezini bulur
+ * (Cadde/Sokak metinlerini taramadığı için "İstanbul Kapı Cad." gibi adresler asla başka ile sıçramaz).
  */
-function applyUrbanMicroSpread(
-  baseLat: number,
-  baseLon: number,
-  address?: string,
-  uniqueKey?: string
-): { latitude: number; longitude: number } {
-  const normAddr = normalizeAsciiUpper(address || '');
-  // Mahalle veya cadde kökünü yakala (aynı mahalle/cadde üzerindeki müşteriler yakın kümelensin)
-  const neighborhoodToken =
-    normAddr
-      .split(/[\s,./-]+/)
-      .find((t) => t.length >= 4 && !/^(MAHALLESI|MAH|CADDESI|CAD|SOKAK|SOK|NO|SAN|SIT|BLOK)$/.test(t)) || '';
-
-  const clusterHash = hashDeterministic(neighborhoodToken || uniqueKey || 'CENTER');
-  const itemHash = hashDeterministic(`${normAddr}::${uniqueKey || ''}`);
-
-  // Küme merkezi (~0 - 950m yarıçap)
-  const clusterAngle = ((clusterHash % 360) * Math.PI) / 180;
-  const clusterRadiusDeg = neighborhoodToken
-    ? 0.002 + ((clusterHash >>> 8) % 65) * 0.0001
-    : 0.0008 + ((itemHash >>> 8) % 75) * 0.0001;
-
-  // Küme içi kapı/sokak farkı (~40m - 220m)
-  const subAngle = ((itemHash % 360) * Math.PI) / 180;
-  const subRadiusDeg = 0.00035 + ((itemHash >>> 16) % 18) * 0.0001;
-
-  const latOffset =
-    Math.cos(clusterAngle) * clusterRadiusDeg + Math.cos(subAngle) * subRadiusDeg;
-  const lonScale = Math.max(0.55, Math.cos((baseLat * Math.PI) / 180));
-  const lonOffset =
-    (Math.sin(clusterAngle) * clusterRadiusDeg + Math.sin(subAngle) * subRadiusDeg) / lonScale;
-
-  return {
-    latitude: Number((baseLat + latOffset).toFixed(6)),
-    longitude: Number((baseLon + lonOffset).toFixed(6)),
-  };
-}
-
-export function resolveTurkishCoordsFromText(
-  ...candidates: Array<string | undefined | null>
-): { latitude: number; longitude: number; matchedLabel: string } | null {
-  for (const raw of candidates) {
+export function resolveRegionAnchor(
+  ...regionFields: Array<string | undefined | null>
+): { latitude: number; longitude: number; matchedName: string } | null {
+  for (const raw of regionFields) {
     const norm = normalizeAsciiUpper(raw);
     if (!norm || norm === 'MERKEZ' || norm === 'GENEL') continue;
-    if (TURKEY_REGION_COORDS[norm]) {
-      const [latitude, longitude] = TURKEY_REGION_COORDS[norm];
-      return { latitude, longitude, matchedLabel: String(raw || '').trim() };
+    if (TURKEY_CITY_DISTRICT_COORDS[norm]) {
+      const [latitude, longitude] = TURKEY_CITY_DISTRICT_COORDS[norm];
+      return { latitude, longitude, matchedName: norm };
     }
-    const tokens = norm.split(/[\s\-_/.,():;]+/).filter((t) => t.length >= 2);
-    // Önce en spesifik (mahalle/ilçe) eşleşmesini bulmak için tüm anlamlı tokenları tara
-    for (let i = 0; i < tokens.length; i++) {
-      const tok = tokens[i];
-      if (tok.length >= 3 && TURKEY_REGION_COORDS[tok]) {
-        const [latitude, longitude] = TURKEY_REGION_COORDS[tok];
-        return { latitude, longitude, matchedLabel: tok };
+    const parts = norm.split(/[\s\-_/.,()]+/).filter((t) => t.length >= 3 && !/^\d+$/.test(t));
+    for (const tok of parts) {
+      if (tok === 'MERKEZ' || tok === 'RUT' || tok === 'TUM') continue;
+      if (TURKEY_CITY_DISTRICT_COORDS[tok]) {
+        const [latitude, longitude] = TURKEY_CITY_DISTRICT_COORDS[tok];
+        return { latitude, longitude, matchedName: tok };
       }
     }
   }
   return null;
 }
 
-type GeocodeCacheMap = Record<
-  string,
-  { lat: number; lon: number; label?: string; ts: number }
->;
+export function resolveFirmDefaultLocation(
+  issuer?: { city?: string; district?: string; address?: string } | null,
+  customers?: Customer[]
+): { latitude: number; longitude: number; label: string } {
+  const fromIssuer = resolveRegionAnchor(issuer?.district, issuer?.city);
+  if (fromIssuer) {
+    return {
+      latitude: fromIssuer.latitude,
+      longitude: fromIssuer.longitude,
+      label: [issuer?.district, issuer?.city].filter(Boolean).join(' / ') || fromIssuer.matchedName,
+    };
+  }
+  if (Array.isArray(customers)) {
+    for (const c of customers.slice(0, 10)) {
+      if (c.latitude && c.longitude) {
+        return { latitude: c.latitude, longitude: c.longitude, label: c.city || c.name };
+      }
+      const m = resolveRegionAnchor(c.district, c.city, c.regionCode);
+      if (m) {
+        return { latitude: m.latitude, longitude: m.longitude, label: m.matchedName };
+      }
+    }
+  }
+  return { latitude: 39.9055, longitude: 41.2658, label: 'Merkez' };
+}
 
+type GeocodeCacheMap = Record<string, { lat: number; lon: number; ts: number }>;
 let memGeocodeCache: GeocodeCacheMap | null = null;
 
 function readGeocodeCache(): GeocodeCacheMap {
@@ -434,45 +330,39 @@ function readGeocodeCache(): GeocodeCacheMap {
   return memGeocodeCache || {};
 }
 
-function writeGeocodeCacheEntry(key: string, lat: number, lon: number, label?: string): void {
+function writeGeocodeCache(key: string, lat: number, lon: number): void {
   const cache = readGeocodeCache();
-  cache[key] = { lat, lon, label, ts: Date.now() };
+  cache[key] = { lat, lon, ts: Date.now() };
   if (typeof window !== 'undefined') {
     try {
-      const keys = Object.keys(cache);
-      if (keys.length > 2500) {
-        for (const oldKey of keys.slice(0, 400)) {
-          delete cache[oldKey];
-        }
-      }
       localStorage.setItem(GEOCODE_CACHE_KEY, JSON.stringify(cache));
     } catch {
-      // ignore quota warning
+      // ignore
     }
   }
 }
 
-export function makeAddressCacheKey(
+function makeCustCacheKey(
+  customerId: string,
   address?: string,
   district?: string,
   city?: string,
   routeName?: string
 ): string {
   return normalizeAsciiUpper(
-    [address, district, city, routeName].filter(Boolean).join('|')
+    [customerId, address, district, city, routeName].filter(Boolean).join('|')
   );
 }
 
 /**
- * Bir müşteri / rut durağı için en doğru koordinatı çözer:
- * 1. ERP12'de gerçek ENLEM/BOYLAM varsa doğrudan onu kullanır.
- * 2. Daha önce sokak adresinden çözümlenmiş önbellek koordinatı varsa onu kullanır.
- * 3. Adres, İlçe, Kart Kodu (örn. KARS-41), Rut Adı (örn. KARS) ve İl bilgisinden gerçek bölgeyi bulup
- *    mahalle/sokak bazlı deterministik konum üretir (böylece haritada pinler eksiksiz görünür ve optimizasyon çalışır).
+ * Ziyaret başlatılan bir carinin senkron (anlık) koordinatını döndürür:
+ * 1. ERP12'de gerçek ENLEM/BOYLAM varsa onu verir.
+ * 2. Daha önce sokak adresinden çözümlenmiş önbellek koordinatı varsa onu verir.
+ * 3. Henüz sokak sorgusu tamamlanmadıysa carinin bağlı olduğu gerçek İlçe/İl/Rut merkezini verir.
  */
-export function resolveCustomerCoordinates(
+export function getStartedCustomerSyncCoords(
   cust: {
-    id?: string;
+    id: string;
     code?: string;
     name?: string;
     city?: string;
@@ -482,12 +372,8 @@ export function resolveCustomerCoordinates(
     latitude?: number;
     longitude?: number;
   },
-  context?: {
-    routeName?: string;
-    cardCode?: string;
-    extraName?: string;
-  }
-): ResolvedCoord {
+  context?: { routeName?: string; cardCode?: string }
+): { latitude: number; longitude: number; isExact: boolean } | null {
   if (
     typeof cust.latitude === 'number' &&
     typeof cust.longitude === 'number' &&
@@ -496,227 +382,214 @@ export function resolveCustomerCoordinates(
     Math.abs(cust.latitude) > 1 &&
     Math.abs(cust.longitude) > 1
   ) {
-    return {
-      latitude: cust.latitude,
-      longitude: cust.longitude,
-      label: [cust.district, cust.city].filter(Boolean).join(' / ') || cust.name || '',
-      isEstimated: false,
-    };
+    return { latitude: cust.latitude, longitude: cust.longitude, isExact: true };
   }
 
   const cache = readGeocodeCache();
-  const addrKey = makeAddressCacheKey(
+  const key = makeCustCacheKey(
+    cust.id,
     cust.address,
     cust.district,
     cust.city,
     context?.routeName
   );
-  if (addrKey && cache[addrKey]) {
-    return {
-      latitude: cache[addrKey].lat,
-      longitude: cache[addrKey].lon,
-      label: cache[addrKey].label || cust.district || context?.routeName || '',
-      isEstimated: false,
-    };
+  if (key && cache[key]) {
+    return { latitude: cache[key].lat, longitude: cache[key].lon, isExact: true };
   }
 
-  // ÖNEMLİ SIRALAMA: Eski önbellekte city='Erzurum' kalmış olsa bile,
-  // önce müşterinin gerçek adresi, ilçesi, rut kart kodu (KARS-41) ve seçili Rut Adı (KARS) kontrol edilir!
-  const matched = resolveTurkishCoordsFromText(
-    cust.address,
+  // Sadece gerçek bölge alanlarına bak (district, cardCode, routeName, city)
+  const anchor = resolveRegionAnchor(
     cust.district,
-    context?.extraName,
     context?.cardCode,
     cust.regionCode,
-    cust.code,
     context?.routeName,
     cust.city
   );
+  if (anchor) {
+    return { latitude: anchor.latitude, longitude: anchor.longitude, isExact: false };
+  }
 
-  const baseLat = matched ? matched.latitude : 39.9055;
-  const baseLon = matched ? matched.longitude : 41.2658;
-  const baseLabel = matched ? matched.matchedLabel : 'Erzurum';
-
-  const spread = applyUrbanMicroSpread(
-    baseLat,
-    baseLon,
-    cust.address || context?.extraName || cust.name,
-    cust.code || context?.cardCode || cust.id || cust.name
-  );
-
-  return {
-    latitude: spread.latitude,
-    longitude: spread.longitude,
-    label: baseLabel,
-    isEstimated: true,
-  };
+  return null;
 }
 
 /**
- * Açık sokak adresi bulunan duraklar için OpenStreetMap Nominatim üzerinden arka planda
- * gerçek cadde/sokak koordinatlarını çözümler ve önbelleğe yazar.
+ * Ziyaret başlatıldığında (veya aktif ziyarette) ilgili carinin açık adresini kendi ili/ilçesi içinde
+ * OpenStreetMap Nominatim ile nokta atışı çözümler ve önbelleğe kaydeder.
  */
-export async function geocodeStopAddressOnline(params: {
-  address?: string;
-  district?: string;
-  city?: string;
-  routeName?: string;
-}): Promise<{ latitude: number; longitude: number } | null> {
-  const rawAddr = String(params.address || '').trim();
-  if (rawAddr.length < 6) return null;
+export async function resolveStartedCustomerExactCoords(
+  cust: {
+    id: string;
+    code?: string;
+    name?: string;
+    city?: string;
+    district?: string;
+    regionCode?: string;
+    address?: string;
+    latitude?: number;
+    longitude?: number;
+  },
+  context?: { routeName?: string; cardCode?: string }
+): Promise<{ latitude: number; longitude: number } | null> {
+  if (
+    typeof cust.latitude === 'number' &&
+    typeof cust.longitude === 'number' &&
+    Math.abs(cust.latitude) > 1 &&
+    Math.abs(cust.longitude) > 1
+  ) {
+    return { latitude: cust.latitude, longitude: cust.longitude };
+  }
 
-  const key = makeAddressCacheKey(rawAddr, params.district, params.city, params.routeName);
+  const key = makeCustCacheKey(
+    cust.id,
+    cust.address,
+    cust.district,
+    cust.city,
+    context?.routeName
+  );
   const cache = readGeocodeCache();
   if (key && cache[key]) {
     return { latitude: cache[key].lat, longitude: cache[key].lon };
   }
 
-  // Rut adı (örn. KARS) il ipucu olarak çok değerlidir
-  const routeCityMatch = resolveTurkishCoordsFromText(params.routeName, params.district, params.city);
-  const effectiveCity =
-    (params.routeName && resolveTurkishCoordsFromText(params.routeName)?.matchedLabel) ||
-    params.city ||
-    '';
+  const anchor = resolveRegionAnchor(
+    cust.district,
+    context?.cardCode,
+    cust.regionCode,
+    context?.routeName,
+    cust.city
+  );
 
-  const cleanAddr = rawAddr
-    .replace(/\bNO\s*[:.]?\s*\S+/gi, '')
-    .replace(/\bIC\s*KAPI\b.*$/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const cityAnchor = resolveRegionAnchor(context?.routeName, context?.cardCode, cust.city);
+  const effectiveCity = cityAnchor?.matchedName || cust.city || '';
+  const effectiveDistrict =
+    cust.district && normalizeAsciiUpper(cust.district) !== 'MERKEZ' ? cust.district : '';
 
-  const queryParts = [cleanAddr, params.district, effectiveCity, 'Türkiye']
-    .map((p) => String(p || '').trim())
-    .filter(Boolean);
+  const rawAddr = String(cust.address || '').trim();
+  if (rawAddr.length >= 5 && (typeof navigator === 'undefined' || navigator.onLine)) {
+    const cleanAddr = rawAddr
+      .replace(/\bIC\s*KAPI\b.*$/gi, '')
+      .replace(/\bNO\s*[:.]?\s*\S+/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const url = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=tr&limit=1&q=${encodeURIComponent(
-      queryParts.join(', ')
-    )}`;
-    const res = await fetch(url, {
-      headers: { 'Accept-Language': 'tr' },
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
+    const queriesToTry = [
+      [cleanAddr, effectiveDistrict, effectiveCity, 'Türkiye'].filter(Boolean).join(', '),
+      [cust.name, effectiveDistrict, effectiveCity, 'Türkiye'].filter(Boolean).join(', '),
+    ];
 
-    if (!res.ok) return null;
-    const arr = await res.json();
-    if (Array.isArray(arr) && arr.length > 0) {
-      const lat = Number(arr[0].lat);
-      const lon = Number(arr[0].lon);
-      if (Number.isFinite(lat) && Number.isFinite(lon)) {
-        // Yanlış şehre sıçramayı önle: Rut şehri belli ise 180 km'den uzaktaki alakasız eşleşmeyi reddet
-        if (routeCityMatch) {
-          const distFromRegion = calculateDistanceMeters(
-            routeCityMatch.latitude,
-            routeCityMatch.longitude,
-            lat,
-            lon
-          );
-          if (distFromRegion > 180000) {
-            return null;
+    for (const q of queriesToTry) {
+      if (!q) continue;
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        // Eğer bölge çapası belliyse viewbox ile o ilin çevresine (~65 km) kilitle!
+        const viewboxParam = anchor
+          ? `&viewbox=${(anchor.longitude - 0.65).toFixed(4)},${(
+              anchor.latitude + 0.55
+            ).toFixed(4)},${(anchor.longitude + 0.65).toFixed(4)},${(
+              anchor.latitude - 0.55
+            ).toFixed(4)}&bounded=1`
+          : '';
+        const url = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=tr&limit=1&q=${encodeURIComponent(
+          q
+        )}${viewboxParam}`;
+        const res = await fetch(url, {
+          headers: { 'Accept-Language': 'tr' },
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timer));
+
+        if (res.ok) {
+          const arr = await res.json();
+          if (Array.isArray(arr) && arr.length > 0) {
+            const lat = Number(arr[0].lat);
+            const lon = Number(arr[0].lon);
+            if (Number.isFinite(lat) && Number.isFinite(lon)) {
+              if (!anchor || calculateDistanceMeters(anchor.latitude, anchor.longitude, lat, lon) <= 85000) {
+                writeGeocodeCache(key, lat, lon);
+                return { latitude: lat, longitude: lon };
+              }
+            }
           }
         }
-        writeGeocodeCacheEntry(key, lat, lon, effectiveCity || params.district);
-        return { latitude: lat, longitude: lon };
+      } catch {
+        // ignore network timeout
       }
     }
-  } catch {
-    // çevrimdışı veya zaman aşımı durumunda sessizce geç
+  }
+
+  if (anchor) {
+    return { latitude: anchor.latitude, longitude: anchor.longitude };
   }
   return null;
 }
 
 /**
- * Harita üzerinden veya arama kutusundan şehir / ilçe / mahalle / adres araması yapar.
+ * Plasiyerin gerçek canlı konumundan başlayarak YALNIZCA ziyaret başlatılan (aktif) cariler arasında
+ * gerçek karayolu sürüş rotasını (OSRM) çeker. Çevrimdışıysa noktaları sırayla bağlar.
  */
-export async function searchLocationByQuery(
-  query: string
-): Promise<Array<{ name: string; latitude: number; longitude: number }>> {
-  const q = String(query || '').trim();
-  if (!q) return [];
+export async function fetchRealDrivingRoute(
+  points: Array<[number, number]>
+): Promise<DrivingRouteResult | null> {
+  if (points.length < 2) return null;
 
-  const results: Array<{ name: string; latitude: number; longitude: number }> = [];
-  const localMatch = resolveTurkishCoordsFromText(q);
-  if (localMatch) {
-    results.push({
-      name: `${localMatch.matchedLabel} Merkez`,
-      latitude: localMatch.latitude,
-      longitude: localMatch.longitude,
-    });
+  let straightMeters = 0;
+  for (let i = 1; i < points.length; i++) {
+    straightMeters += calculateDistanceMeters(
+      points[i - 1][0],
+      points[i - 1][1],
+      points[i][0],
+      points[i][1]
+    );
   }
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const url = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=tr&limit=5&q=${encodeURIComponent(
-      q
-    )}`;
-    const res = await fetch(url, {
-      headers: { 'Accept-Language': 'tr' },
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data)) {
-        for (const item of data) {
-          const lat = Number(item.lat);
-          const lon = Number(item.lon);
-          if (Number.isFinite(lat) && Number.isFinite(lon)) {
-            results.push({
-              name: String(item.display_name || q)
-                .split(',')
-                .slice(0, 3)
-                .join(', '),
-              latitude: lat,
-              longitude: lon,
-            });
-          }
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    try {
+      const coordStr = points
+        .slice(0, 20)
+        .map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)}`)
+        .join(';');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(
+        `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson`,
+        { signal: controller.signal }
+      ).finally(() => clearTimeout(timer));
+
+      if (res.ok) {
+        const data = await res.json();
+        const route = data?.routes?.[0];
+        const geoCoords = route?.geometry?.coordinates;
+        if (Array.isArray(geoCoords) && geoCoords.length >= 2) {
+          return {
+            coordinates: geoCoords.map((c: [number, number]) => [c[1], c[0]]),
+            distanceMeters: Math.round(Number(route.distance || straightMeters)),
+            durationSeconds: Math.round(Number(route.duration || straightMeters / 11)),
+          };
         }
       }
+    } catch {
+      // Çevrimdışıysa kuş uçuşu çizgiye düş
     }
-  } catch {
-    // ignore offline error
   }
 
-  return results;
+  return {
+    coordinates: points,
+    distanceMeters: straightMeters,
+    durationSeconds: Math.round(straightMeters / 11),
+  };
 }
 
 /**
- * Günlük rut ziyaretlerini plasiyerin başlangıç konumuna en yakın olandan başlayarak optimize eder
- * (En Yakın Komşu / Greedy TSP) ve toplam tahmini rota mesafesini hesaplar.
+ * Ziyaret başlatılmış (in_progress) carileri plasiyerin gerçek canlı konumuna en yakından uzağa sıralar.
  */
-export function sortVisitsByProximity(
-  visits: VisitRecord[],
-  customerMap: Map<string, Customer>,
+export function sortActiveVisitsByProximity(
+  inProgressVisits: VisitRecord[],
+  coordsByCustomerId: Map<string, { latitude: number; longitude: number }>,
   currentLat: number,
-  currentLon: number,
-  routeName?: string
+  currentLon: number
 ): { sorted: VisitRecord[]; totalDistanceMeters: number } {
-  const completed = visits.filter((v) => v.status === 'completed' || v.status === 'skipped');
-  const activeAndPending = visits.filter((v) => v.status !== 'completed' && v.status !== 'skipped');
-
-  const resolvedCoordsByVisit = new Map<VisitRecord, { lat: number; lon: number }>();
-  for (const v of activeAndPending) {
-    const cust = customerMap.get(v.customerId);
-    const resolved = resolveCustomerCoordinates(
-      cust || {
-        id: v.customerId,
-        code: v.customerCode,
-        name: v.customerName,
-        address: v.customerAddress,
-      },
-      {
-        routeName: routeName || v.erpRouteName,
-        cardCode: v.cardCode,
-        extraName: v.extraName,
-      }
-    );
-    resolvedCoordsByVisit.set(v, { lat: resolved.latitude, lon: resolved.longitude });
-  }
-
-  const sortedPending: VisitRecord[] = [];
-  const pool = [...activeAndPending];
+  const sorted: VisitRecord[] = [];
+  const pool = [...inProgressVisits];
   let curLat = currentLat;
   let curLon = currentLon;
   let totalDistanceMeters = 0;
@@ -726,9 +599,9 @@ export function sortVisitsByProximity(
     let minDistance = Infinity;
 
     for (let i = 0; i < pool.length; i++) {
-      const pt = resolvedCoordsByVisit.get(pool[i]);
+      const pt = coordsByCustomerId.get(pool[i].customerId);
       if (pt) {
-        const d = calculateDistanceMeters(curLat, curLon, pt.lat, pt.lon);
+        const d = calculateDistanceMeters(curLat, curLon, pt.latitude, pt.longitude);
         if (d < minDistance) {
           minDistance = d;
           bestIndex = i;
@@ -737,149 +610,24 @@ export function sortVisitsByProximity(
     }
 
     const nextVisit = pool.splice(bestIndex, 1)[0];
-    sortedPending.push(nextVisit);
-    const nextPt = resolvedCoordsByVisit.get(nextVisit);
+    sorted.push(nextVisit);
+    const nextPt = coordsByCustomerId.get(nextVisit.customerId);
     if (nextPt) {
       if (Number.isFinite(minDistance)) {
         totalDistanceMeters += minDistance;
       }
-      curLat = nextPt.lat;
-      curLon = nextPt.lon;
+      curLat = nextPt.latitude;
+      curLon = nextPt.longitude;
     }
   }
 
-  return {
-    sorted: [...sortedPending, ...completed],
-    totalDistanceMeters,
-  };
+  return { sorted, totalDistanceMeters };
 }
 
 /**
- * Seçili ERP12 Rutunun gerçek bölgesini/merkezini çözer (Örn: "KARS" rutu seçiliyse Kars Merkez).
- * Böylece HTTP bağlantıda donanım GPS'i kapalı olsa bile yanlışlıkla Erzurum gösterilmez!
+ * Son alınan gerçek canlı GPS konumunu (maks 30 dk taze) okur / kaydeder.
  */
-export function resolveActiveRouteLocation(
-  activeRoute: ErpRouteDefinition | null | undefined,
-  customerMap?: Map<string, Customer>,
-  issuer?: { city?: string; district?: string; address?: string } | null,
-  customers?: Customer[]
-): { latitude: number; longitude: number; label: string } {
-  if (activeRoute) {
-    // 1. Önce rut adından (örn: "KARS", "İZMİR", "OLTU") doğrudan bölge eşleşmesi var mı bak
-    const fromRouteName = resolveTurkishCoordsFromText(activeRoute.routeName);
-
-    // 2. Duraklarda gerçek koordinatlı (ENLEM/BOYLAM veya önbellekli) duraklar varsa onların ağırlık merkezini al
-    if (activeRoute.stops.length > 0) {
-      let realLatSum = 0;
-      let realLonSum = 0;
-      let realCount = 0;
-
-      for (const st of activeRoute.stops) {
-        const cust = customerMap?.get(st.customerId);
-        const lat = st.latitude ?? cust?.latitude;
-        const lon = st.longitude ?? cust?.longitude;
-        if (lat && lon && Math.abs(lat) > 1 && Math.abs(lon) > 1) {
-          realLatSum += lat;
-          realLonSum += lon;
-          realCount++;
-        }
-      }
-
-      if (realCount > 0) {
-        return {
-          latitude: Number((realLatSum / realCount).toFixed(6)),
-          longitude: Number((realLonSum / realCount).toFixed(6)),
-          label: `${activeRoute.routeName} Rut Bölgesi`,
-        };
-      }
-
-      if (fromRouteName) {
-        return {
-          latitude: fromRouteName.latitude,
-          longitude: fromRouteName.longitude,
-          label: `${activeRoute.routeName} Merkez`,
-        };
-      }
-
-      // Durakların ilçe/kart kodu/adres bilgilerinden en baskın bölgeyi bul
-      for (const st of activeRoute.stops.slice(0, 20)) {
-        const fromStop = resolveTurkishCoordsFromText(
-          st.district,
-          st.city,
-          st.cardCode,
-          st.customerCode,
-          st.address
-        );
-        if (fromStop) {
-          return {
-            latitude: fromStop.latitude,
-            longitude: fromStop.longitude,
-            label: `${fromStop.matchedLabel} (${activeRoute.routeName})`,
-          };
-        }
-      }
-    } else if (fromRouteName) {
-      return {
-        latitude: fromRouteName.latitude,
-        longitude: fromRouteName.longitude,
-        label: `${activeRoute.routeName} Merkez`,
-      };
-    }
-  }
-
-  return resolveFirmDefaultLocation(issuer, customers);
-}
-
-export function resolveFirmDefaultLocation(
-  issuer?: { city?: string; district?: string; address?: string } | null,
-  customers?: Customer[]
-): { latitude: number; longitude: number; label: string } {
-  const fromIssuer = resolveTurkishCoordsFromText(
-    issuer?.district,
-    issuer?.city,
-    issuer?.address
-  );
-  if (fromIssuer) {
-    const label =
-      [issuer?.district, issuer?.city].filter(Boolean).join(' / ') || fromIssuer.matchedLabel;
-    return {
-      latitude: fromIssuer.latitude,
-      longitude: fromIssuer.longitude,
-      label,
-    };
-  }
-
-  if (Array.isArray(customers) && customers.length > 0) {
-    for (const c of customers.slice(0, 15)) {
-      if (c.latitude && c.longitude) {
-        return {
-          latitude: c.latitude,
-          longitude: c.longitude,
-          label: c.district || c.city || c.name,
-        };
-      }
-      const fromCust = resolveTurkishCoordsFromText(c.regionCode, c.district, c.code, c.city);
-      if (fromCust) {
-        return {
-          latitude: fromCust.latitude,
-          longitude: fromCust.longitude,
-          label: c.district || c.city || 'Saha Bölgesi',
-        };
-      }
-    }
-  }
-
-  return {
-    latitude: 39.9055,
-    longitude: 41.2658,
-    label: 'Erzurum Merkez',
-  };
-}
-
-/**
- * Kaydedilmiş son geçerli GPS / Manuel konumu okur (6 saate kadar geçerli).
- */
-export function getSavedGpsFix(maxAgeMs = 6 * 60 * 60 * 1000): SavedGpsFix | null {
+export function getSavedLiveGpsFix(maxAgeMs = 30 * 60 * 1000): SavedGpsFix | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(SAVED_GPS_FIX_KEY);
@@ -899,7 +647,7 @@ export function getSavedGpsFix(maxAgeMs = 6 * 60 * 60 * 1000): SavedGpsFix | nul
   return null;
 }
 
-export function saveGpsFixLocal(fix: SavedGpsFix): void {
+export function saveLiveGpsFix(fix: SavedGpsFix): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(SAVED_GPS_FIX_KEY, JSON.stringify(fix));
@@ -908,75 +656,12 @@ export function saveGpsFixLocal(fix: SavedGpsFix): void {
   }
 }
 
-export function clearSavedGpsFixLocal(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.removeItem(SAVED_GPS_FIX_KEY);
-  } catch {
-    // ignore
-  }
-}
-
-/**
- * HTTP bağlantılarda cihazın yaklaşık ağ/IP konumunu sessizce sorgular.
- */
-export async function fetchApproxNetworkLocation(): Promise<{
-  latitude: number;
-  longitude: number;
-  city?: string;
-} | null> {
-  if (typeof window === 'undefined' || !navigator.onLine) return null;
-
-  // 1. Önce doğrudan tarayıcıdan HTTPS GeoJS / ipwho.is dene (Mobil veri kullanıcısının gerçek baz istasyonu/ISP IP'sini görür)
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch('https://get.geojs.io/v1/ip/geo.json', {
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
-    if (res.ok) {
-      const d = await res.json();
-      const lat = Number(d?.latitude);
-      const lon = Number(d?.longitude);
-      if (Number.isFinite(lat) && Number.isFinite(lon)) {
-        return {
-          latitude: lat,
-          longitude: lon,
-          city: String(d.city || d.region || '').trim() || undefined,
-        };
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  // 2. Yedek: Kendi sunucumuz üzerinden IP çözümleme
-  try {
-    const res = await fetch('/api/client-geo');
-    if (res.ok) {
-      const d = await res.json();
-      if (d?.success && Number.isFinite(Number(d.latitude)) && Number.isFinite(Number(d.longitude))) {
-        return {
-          latitude: Number(d.latitude),
-          longitude: Number(d.longitude),
-          city: d.city || undefined,
-        };
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  return null;
-}
-
 /**
  * HTTP sunucu (örn. http://81.213.219.69:4000) üzerinde çalışan uygulamada
- * güvenli HTTPS köprüsü (https://plasiyer.vercel.app/konum-al.html) üzerinden
- * cihazın gerçek donanım uydu GPS koordinatını tek tıkla alır!
+ * güvenli HTTPS köprüsü üzerinden cihazın gerçek uydu GPS konumunu alır ve canlı akışı başlatır.
  */
-export function requestSatelliteGpsViaHttpsBridge(
-  onSuccess: (fix: SavedGpsFix) => void,
+export function requestLiveGpsViaHttpsBridge(
+  onUpdate: (fix: SavedGpsFix) => void,
   onError?: (msg: string) => void
 ): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -988,7 +673,8 @@ export function requestSatelliteGpsViaHttpsBridge(
     sid
   )}&origin=${encodeURIComponent(currentOrigin)}&ret=${encodeURIComponent(returnUrl)}`;
 
-  let resolved = false;
+  let gotFirstFix = false;
+  let lastTimestamp = 0;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1004,20 +690,23 @@ export function requestSatelliteGpsViaHttpsBridge(
     }
   };
 
-  const handleResolved = (lat: number, lon: number, acc: number) => {
-    if (resolved) return;
-    resolved = true;
-    cleanup();
+  const applyFix = (lat: number, lon: number, acc: number, ts?: number) => {
+    const fixTs = ts || Date.now();
+    if (fixTs <= lastTimestamp) return;
+    lastTimestamp = fixTs;
+    gotFirstFix = true;
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
     const fix: SavedGpsFix = {
       latitude: lat,
       longitude: lon,
       accuracy: acc || 15,
-      timestamp: Date.now(),
-      source: 'bridge',
-      label: 'Canlı Uydu GPS',
+      timestamp: fixTs,
     };
-    saveGpsFixLocal(fix);
-    onSuccess(fix);
+    saveLiveGpsFix(fix);
+    onUpdate(fix);
   };
 
   const onMessage = (ev: MessageEvent) => {
@@ -1028,7 +717,7 @@ export function requestSatelliteGpsViaHttpsBridge(
     const lon = Number(data.longitude);
     const acc = Number(data.accuracy || 15);
     if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      handleResolved(lat, lon, acc);
+      applyFix(lat, lon, acc, Number(data.timestamp) || Date.now());
     }
   };
 
@@ -1037,18 +726,15 @@ export function requestSatelliteGpsViaHttpsBridge(
   const popup = window.open(
     bridgeUrl,
     'PlasiyerGpsBridge',
-    'width=420,height=520,menubar=no,toolbar=no,location=no,status=no'
+    'width=420,height=500,menubar=no,toolbar=no,location=no,status=no'
   );
 
   if (!popup) {
-    // Popup engellendiyse veya tam ekran mobil WebView ise doğrudan aynı sekmede açıp geri döndür
     window.location.href = bridgeUrl;
     return cleanup;
   }
 
-  // Yedek Kanal: window.opener izolasyonu olan mobil tarayıcılar için hem yerel sunucudan hem buluttan /api/gps-relay yokla
   pollTimer = setInterval(async () => {
-    if (resolved) return;
     const endpoints = [
       `/api/gps-relay?sid=${encodeURIComponent(sid)}`,
       `${CLOUD_HTTPS_ORIGIN}/api/gps-relay?sid=${encodeURIComponent(sid)}`,
@@ -1060,11 +746,17 @@ export function requestSatelliteGpsViaHttpsBridge(
           const d = await r.json();
           if (d?.found && Number.isFinite(Number(d.latitude)) && Number.isFinite(Number(d.longitude))) {
             try {
-              popup.close();
+              if (!gotFirstFix) popup.close();
             } catch {
               // ignore
             }
-            handleResolved(Number(d.latitude), Number(d.longitude), Number(d.accuracy || 15));
+            applyFix(
+              Number(d.latitude),
+              Number(d.longitude),
+              Number(d.accuracy || 15),
+              Number(d.timestamp) || Date.now()
+            );
+            cleanup();
             return;
           }
         }
@@ -1072,49 +764,16 @@ export function requestSatelliteGpsViaHttpsBridge(
         // ignore
       }
     }
-  }, 1000);
+  }, 900);
 
   timeoutTimer = setTimeout(() => {
-    if (!resolved) {
+    if (!gotFirstFix) {
       cleanup();
       if (onError) {
-        onError('Uydu GPS yanıt süresi doldu. Haritaya dokunarak da konum seçebilirsiniz.');
+        onError('Canlı GPS konumu alınamadı. Lütfen konum izninin açık olduğundan emin olun.');
       }
     }
-  }, 45000);
+  }, 40000);
 
   return cleanup;
 }
-
-export const SIMULATED_LOCATIONS = [
-  {
-    name: 'Kars Merkez (Saha Başlangıç)',
-    latitude: 40.6013,
-    longitude: 43.0975,
-  },
-  {
-    name: 'Erzurum Yakutiye Merkez',
-    latitude: 39.9055,
-    longitude: 41.2658,
-  },
-  {
-    name: 'Erzurum Palandöken Bölgesi',
-    latitude: 39.8828,
-    longitude: 41.2722,
-  },
-  {
-    name: 'Erzurum Aziziye / Ilıca Bölgesi',
-    latitude: 39.9472,
-    longitude: 41.1086,
-  },
-  {
-    name: 'Erzurum Oltu / Kuzey Rut Bölgesi',
-    latitude: 40.5404,
-    longitude: 41.9963,
-  },
-  {
-    name: 'İzmir Merkez Bölgesi',
-    latitude: 38.4237,
-    longitude: 27.1428,
-  },
-];
