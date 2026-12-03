@@ -24,6 +24,10 @@ import {
   ImagePlus,
   CheckCircle2,
   FileCheck2,
+  ArrowRight,
+  ArrowLeft,
+  ScanBarcode,
+  Maximize2,
 } from 'lucide-react';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
@@ -42,6 +46,7 @@ import {
   printQuoteDocument,
 } from '../utils/quoteExport';
 import { QuotePreviewModal } from './QuotePreviewModal';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   findProductByScannedBarcode,
   registerHardwareBarcodeInterceptor,
@@ -138,6 +143,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   };
 
   const [activeModalTab, setActiveModalTab] = useState<'editor' | 'saved'>(initialTab);
+  const [editorStep, setEditorStep] = useState<1 | 2>(1);
   const [editingQuoteId, setEditingQuoteId] = useState<number | undefined>(undefined);
   const [createdAtIso, setCreatedAtIso] = useState<string>('');
 
@@ -164,7 +170,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
 
   // Bölüm 3: Ürün / Hizmet Kalemleri
   const [showVat, setShowVat] = useState<boolean>(true);
-  const [items, setItems] = useState<QuoteItem[]>(() => [createEmptyQuoteItem(1)]);
+  const [items, setItems] = useState<QuoteItem[]>([]);
   // Kullanıcının o an yazdığı metin kutularında virgül/nokta silinmesin diye ham draft tutucu
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
 
@@ -175,10 +181,11 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   const [extraNote, setExtraNote] = useState<string>('');
   const [preparedBy, setPreparedBy] = useState<string>(() => getDefaultPreparedBy());
 
-  // Alt Pencereler (Kayıtlı Cariler, Kayıtlı Ürünler, Canlı A4 Önizleme)
+  // Alt Pencereler (Kayıtlı Cariler, Kayıtlı Ürünler, Barkod Okuyucu, Canlı A4 Önizleme)
   const [isCustPickerOpen, setIsCustPickerOpen] = useState(false);
   const [custSearch, setCustSearch] = useState('');
   const [isProdPickerOpen, setIsProdPickerOpen] = useState(false);
+  const [isBarcodeScannerOpen, setIsBarcodeScannerOpen] = useState(false);
   const [prodSearch, setProdSearch] = useState('');
   const [pickerQtyDrafts, setPickerQtyDrafts] = useState<Record<string, string>>({});
   const [previewQuote, setPreviewQuote] = useState<QuoteRecord | null>(null);
@@ -214,6 +221,12 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     setCustomerTaxInfo(taxParts.join(' - '));
   };
 
+  const scrollEditorToTop = () => {
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+    }
+  };
+
   const loadQuoteIntoEditor = (q: QuoteRecord) => {
     setEditingQuoteId(q.id);
     setCreatedAtIso(q.createdAt || new Date().toISOString());
@@ -231,11 +244,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     setValidityDate(q.validityDate || '');
     setCurrency(q.currency || 'TRY');
     setShowVat(q.showVat !== false);
-    setItems(
-      q.items && q.items.length > 0
-        ? q.items.map((it) => ({ ...it }))
-        : [createEmptyQuoteItem(1)]
-    );
+    setItems(q.items && q.items.length > 0 ? q.items.map((it) => ({ ...it })) : []);
     setPriceDrafts({});
     setClauses(
       q.clauses && q.clauses.length > 0
@@ -244,8 +253,10 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     );
     setExtraNote(q.extraNote || '');
     setPreparedBy(q.preparedBy ?? '');
+    setEditorStep(1);
     setActiveModalTab('editor');
     preloadQuoteImages(companyLogo, q.items);
+    setTimeout(scrollEditorToTop, 30);
   };
 
   const resetForNewQuote = async (cust?: Customer | null) => {
@@ -271,11 +282,15 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     setValidityDate(addDaysIso(7));
     setCurrency('TRY');
     setShowVat(true);
-    setItems([createEmptyQuoteItem(1)]);
+    setItems([]);
     setPriceDrafts({});
+    setPickerQtyDrafts({});
+    setProdSearch('');
     setClauses(quoteService.getClauseTemplates(companyCode));
     setExtraNote('');
     setPreparedBy(getDefaultPreparedBy());
+    setEditorStep(1);
+    setTimeout(scrollEditorToTop, 30);
   };
 
   useEffect(() => {
@@ -477,10 +492,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   };
 
   const removeQuoteItemById = (itemId: string) => {
-    setItems((prev) => {
-      const filtered = prev.filter((x) => x.id !== itemId);
-      return filtered.length > 0 ? filtered : [createEmptyQuoteItem(1)];
-    });
+    setItems((prev) => prev.filter((x) => x.id !== itemId));
   };
 
   const clearPickerQtyDraft = (prodId: string) => {
@@ -645,14 +657,29 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     };
   };
 
-  const validateBeforeSave = (): boolean => {
-    if (!customerName.trim()) {
-      showToast('Lütfen Cari / Müşteri Ünvanı seçin veya yazın.');
-      return false;
+  const namedItemsCount = items.filter((it) => it.productName.trim().length > 0).length;
+
+  const goToStep = (targetStep: 1 | 2) => {
+    if (targetStep === 2 && namedItemsCount === 0) {
+      showToast('Devam etmek için lütfen önce en az 1 ürün seçin veya ürün adı yazın.');
+      return;
     }
+    setEditorStep(targetStep);
+    setTimeout(scrollEditorToTop, 20);
+  };
+
+  const validateBeforeSave = (): boolean => {
     const hasNamedItem = items.some((it) => it.productName.trim().length > 0);
     if (!hasNamedItem) {
-      showToast('Lütfen en az 1 ürün veya hizmet kalemi girin.');
+      setEditorStep(1);
+      setTimeout(scrollEditorToTop, 20);
+      showToast('Lütfen önce en az 1 ürün veya hizmet kalemi seçin.');
+      return false;
+    }
+    if (!customerName.trim()) {
+      setEditorStep(2);
+      setTimeout(scrollEditorToTop, 20);
+      showToast('Lütfen Cari / Müşteri Ünvanı seçin veya yazın.');
       return false;
     }
     return true;
@@ -792,6 +819,81 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* 2 ADIMLI İLERLEME ÇUBUĞU (1. ÜRÜN SEÇİMİ -> 2. MÜŞTERİ, TEKLİF & BELGE ALTI) */}
+        {activeModalTab === 'editor' && (
+          <div className="shrink-0 bg-slate-50/90 dark:bg-slate-900/75 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => goToStep(1)}
+                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition min-w-0 ${
+                  editorStep === 1
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                    : 'bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 ${
+                      editorStep === 1
+                        ? 'bg-white text-emerald-700'
+                        : namedItemsCount > 0
+                          ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {editorStep === 2 && namedItemsCount > 0 ? '✓' : '1'}
+                  </span>
+                  <span className="text-xs font-extrabold truncate">Ürün Seçimi</span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                    editorStep === 1
+                      ? 'bg-white/20 text-white'
+                      : namedItemsCount > 0
+                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {namedItemsCount} Kalem
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => goToStep(2)}
+                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition min-w-0 ${
+                  editorStep === 2
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                    : 'bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 ${
+                      editorStep === 2
+                        ? 'bg-white text-sky-700'
+                        : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    2
+                  </span>
+                  <span className="text-xs font-extrabold truncate">
+                    Müşteri & Teklif Detayı
+                  </span>
+                </div>
+                {customerName.trim() && (
+                  <CheckCircle2
+                    className={`w-4 h-4 shrink-0 ${
+                      editorStep === 2 ? 'text-white' : 'text-sky-500'
+                    }`}
+                  />
+                )}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* BİLDİRİM BANNER */}
         {toastMsg && (
@@ -964,10 +1066,759 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                 ))
               )}
             </div>
-          ) : (
-            /* TEKLİF HAZIRLAMA & DÜZELTME FORMU (GÖRSEL 2, 3, 4, 5) */
+          ) : editorStep === 1 ? (
+            /* ADIM 1: ÖNCE ÜRÜN / HİZMET SEÇİMİ VE KALEM DÜZENLEME */
             <>
-              {/* BÖLÜM 1: MÜŞTERİ / CARİ SEÇİMİ (GÖRSEL-2) */}
+              {/* 1A: KAYITLI ÜRÜNLERDEN HIZLI SEÇ & BARKOD OKUT */}
+              <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Package className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight min-w-0">
+                      KAYITLI ÜRÜNLERDEN SEÇ ({allProducts.length})
+                    </h3>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap max-w-full">
+                    <button
+                      type="button"
+                      onClick={() => setIsBarcodeScannerOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
+                    >
+                      <ScanBarcode className="w-3.5 h-3.5 shrink-0" />
+                      <span>Barkod Okut</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsProdPickerOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition active:scale-95"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Tam Ekran Liste</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setItems((prev) => [...prev, createEmptyQuoteItem(prev.length + 1)])
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-xs font-bold transition active:scale-95"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Manuel Satır Ekle</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Hızlı Arama / Barkod Kutusu */}
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    enterKeyHint="search"
+                    data-no-autoscroll="true"
+                    value={prodSearch}
+                    onChange={(e) => setProdSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && prodSearch.trim().length >= 3) {
+                        const exact = findProductByScannedBarcode(
+                          allProducts,
+                          prodSearch.trim()
+                        );
+                        if (exact) {
+                          e.preventDefault();
+                          soundNotification.playBarcodeBeep();
+                          handleAddCatalogProduct(exact);
+                          setProdSearch('');
+                        }
+                      }
+                    }}
+                    placeholder="Ürün adı, stok kodu veya barkod okutun/arayın..."
+                    className="w-full min-w-0 max-w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  {prodSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setProdSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Hızlı Seçilebilir Katalog Listesi */}
+                {allProducts.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Kayıtlı katalog ürünü bulunamadı. Sağ üstteki <strong>Manuel Satır Ekle</strong> butonuyla özel kalem ekleyebilirsiniz.
+                  </div>
+                ) : filteredProducts.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Aramanızla eşleşen ürün bulunamadı.
+                  </div>
+                ) : (
+                  <div className="max-h-[34dvh] sm:max-h-64 overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredProducts.slice(0, 40).map((p) => {
+                      const pImg = p.image
+                        ? p.image.startsWith('data:')
+                          ? p.image
+                          : resolveMediaAssetUrl(p.image) || p.image
+                        : undefined;
+                      const pPrice = calculateCustomerPrice(p, selectedCustObj);
+                      const existingItem = findQuoteItemForProduct(p);
+                      const qtyDraft = pickerQtyDrafts[p.id];
+
+                      return (
+                        <div
+                          key={p.id}
+                          className={`px-3 py-2.5 flex items-center justify-between gap-2.5 transition ${
+                            existingItem
+                              ? 'bg-emerald-50/70 dark:bg-emerald-500/10'
+                              : 'hover:bg-emerald-50/40 dark:hover:bg-emerald-500/5'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden shrink-0">
+                              {pImg ? (
+                                <img src={pImg} alt={p.name} className="w-full h-full object-contain" />
+                              ) : (
+                                <Package className="w-4 h-4 text-slate-300" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                                {p.name}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {p.code} • KDV %{p.vatRate ?? 20} • {p.unit || 'Adet'}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                            <div className="text-right">
+                              <span className="text-xs sm:text-sm font-extrabold text-emerald-600 dark:text-emerald-400 block">
+                                {formatQuoteMoney(pPrice.customerPrice, 'TRY')}
+                              </span>
+                              <span className="text-[10px] text-slate-400">KDV Dahil</span>
+                            </div>
+
+                            {existingItem ? (
+                              <div className="inline-flex items-center rounded-xl border-2 border-emerald-500 dark:border-emerald-500/70 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    clearPickerQtyDraft(p.id);
+                                    if (existingItem.quantity <= 1) {
+                                      removeQuoteItemById(existingItem.id);
+                                    } else {
+                                      updateItemField(existingItem.id, {
+                                        quantity: Number((existingItem.quantity - 1).toFixed(4)),
+                                      });
+                                    }
+                                  }}
+                                  className="w-7 h-8 sm:w-8 flex items-center justify-center bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-extrabold transition active:scale-95"
+                                  title={existingItem.quantity <= 1 ? 'Tekliften Çıkar' : 'Azalt (-)'}
+                                >
+                                  {existingItem.quantity <= 1 ? (
+                                    <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                                  ) : (
+                                    <Minus className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  data-no-autoscroll="true"
+                                  value={
+                                    qtyDraft !== undefined
+                                      ? qtyDraft
+                                      : String(existingItem.quantity)
+                                  }
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                                    setPickerQtyDrafts((prev) => ({ ...prev, [p.id]: raw }));
+                                    const parsed = parseFloat(raw.replace(',', '.'));
+                                    if (Number.isFinite(parsed) && parsed > 0) {
+                                      updateItemField(existingItem.id, {
+                                        quantity: Number(parsed.toFixed(4)),
+                                      });
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    const raw = pickerQtyDrafts[p.id];
+                                    clearPickerQtyDraft(p.id);
+                                    if (raw !== undefined) {
+                                      const parsed = parseFloat(raw.replace(',', '.'));
+                                      if (raw.trim() === '0' || (Number.isFinite(parsed) && parsed <= 0)) {
+                                        removeQuoteItemById(existingItem.id);
+                                      } else if (Number.isFinite(parsed) && parsed > 0) {
+                                        updateItemField(existingItem.id, {
+                                          quantity: Number(parsed.toFixed(4)),
+                                        });
+                                      }
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  className="w-11 sm:w-14 h-8 text-center text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white bg-transparent focus:outline-none focus:bg-emerald-50/50 dark:focus:bg-emerald-500/10"
+                                  aria-label="Miktar"
+                                />
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    clearPickerQtyDraft(p.id);
+                                    updateItemField(existingItem.id, {
+                                      quantity: Number((existingItem.quantity + 1).toFixed(4)),
+                                    });
+                                  }}
+                                  className="w-7 h-8 sm:w-8 flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold transition active:scale-95"
+                                  title="Artır (+)"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAddCatalogProduct(p)}
+                                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition active:scale-95"
+                              >
+                                + Ekle
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* 1B: SEÇİLEN TEKLİF KALEMLERİ VE FİYAT / GÖRSEL DÜZENLEME */}
+              <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-6 shadow-2xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileCheck2 className="w-5 h-5 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight min-w-0">
+                      SEÇİLEN ÜRÜN / HİZMET KALEMLERİ ({calc.items.length} KALEM)
+                    </h3>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap max-w-full">
+                    <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                      <button
+                        type="button"
+                        onClick={() => setDesignMode('priced')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                          designMode === 'priced'
+                            ? 'bg-sky-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        💰 Fiyatlı
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDesignMode('unpriced')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                          designMode === 'unpriced'
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        📋 Fiyatsız
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setItems((prev) => [...prev, createEmptyQuoteItem(prev.length + 1)])
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition active:scale-95"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Yeni Satır Ekle</span>
+                    </button>
+                  </div>
+                </div>
+
+                {calc.items.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-6 text-center space-y-2">
+                    <Package className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                    <p className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200">
+                      Henüz teklife ürün eklenmedi.
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Yukarıdaki listeden <strong>+ Ekle</strong> ile ürün seçin, barkod okutun veya katalog dışı kalem için <strong>Yeni Satır Ekle</strong> butonuna tıklayın.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3 min-w-0">
+                    {calc.items.map((item, idx) => {
+                      const resolvedThumb = item.image
+                        ? item.image.startsWith('data:')
+                          ? item.image
+                          : resolveMediaAssetUrl(item.image) || item.image
+                        : undefined;
+
+                      const exclDraft = priceDrafts[`${item.id}:excl`];
+                      const inclDraft = priceDrafts[`${item.id}:incl`];
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="w-full max-w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/50 p-3 sm:p-4 space-y-3"
+                        >
+                          <div className="flex flex-col md:flex-row gap-3.5 sm:gap-4 min-w-0">
+                            {/* Sol: Ürün Görseli + Kamera / Galeri */}
+                            <div className="shrink-0 flex flex-row md:flex-col items-center gap-2 flex-wrap">
+                              <div className="w-20 h-20 sm:w-24 sm:h-24 shrink-0 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-col items-center justify-center overflow-hidden relative">
+                                {resolvedThumb ? (
+                                  <>
+                                    <img
+                                      src={resolvedThumb}
+                                      alt={item.productName}
+                                      className="w-full h-full object-contain p-1"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => updateItemField(item.id, { image: undefined })}
+                                      className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/70 text-white flex items-center justify-center text-[10px]"
+                                      title="Görseli Kaldır"
+                                    >
+                                      ×
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ImageIcon className="w-6 h-6 text-slate-300 dark:text-slate-600 mb-1" />
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      Ürün Görseli
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-500/30 bg-sky-50/80 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[11px] font-bold hover:bg-sky-100 transition">
+                                  <Camera className="w-3 h-3 shrink-0" />
+                                  <span>Kamera</span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    capture="environment"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      handleItemImageUpload(item.id, e.target.files?.[0]);
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                                <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-purple-200 dark:border-purple-500/30 bg-purple-50/80 dark:bg-purple-500/10 text-purple-700 dark:text-purple-300 text-[11px] font-bold hover:bg-purple-100 transition">
+                                  <ImageIcon className="w-3 h-3 shrink-0" />
+                                  <span>Galeri</span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      handleItemImageUpload(item.id, e.target.files?.[0]);
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+
+                            {/* Sağ: Stok Kodu, Ürün Adı, Açıklama ve Fiyat Girdileri */}
+                            <div className="flex-1 min-w-0 space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                                <div className="sm:col-span-3 min-w-0">
+                                  <div className="flex items-center justify-between gap-2 mb-1">
+                                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                                      #{idx + 1} STOK KODU
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeQuoteItemById(item.id)}
+                                      className="sm:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-rose-500 bg-rose-50 dark:bg-rose-500/15"
+                                      title="Satırı Sil"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Sil</span>
+                                    </button>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    data-no-autoscroll="true"
+                                    value={item.productCode}
+                                    onChange={(e) =>
+                                      updateItemField(item.id, { productCode: e.target.value })
+                                    }
+                                    placeholder="URN-001"
+                                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                  />
+                                </div>
+
+                                <div className="sm:col-span-8 min-w-0">
+                                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">
+                                    ÜRÜN / HİZMET ADI *
+                                  </label>
+                                  <input
+                                    type="text"
+                                    data-no-autoscroll="true"
+                                    value={item.productName}
+                                    onChange={(e) =>
+                                      updateItemField(item.id, { productName: e.target.value })
+                                    }
+                                    placeholder="Ürün veya hizmet adını yazınız..."
+                                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                  />
+                                </div>
+
+                                <div className="hidden sm:flex sm:col-span-1 justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => removeQuoteItemById(item.id)}
+                                    className="p-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition"
+                                    title="Satırı Sil"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <input
+                                type="text"
+                                data-no-autoscroll="true"
+                                value={item.description || ''}
+                                onChange={(e) =>
+                                  updateItemField(item.id, { description: e.target.value })
+                                }
+                                placeholder="Ürün teknik özellikleri, marka/model veya satır açıklaması (İsteğe bağlı)..."
+                                className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                              />
+
+                              {/* Miktar, Birim, Birim Fiyat, KDV Dahil, İskonto %, KDV % */}
+                              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                                <div className="min-w-0">
+                                  <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
+                                    MİKTAR
+                                  </label>
+                                  <div className="flex items-center min-w-0 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden focus-within:ring-2 focus-within:ring-sky-500">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPriceDrafts((prev) => {
+                                          const next = { ...prev };
+                                          delete next[`${item.id}:qty`];
+                                          return next;
+                                        });
+                                        updateItemField(item.id, {
+                                          quantity: Math.max(
+                                            1,
+                                            Number((item.quantity - 1).toFixed(4))
+                                          ),
+                                        });
+                                      }}
+                                      className="shrink-0 px-2 py-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95"
+                                      title="Azalt (-)"
+                                    >
+                                      <Minus className="w-3 h-3" />
+                                    </button>
+                                    <input
+                                      type="text"
+                                      inputMode="decimal"
+                                      data-no-autoscroll="true"
+                                      value={
+                                        priceDrafts[`${item.id}:qty`] !== undefined
+                                          ? priceDrafts[`${item.id}:qty`]
+                                          : String(item.quantity)
+                                      }
+                                      onFocus={(e) => e.currentTarget.select()}
+                                      onChange={(e) => {
+                                        const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                                        setPriceDrafts((prev) => ({
+                                          ...prev,
+                                          [`${item.id}:qty`]: raw,
+                                        }));
+                                        const parsed = parseFloat(raw.replace(',', '.'));
+                                        if (Number.isFinite(parsed) && parsed > 0) {
+                                          updateItemField(item.id, {
+                                            quantity: Number(parsed.toFixed(4)),
+                                          });
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        setPriceDrafts((prev) => {
+                                          const next = { ...prev };
+                                          delete next[`${item.id}:qty`];
+                                          return next;
+                                        });
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') e.currentTarget.blur();
+                                      }}
+                                      className="w-full min-w-0 max-w-full py-2 text-xs font-extrabold text-center text-slate-900 dark:text-white bg-transparent focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPriceDrafts((prev) => {
+                                          const next = { ...prev };
+                                          delete next[`${item.id}:qty`];
+                                          return next;
+                                        });
+                                        updateItemField(item.id, {
+                                          quantity: Number((item.quantity + 1).toFixed(4)),
+                                        });
+                                      }}
+                                      className="shrink-0 px-2 py-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95"
+                                      title="Artır (+)"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="min-w-0">
+                                  <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
+                                    BİRİM
+                                  </label>
+                                  <select
+                                    value={item.unit || 'Adet'}
+                                    onChange={(e) =>
+                                      updateItemField(item.id, { unit: e.target.value })
+                                    }
+                                    className="w-full min-w-0 max-w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                  >
+                                    {UNIT_OPTIONS.map((u) => (
+                                      <option key={u} value={u}>
+                                        {u}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                {designMode === 'priced' && (
+                                  <>
+                                    <div className="min-w-0">
+                                      <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
+                                        BİRİM FİYAT ({currencySymbol})
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="any"
+                                        data-no-autoscroll="true"
+                                        value={
+                                          exclDraft !== undefined
+                                            ? exclDraft
+                                            : Number(item.unitPriceExclVat.toFixed(2))
+                                        }
+                                        onChange={(e) => handleExclPriceChange(item, e.target.value)}
+                                        onBlur={() => clearItemDraft(item.id)}
+                                        className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-right text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                      />
+                                    </div>
+
+                                    <div className="min-w-0">
+                                      <label className="block text-[10px] font-extrabold uppercase text-emerald-600 dark:text-emerald-400 mb-1 truncate">
+                                        KDV DAHİL ({currencySymbol})
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="any"
+                                        data-no-autoscroll="true"
+                                        value={
+                                          inclDraft !== undefined
+                                            ? inclDraft
+                                            : Number(item.unitPriceInclVat.toFixed(2))
+                                        }
+                                        onChange={(e) => handleInclPriceChange(item, e.target.value)}
+                                        onBlur={() => clearItemDraft(item.id)}
+                                        className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-extrabold text-right text-emerald-700 dark:text-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                      />
+                                    </div>
+
+                                    <div className="min-w-0">
+                                      <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
+                                        İSKONTO %
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max="99.9"
+                                        step="any"
+                                        data-no-autoscroll="true"
+                                        value={item.discountPercent || 0}
+                                        onChange={(e) =>
+                                          updateItemField(item.id, {
+                                            discountPercent: Math.max(
+                                              0,
+                                              Math.min(99.9, Number(e.target.value) || 0)
+                                            ),
+                                          })
+                                        }
+                                        className="w-full min-w-0 max-w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-center text-rose-600 dark:text-rose-400 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                      />
+                                    </div>
+
+                                    <div className="min-w-0">
+                                      <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
+                                        KDV %
+                                      </label>
+                                      <select
+                                        value={item.vatRate ?? 20}
+                                        onChange={(e) => {
+                                          clearItemDraft(item.id);
+                                          updateItemField(item.id, {
+                                            vatRate: Number(e.target.value),
+                                          });
+                                        }}
+                                        className="w-full min-w-0 max-w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                                      >
+                                        {VAT_OPTIONS.map((v) => (
+                                          <option key={v} value={v}>
+                                            %{v}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+
+                              {/* Satır Alt Çubuğu: Kataloğa Kaydet & Satır Tutarı */}
+                              <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveItemToCatalog(item)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-500/30 bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition"
+                                >
+                                  <Save className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Ürünü Kataloğa Kaydet</span>
+                                </button>
+
+                                {designMode === 'priced' && (
+                                  <div className="text-xs text-slate-500 dark:text-slate-400 min-w-0">
+                                    Satır Tutarı:{' '}
+                                    <span className="font-extrabold text-slate-900 dark:text-white text-sm">
+                                      {formatQuoteMoney(item.lineSubtotalExclVat, currency)}
+                                    </span>{' '}
+                                    {showVat && (
+                                      <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                                        (KDV Dahil: {formatQuoteMoney(item.lineTotalInclVat, currency)})
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Alt Özet & KDV Seçeneği */}
+                {designMode === 'priced' && calc.items.length > 0 && (
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowVat((prev) => !prev)}
+                      className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 text-left"
+                    >
+                      {showVat ? (
+                        <CheckSquare className="w-5 h-5 shrink-0 text-sky-600 dark:text-sky-400" />
+                      ) : (
+                        <Square className="w-5 h-5 shrink-0 text-slate-400" />
+                      )}
+                      <span>Teklifte KDV Hesaplansın ve Gösterilsin</span>
+                    </button>
+
+                    <div className="w-full sm:w-auto max-w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 px-3.5 sm:px-5 py-3.5 flex flex-wrap items-center justify-between sm:justify-start gap-3 sm:gap-5">
+                      <div className="min-w-0">
+                        <span className="block text-[11px] font-bold text-slate-400">
+                          Ara Toplam
+                        </span>
+                        <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                          {formatQuoteMoney(calc.subtotal, currency)}
+                        </span>
+                      </div>
+                      {showVat && (
+                        <div className="min-w-0">
+                          <span className="block text-[11px] font-bold text-slate-400">
+                            KDV Toplamı
+                          </span>
+                          <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                            {formatQuoteMoney(calc.totalVat, currency)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="sm:pl-4 sm:border-l border-slate-200 dark:border-slate-700 min-w-0">
+                        <span className="block text-[11px] font-extrabold text-sky-600 dark:text-sky-400 uppercase">
+                          GENEL TOPLAM
+                        </span>
+                        <span className="text-base sm:text-xl font-black text-slate-900 dark:text-white">
+                          {formatQuoteMoney(
+                            showVat ? calc.grandTotal : calc.subtotal,
+                            currency
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
+            </>
+          ) : (
+            /* ADIM 2: 1. MÜŞTERİ / CARİ SEÇİMİ -> 2. TEKLİF BİLGİLERİ & TASARIM -> 3. BELGE ALTI YAZI SEÇİMİ */
+            <>
+              {/* Seçilen Ürünler Özeti & Adım 1'e Hızlı Geri Dönüş Kartı */}
+              <div className="w-full max-w-full overflow-hidden rounded-2xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <Package className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-extrabold text-emerald-900 dark:text-emerald-200 truncate">
+                      {namedItemsCount} Kalem Ürün Seçildi
+                      {designMode === 'priced'
+                        ? ` • ${formatQuoteMoney(
+                            showVat ? calc.grandTotal : calc.subtotal,
+                            currency
+                          )}`
+                        : ' • Fiyatsız Liste'}
+                    </div>
+                    <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 truncate">
+                      Şimdi müşteri, teklif bilgileri ve belge altı koşullarını tamamlayıp kaydedebilirsiniz.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => goToStep(1)}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold hover:bg-emerald-100/60 transition active:scale-95"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span>Ürünleri Düzenle</span>
+                </button>
+              </div>
+
+              {/* 1. MÜŞTERİ / CARİ SEÇİMİ */}
               <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-6 shadow-2xs space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1061,7 +1912,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                 </div>
               </section>
 
-              {/* BÖLÜM 2: TEKLİF BİLGİLERİ, TASARIM FORMATI VE FİRMA LOGOSU (GÖRSEL-3) */}
+              {/* 2. TEKLİF BİLGİLERİ, TASARIM FORMATI VE AÇIKLAMA */}
               <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-6 shadow-2xs space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-center gap-2 pt-1 min-w-0">
@@ -1211,474 +2062,13 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                 </div>
               </section>
 
-              {/* BÖLÜM 3: ÜRÜN / HİZMET KALEMLERİ VE GÖRSELLERİ (GÖRSEL-4) */}
-              <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-6 shadow-2xs space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Package className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight min-w-0">
-                      3. ÜRÜN / HİZMET KALEMLERİ VE GÖRSELLERİ ({calc.items.length} KALEM)
-                    </h3>
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap max-w-full">
-                    <button
-                      type="button"
-                      onClick={() => setIsProdPickerOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition active:scale-95 max-w-full"
-                    >
-                      <Package className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Kayıtlı Ürünlerden Seç ({allProducts.length})</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setItems((prev) => [...prev, createEmptyQuoteItem(prev.length + 1)])
-                      }
-                      className="inline-flex items-center gap-1 px-3 py-2 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition active:scale-95"
-                    >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
-                      <span>Yeni Satır Ekle</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-3 min-w-0">
-                  {calc.items.map((item, idx) => {
-                    const resolvedThumb = item.image
-                      ? item.image.startsWith('data:')
-                        ? item.image
-                        : resolveMediaAssetUrl(item.image) || item.image
-                      : undefined;
-
-                    const exclDraft = priceDrafts[`${item.id}:excl`];
-                    const inclDraft = priceDrafts[`${item.id}:incl`];
-
-                    return (
-                      <div
-                        key={item.id}
-                        className="w-full max-w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/50 p-3 sm:p-4 space-y-3"
-                      >
-                        <div className="flex flex-col md:flex-row gap-3.5 sm:gap-4 min-w-0">
-                          {/* Sol: Ürün Görseli + Kamera / Galeri */}
-                          <div className="shrink-0 flex flex-row md:flex-col items-center gap-2 flex-wrap">
-                            <div className="w-20 h-20 sm:w-24 sm:h-24 shrink-0 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-col items-center justify-center overflow-hidden relative">
-                              {resolvedThumb ? (
-                                <>
-                                  <img
-                                    src={resolvedThumb}
-                                    alt={item.productName}
-                                    className="w-full h-full object-contain p-1"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => updateItemField(item.id, { image: undefined })}
-                                    className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/70 text-white flex items-center justify-center text-[10px]"
-                                    title="Görseli Kaldır"
-                                  >
-                                    ×
-                                  </button>
-                                </>
-                              ) : (
-                                <>
-                                  <ImageIcon className="w-6 h-6 text-slate-300 dark:text-slate-600 mb-1" />
-                                  <span className="text-[10px] font-semibold text-slate-400">
-                                    Ürün Görseli
-                                  </span>
-                                </>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-500/30 bg-sky-50/80 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[11px] font-bold hover:bg-sky-100 transition">
-                                <Camera className="w-3 h-3 shrink-0" />
-                                <span>Kamera</span>
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  capture="environment"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    handleItemImageUpload(item.id, e.target.files?.[0]);
-                                    e.target.value = '';
-                                  }}
-                                />
-                              </label>
-                              <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-purple-200 dark:border-purple-500/30 bg-purple-50/80 dark:bg-purple-500/10 text-purple-700 dark:text-purple-300 text-[11px] font-bold hover:bg-purple-100 transition">
-                                <ImageIcon className="w-3 h-3 shrink-0" />
-                                <span>Galeri</span>
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    handleItemImageUpload(item.id, e.target.files?.[0]);
-                                    e.target.value = '';
-                                  }}
-                                />
-                              </label>
-                            </div>
-                          </div>
-
-                          {/* Sağ: Stok Kodu, Ürün Adı, Açıklama ve Fiyat Girdileri */}
-                          <div className="flex-1 min-w-0 space-y-2.5">
-                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                              <div className="sm:col-span-3 min-w-0">
-                                <div className="flex items-center justify-between gap-2 mb-1">
-                                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                                    #{idx + 1} STOK KODU
-                                  </label>
-                                  {items.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setItems((prev) => prev.filter((x) => x.id !== item.id))
-                                      }
-                                      className="sm:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-rose-500 bg-rose-50 dark:bg-rose-500/15"
-                                      title="Satırı Sil"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                      <span>Sil</span>
-                                    </button>
-                                  )}
-                                </div>
-                                <input
-                                  type="text"
-                                  data-no-autoscroll="true"
-                                  value={item.productCode}
-                                  onChange={(e) =>
-                                    updateItemField(item.id, { productCode: e.target.value })
-                                  }
-                                  placeholder="URN-001"
-                                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                                />
-                              </div>
-
-                              <div className="sm:col-span-8 min-w-0">
-                                <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">
-                                  ÜRÜN / HİZMET ADI *
-                                </label>
-                                <input
-                                  type="text"
-                                  data-no-autoscroll="true"
-                                  value={item.productName}
-                                  onChange={(e) =>
-                                    updateItemField(item.id, { productName: e.target.value })
-                                  }
-                                  placeholder="Ürün veya hizmet adını yazınız..."
-                                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                                />
-                              </div>
-
-                              <div className="hidden sm:flex sm:col-span-1 justify-end">
-                                {items.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setItems((prev) => prev.filter((x) => x.id !== item.id))
-                                    }
-                                    className="p-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition"
-                                    title="Satırı Sil"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            <input
-                              type="text"
-                              data-no-autoscroll="true"
-                              value={item.description || ''}
-                              onChange={(e) =>
-                                updateItemField(item.id, { description: e.target.value })
-                              }
-                              placeholder="Ürün teknik özellikleri, marka/model veya satır açıklaması (İsteğe bağlı)..."
-                              className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                            />
-
-                            {/* Miktar, Birim, Birim Fiyat, KDV Dahil, İskonto %, KDV % */}
-                            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-                              <div className="min-w-0">
-                                <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
-                                  MİKTAR
-                                </label>
-                                <div className="flex items-center min-w-0 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden focus-within:ring-2 focus-within:ring-sky-500">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPriceDrafts((prev) => {
-                                        const next = { ...prev };
-                                        delete next[`${item.id}:qty`];
-                                        return next;
-                                      });
-                                      updateItemField(item.id, {
-                                        quantity: Math.max(
-                                          1,
-                                          Number((item.quantity - 1).toFixed(4))
-                                        ),
-                                      });
-                                    }}
-                                    className="shrink-0 px-2 py-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95"
-                                    title="Azalt (-)"
-                                  >
-                                    <Minus className="w-3 h-3" />
-                                  </button>
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    data-no-autoscroll="true"
-                                    value={
-                                      priceDrafts[`${item.id}:qty`] !== undefined
-                                        ? priceDrafts[`${item.id}:qty`]
-                                        : String(item.quantity)
-                                    }
-                                    onFocus={(e) => e.currentTarget.select()}
-                                    onChange={(e) => {
-                                      const raw = e.target.value.replace(/[^0-9.,]/g, '');
-                                      setPriceDrafts((prev) => ({
-                                        ...prev,
-                                        [`${item.id}:qty`]: raw,
-                                      }));
-                                      const parsed = parseFloat(raw.replace(',', '.'));
-                                      if (Number.isFinite(parsed) && parsed > 0) {
-                                        updateItemField(item.id, {
-                                          quantity: Number(parsed.toFixed(4)),
-                                        });
-                                      }
-                                    }}
-                                    onBlur={() => {
-                                      setPriceDrafts((prev) => {
-                                        const next = { ...prev };
-                                        delete next[`${item.id}:qty`];
-                                        return next;
-                                      });
-                                    }}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') e.currentTarget.blur();
-                                    }}
-                                    className="w-full min-w-0 max-w-full py-2 text-xs font-extrabold text-center text-slate-900 dark:text-white bg-transparent focus:outline-none"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPriceDrafts((prev) => {
-                                        const next = { ...prev };
-                                        delete next[`${item.id}:qty`];
-                                        return next;
-                                      });
-                                      updateItemField(item.id, {
-                                        quantity: Number((item.quantity + 1).toFixed(4)),
-                                      });
-                                    }}
-                                    className="shrink-0 px-2 py-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95"
-                                    title="Artır (+)"
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </div>
-
-                              <div className="min-w-0">
-                                <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
-                                  BİRİM
-                                </label>
-                                <select
-                                  value={item.unit || 'Adet'}
-                                  onChange={(e) =>
-                                    updateItemField(item.id, { unit: e.target.value })
-                                  }
-                                  className="w-full min-w-0 max-w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                                >
-                                  {UNIT_OPTIONS.map((u) => (
-                                    <option key={u} value={u}>
-                                      {u}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              {designMode === 'priced' && (
-                                <>
-                                  <div className="min-w-0">
-                                    <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
-                                      BİRİM FİYAT ({currencySymbol})
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="any"
-                                      data-no-autoscroll="true"
-                                      value={
-                                        exclDraft !== undefined
-                                          ? exclDraft
-                                          : Number(item.unitPriceExclVat.toFixed(2))
-                                      }
-                                      onChange={(e) => handleExclPriceChange(item, e.target.value)}
-                                      onBlur={() => clearItemDraft(item.id)}
-                                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-right text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                                    />
-                                  </div>
-
-                                  <div className="min-w-0">
-                                    <label className="block text-[10px] font-extrabold uppercase text-emerald-600 dark:text-emerald-400 mb-1 truncate">
-                                      KDV DAHİL ({currencySymbol})
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="any"
-                                      data-no-autoscroll="true"
-                                      value={
-                                        inclDraft !== undefined
-                                          ? inclDraft
-                                          : Number(item.unitPriceInclVat.toFixed(2))
-                                      }
-                                      onChange={(e) => handleInclPriceChange(item, e.target.value)}
-                                      onBlur={() => clearItemDraft(item.id)}
-                                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-extrabold text-right text-emerald-700 dark:text-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                                    />
-                                  </div>
-
-                                  <div className="min-w-0">
-                                    <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
-                                      İSKONTO %
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      max="99.9"
-                                      step="any"
-                                      data-no-autoscroll="true"
-                                      value={item.discountPercent || 0}
-                                      onChange={(e) =>
-                                        updateItemField(item.id, {
-                                          discountPercent: Math.max(
-                                            0,
-                                            Math.min(99.9, Number(e.target.value) || 0)
-                                          ),
-                                        })
-                                      }
-                                      className="w-full min-w-0 max-w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-center text-rose-600 dark:text-rose-400 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                                    />
-                                  </div>
-
-                                  <div className="min-w-0">
-                                    <label className="block text-[10px] font-extrabold uppercase text-slate-400 mb-1 truncate">
-                                      KDV %
-                                    </label>
-                                    <select
-                                      value={item.vatRate ?? 20}
-                                      onChange={(e) => {
-                                        clearItemDraft(item.id);
-                                        updateItemField(item.id, {
-                                          vatRate: Number(e.target.value),
-                                        });
-                                      }}
-                                      className="w-full min-w-0 max-w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                                    >
-                                      {VAT_OPTIONS.map((v) => (
-                                        <option key={v} value={v}>
-                                          %{v}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                </>
-                              )}
-                            </div>
-
-                            {/* Satır Alt Çubuğu: Kataloğa Kaydet & Satır Tutarı */}
-                            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleSaveItemToCatalog(item)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-500/30 bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition"
-                              >
-                                <Save className="w-3.5 h-3.5 shrink-0" />
-                                <span>Ürünü Kataloğa Kaydet</span>
-                              </button>
-
-                              {designMode === 'priced' && (
-                                <div className="text-xs text-slate-500 dark:text-slate-400 min-w-0">
-                                  Satır Tutarı:{' '}
-                                  <span className="font-extrabold text-slate-900 dark:text-white text-sm">
-                                    {formatQuoteMoney(item.lineSubtotalExclVat, currency)}
-                                  </span>{' '}
-                                  {showVat && (
-                                    <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                                      (KDV Dahil: {formatQuoteMoney(item.lineTotalInclVat, currency)})
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Bölüm 3 Alt Özet & KDV Seçeneği */}
-                {designMode === 'priced' && (
-                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => setShowVat((prev) => !prev)}
-                      className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 text-left"
-                    >
-                      {showVat ? (
-                        <CheckSquare className="w-5 h-5 shrink-0 text-sky-600 dark:text-sky-400" />
-                      ) : (
-                        <Square className="w-5 h-5 shrink-0 text-slate-400" />
-                      )}
-                      <span>Teklifte KDV Hesaplansın ve Gösterilsin</span>
-                    </button>
-
-                    <div className="w-full sm:w-auto max-w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 px-3.5 sm:px-5 py-3.5 flex flex-wrap items-center justify-between sm:justify-start gap-3 sm:gap-5">
-                      <div className="min-w-0">
-                        <span className="block text-[11px] font-bold text-slate-400">
-                          Ara Toplam
-                        </span>
-                        <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
-                          {formatQuoteMoney(calc.subtotal, currency)}
-                        </span>
-                      </div>
-                      {showVat && (
-                        <div className="min-w-0">
-                          <span className="block text-[11px] font-bold text-slate-400">
-                            KDV Toplamı
-                          </span>
-                          <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
-                            {formatQuoteMoney(calc.totalVat, currency)}
-                          </span>
-                        </div>
-                      )}
-                      <div className="sm:pl-4 sm:border-l border-slate-200 dark:border-slate-700 min-w-0">
-                        <span className="block text-[11px] font-extrabold text-sky-600 dark:text-sky-400 uppercase">
-                          GENEL TOPLAM
-                        </span>
-                        <span className="text-base sm:text-xl font-black text-slate-900 dark:text-white">
-                          {formatQuoteMoney(
-                            showVat ? calc.grandTotal : calc.subtotal,
-                            currency
-                          )}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </section>
-
-              {/* BÖLÜM 4: BELGE ALTI YAZI SEÇİMİ VE HAZIRLAYAN YETKİLİ (GÖRSEL-5) */}
+              {/* 3. BELGE ALTI YAZI SEÇİMİ VE HAZIRLAYAN YETKİLİ */}
               <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-6 shadow-2xs space-y-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 min-w-0">
                     <ListChecks className="w-5 h-5 shrink-0 text-indigo-600 dark:text-indigo-400" />
                     <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight min-w-0">
-                      4. BELGE ALTI YAZI SEÇİMİ (ÖDEME KOŞULLARI, TESLİMAT, TERMİN TARİHİ VB.)
+                      3. BELGE ALTI YAZI SEÇİMİ (ÖDEME KOŞULLARI, TESLİMAT, TERMİN TARİHİ VB.)
                     </h3>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -1801,44 +2191,90 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
           )}
         </div>
 
-        {/* ALT AKSİYON ÇUBUĞU: iPhone Home Indicator Güvenli Alan Uyumlu Tek Satır Düzen */}
+        {/* ALT AKSİYON ÇUBUĞU: ADIM 1 ("DEVAM ET") -> ADIM 2 ("KAYDET / PDF OLUŞTUR") */}
         {activeModalTab === 'editor' && (
           <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 sm:px-6 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.875rem)] sm:py-3.5 flex items-center justify-between gap-2 sm:gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                const rec = buildCurrentQuoteRecord();
-                printQuoteDocument(rec, companyIssuer, companyLogo, rec.designMode);
-              }}
-              className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
-            >
-              <Printer className="w-4 h-4 shrink-0" />
-              <span>Yazdır</span>
-            </button>
+            {editorStep === 1 ? (
+              <>
+                <div className="min-w-0 flex-1">
+                  <span className="block text-[11px] font-bold text-slate-400 truncate">
+                    {namedItemsCount > 0
+                      ? `${namedItemsCount} Kalem Ürün Seçildi`
+                      : 'Önce teklif kalemlerini seçiniz'}
+                  </span>
+                  <span className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate block">
+                    {namedItemsCount > 0
+                      ? designMode === 'priced'
+                        ? formatQuoteMoney(
+                            showVat ? calc.grandTotal : calc.subtotal,
+                            currency
+                          )
+                        : '📋 Fiyatsız Liste'
+                      : '0 Kalem'}
+                  </span>
+                </div>
 
-            <div className="flex items-center justify-end gap-2 sm:gap-2.5 flex-1 sm:flex-initial min-w-0">
-              <button
-                type="button"
-                disabled={isSaving}
-                onClick={handleSaveQuoteOnly}
-                className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-extrabold transition active:scale-95 disabled:opacity-60"
-              >
-                <Check className="w-4 h-4 shrink-0" />
-                <span className="truncate">
-                  {editingQuoteId ? 'Değişiklikleri Kaydet' : 'Teklifi Kaydet'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => goToStep(2)}
+                  className="shrink-0 inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-3 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-sky-600/20 transition active:scale-95"
+                >
+                  <span>Devam Et</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => goToStep(1)}
+                    className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
+                    title="Ürün Seçimine Geri Dön"
+                  >
+                    <ArrowLeft className="w-4 h-4 shrink-0" />
+                    <span>Ürünler</span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={isSaving}
-                onClick={handleCreateAndShowPdf}
-                className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 transition active:scale-95 disabled:opacity-60"
-              >
-                <FileCheck2 className="w-4 h-4 shrink-0" />
-                <span className="truncate">PDF Oluştur</span>
-              </button>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rec = buildCurrentQuoteRecord();
+                      printQuoteDocument(rec, companyIssuer, companyLogo, rec.designMode);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 p-2.5 sm:px-3.5 sm:py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
+                    title="Yazdır"
+                  >
+                    <Printer className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">Yazdır</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 sm:gap-2.5 flex-1 sm:flex-initial min-w-0">
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={handleSaveQuoteOnly}
+                    className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-extrabold transition active:scale-95 disabled:opacity-60"
+                  >
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {editingQuoteId ? 'Değişiklikleri Kaydet' : 'Teklifi Kaydet'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={handleCreateAndShowPdf}
+                    className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 transition active:scale-95 disabled:opacity-60"
+                  >
+                    <FileCheck2 className="w-4 h-4 shrink-0" />
+                    <span className="truncate">PDF Oluştur</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -2088,6 +2524,23 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
           </div>
         </div>
       )}
+
+      {/* KAMERA / EL TERMİNALİ BARKOD OKUYUCU MODALI (SADECE TEKLİFE EKLER) */}
+      <BarcodeScannerModal
+        isOpen={isBarcodeScannerOpen}
+        onClose={() => setIsBarcodeScannerOpen(false)}
+        selectOnly
+        onScan={(scannedCode, matchedProduct) => {
+          const found =
+            matchedProduct || findProductByScannedBarcode(allProducts, scannedCode);
+          if (found) {
+            handleAddCatalogProduct(found);
+            showToast(`"${found.name}" teklife eklendi.`);
+          } else {
+            showToast(`Barkod bulunamadı: ${scannedCode}`);
+          }
+        }}
+      />
 
       {/* CEP BANKACILIĞI HAZIR A4 PDF EKRANI (PAYLAŞ & İNDİR) */}
       <QuotePreviewModal
