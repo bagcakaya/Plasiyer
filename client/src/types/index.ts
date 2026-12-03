@@ -391,6 +391,32 @@ export type NoOrderReason =
   | 'rakip_urun_almis'
   | 'diger';
 
+export interface ErpRouteStop {
+  stopId: string;
+  routeOrder: number;
+  siraNo: number;
+  customerId: string;
+  customerCode: string;
+  customerName: string;
+  cardCode: string;
+  extraName?: string;
+  address?: string;
+  phone?: string;
+  latitude?: number;
+  longitude?: number;
+}
+
+export interface ErpRouteDefinition {
+  routeId: string;
+  siraNo: number;
+  routeName: string;
+  personelCariId?: string;
+  personelCariCode?: string;
+  personelName?: string;
+  repCode?: string;
+  stops: ErpRouteStop[];
+}
+
 export interface VisitRecord {
   id?: number;
   customerId: string;
@@ -401,7 +427,7 @@ export interface VisitRecord {
   customerAddress?: string;
   salesRepCode: string;
   visitDate: string; // YYYY-MM-DD
-  dayOfWeek: number; // 1: Pazartesi .. 6: Cumartesi
+  dayOfWeek: number; // 1: Pazartesi .. 6: Cumartesi (Geriye dönük uyumluluk)
   status: VisitStatus;
   checkInTime?: string; // ISO
   checkOutTime?: string; // ISO
@@ -422,6 +448,12 @@ export interface VisitRecord {
   isWithinGeofence?: boolean;
   geofenceStatus?: 'inside' | 'outside' | 'unknown';
   routeOrder?: number;
+  // ERP12 Ayarlar -> Araçta Satış -> Rut Bağlantısı
+  erpRouteId?: string;
+  erpRouteName?: string;
+  erpStopId?: string;
+  cardCode?: string;
+  extraName?: string;
 }
 
 // PAKET 4: ÇOKLU FİRMA & BAĞLANTI PROFİLLERİ

@@ -914,6 +914,41 @@ app.get('/api/customers', async (req, res) => {
   }
 });
 
+// 1.0B ERP12 TANIMLI PERSONEL RUTLARI (Ayarlar -> Araçta Satış -> Rut / CARI_ROOT & CARI_ROOT_CARI)
+app.get('/api/erp-routes', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ error: 'Yetkisiz erişim' });
+  }
+  const start = Date.now();
+  const activeCfg = sqlContext.getStore();
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const routes = await withFastCloudTimeout(
+      () => erpQueries.getErpRoutes(forceRefresh),
+      6500
+    );
+    if (sqlCloudMirror.isRemoteMirrorable(activeCfg) && Array.isArray(routes)) {
+      sqlCloudMirror.saveErpRoutes(activeCfg, routes).catch(() => {});
+    }
+    res.json({ success: true, routes });
+    console.log(
+      `⚡ [API] GET /api/erp-routes - ${routes.length} rut teslim edildi (${Date.now() - start}ms)`
+    );
+  } catch (err) {
+    if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
+      const mirroredRoutes = await sqlCloudMirror.getErpRoutes(activeCfg);
+      if (mirroredRoutes) {
+        console.log(
+          `☁️ [Bulut Köprüsü] GET /api/erp-routes - ${mirroredRoutes.length} rut teslim edildi`
+        );
+        return res.json({ success: true, routes: mirroredRoutes });
+      }
+    }
+    console.error('ERP12 Rut çekme hatası:', err.message);
+    res.status(500).json({ error: 'ERP12 rut tanımları alınamadı', detail: err.message });
+  }
+});
+
 // 1.1 CARİ HESAP EKSTRESİ GETİR (CANLI ERP12 HAREKETLERİ)
 app.get('/api/customers/:idOrCode/statement', async (req, res) => {
   if (!(await hasValidWriteAuthorization(req))) {

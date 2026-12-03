@@ -251,6 +251,26 @@ export const sqlCloudMirror = {
     return data.info;
   },
 
+  async saveErpRoutes(cfg, routes) {
+    const key = makeMirrorKey(cfg);
+    if (!key || !Array.isArray(routes)) return;
+    await putMirrorJson(key, 'erp-routes.json', {
+      authHash: makeAuthHash(cfg),
+      syncedAt: new Date().toISOString(),
+      items: routes,
+    });
+  },
+
+  async getErpRoutes(cfg) {
+    const key = makeMirrorKey(cfg);
+    if (!key) return null;
+    const data = await getMirrorJson(key, 'erp-routes.json');
+    if (!data || data.authHash !== makeAuthHash(cfg) || !Array.isArray(data.items)) {
+      return null;
+    }
+    return data.items;
+  },
+
   async saveProductImage(cfg, stokId, imgObj, productCode = '') {
     const key = makeMirrorKey(cfg);
     const sharedKey = makeSharedHostKey(cfg);

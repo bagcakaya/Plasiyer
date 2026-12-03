@@ -11,11 +11,21 @@ import { imageService } from './imageService.js';
 const memCache = {
   customers: new Map(),      // `${dbKey}::${rep}` -> { data, expiresAt }
   products: new Map(),       // `${dbKey}` -> { data, expiresAt }
+  erpRoutes: new Map(),      // `${dbKey}` -> { data, expiresAt }
   companyInfo: new Map(),    // `${dbKey}` -> { data, expiresAt }
   productImages: new Map(),  // `${dbKey}::${idOrCode}` -> { data, expiresAt }
   siblingDbs: new Map(),     // `${dbKey}` -> { data: string[], expiresAt }
   siblingImgMeta: new Map(), // `${hostPort}::${sibDb}` -> { byCode, byName, byId, expiresAt }
 };
+
+function parseOptionalCoordinate(rawVal, minVal, maxVal) {
+  if (rawVal === null || rawVal === undefined) return undefined;
+  const cleaned = String(rawVal).trim().replace(',', '.');
+  if (!cleaned) return undefined;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num === 0 || num < minVal || num > maxVal) return undefined;
+  return num;
+}
 
 function extractDbBasePrefix(dbName = '') {
   const clean = String(dbName || '').trim().toUpperCase();
@@ -373,6 +383,8 @@ export const erpQueries = {
         C.AD AS name,
         ISNULL(A.ADRES, '') AS address,
         ISNULL(A.TELEFON_CEP, ISNULL(A.TELEFON, '')) AS phone,
+        ISNULL(A.ENLEM, '') AS latitudeRaw,
+        ISNULL(A.BOYLAM, '') AS longitudeRaw,
         ISNULL(C.VERGI_DAIRESI, '') AS taxOffice,
         ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')) AS taxNumber,
         ISNULL(CAST(C.TEMSILCI AS varchar(50)), '0') AS salesRepCode,
@@ -492,6 +504,8 @@ export const erpQueries = {
       const codeStr = String(row.code || '').trim();
       const regionCode = extractCustomerRegionCode(codeStr, row.groupName, row.rootName);
       const assignedRepCodes = repByCariId.get(cid) || [];
+      const latitude = parseOptionalCoordinate(row.latitudeRaw, -90, 90);
+      const longitude = parseOptionalCoordinate(row.longitudeRaw, -180, 180);
       return {
         id: cid,
         code: codeStr,
@@ -509,12 +523,115 @@ export const erpQueries = {
         specialDiscount: safeDisc,
         riskLimit: Number(row.riskLimit || 0),
         balance: Number(row.balance || 0),
+        ...(latitude !== undefined && longitude !== undefined ? { latitude, longitude } : {}),
       };
     });
 
     // 30 saniye süreyle bellekte sakla
     memCache.customers.set(cacheKey, { data: result, expiresAt: Date.now() + 30000 });
     return result;
+  },
+
+  // 1.B ERP12 AYARLAR -> ARAÇTA SATIŞ -> RUT TANIMLARI (CARI_ROOT & CARI_ROOT_CARI)
+  async getErpRoutes(forceRefresh = false) {
+    const dbKey = getActiveDbKey();
+    const now = Date.now();
+    if (!forceRefresh) {
+      const cached = memCache.erpRoutes.get(dbKey);
+      if (cached && cached.expiresAt > now) {
+        return cached.data;
+      }
+    }
+
+    const [rootRows, stopRows] = await Promise.all([
+      executeJsonQuery(`
+        IF OBJECT_ID('dbo.CARI_ROOT', 'U') IS NOT NULL
+        BEGIN
+          SELECT
+            CR.ID AS routeId,
+            LTRIM(RTRIM(ISNULL(CR.AD, ''))) AS routeName,
+            ISNULL(CR.CARI, 0) AS personelCariId,
+            LTRIM(RTRIM(ISNULL(PC.KOD, ''))) AS personelCariCode,
+            LTRIM(RTRIM(ISNULL(PC.AD, ''))) AS personelName,
+            ISNULL(CAST(CP.PERSONEL_NO AS varchar(50)), '') AS repCode
+          FROM CARI_ROOT CR WITH(NOLOCK)
+          LEFT JOIN CARI PC WITH(NOLOCK) ON PC.ID = CR.CARI
+          LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = CR.CARI
+          ORDER BY CR.ID ASC
+        END
+      `).catch(() => []),
+      executeJsonQuery(`
+        IF OBJECT_ID('dbo.CARI_ROOT_CARI', 'U') IS NOT NULL
+        BEGIN
+          SELECT
+            CRC.ID AS stopId,
+            CRC.CARI_ROOT AS routeId,
+            ISNULL(CRC.SIRA, 0) AS siraNo,
+            CRC.CARI AS customerId,
+            LTRIM(RTRIM(ISNULL(C.KOD, ''))) AS customerCode,
+            LTRIM(RTRIM(ISNULL(C.AD, ''))) AS customerName,
+            LTRIM(RTRIM(ISNULL(CRC.KOD, ''))) AS cardCode,
+            LTRIM(RTRIM(ISNULL(CRC.EK_AD, ''))) AS extraName,
+            LTRIM(RTRIM(COALESCE(NULLIF(CA.ADRES, ''), ADEF.ADRES, ''))) AS address,
+            LTRIM(RTRIM(COALESCE(NULLIF(CA.TELEFON_CEP, ''), NULLIF(CA.TELEFON, ''), NULLIF(ADEF.TELEFON_CEP, ''), ADEF.TELEFON, ''))) AS phone,
+            LTRIM(RTRIM(COALESCE(NULLIF(CA.ENLEM, ''), ADEF.ENLEM, ''))) AS latitudeRaw,
+            LTRIM(RTRIM(COALESCE(NULLIF(CA.BOYLAM, ''), ADEF.BOYLAM, ''))) AS longitudeRaw
+          FROM CARI_ROOT_CARI CRC WITH(NOLOCK)
+          INNER JOIN CARI C WITH(NOLOCK) ON C.ID = CRC.CARI
+          LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.ID = CRC.BK_CARI_ADRES
+          LEFT JOIN CARI_ADRES ADEF WITH(NOLOCK) ON ADEF.CARI = C.ID AND ADEF.VARSAYILAN = 1
+          WHERE C.AKTIF = 1
+          ORDER BY
+            CRC.CARI_ROOT ASC,
+            CASE WHEN ISNULL(CRC.SIRA, 0) > 0 THEN 0 ELSE 1 END ASC,
+            ISNULL(CRC.SIRA, 0) ASC,
+            CRC.ID ASC
+        END
+      `).catch(() => []),
+    ]);
+
+    const stopsByRouteId = new Map();
+    if (Array.isArray(stopRows)) {
+      for (const s of stopRows) {
+        const rid = String(s.routeId || '').trim();
+        const cid = String(s.customerId || '').trim();
+        if (!rid || !cid) continue;
+        if (!stopsByRouteId.has(rid)) stopsByRouteId.set(rid, []);
+        const list = stopsByRouteId.get(rid);
+        const latitude = parseOptionalCoordinate(s.latitudeRaw, -90, 90);
+        const longitude = parseOptionalCoordinate(s.longitudeRaw, -180, 180);
+        list.push({
+          stopId: String(s.stopId || `${rid}-${list.length + 1}`),
+          routeOrder: list.length + 1,
+          siraNo: Number(s.siraNo || 0),
+          customerId: cid,
+          customerCode: String(s.customerCode || '').trim(),
+          customerName: String(s.customerName || '').trim(),
+          cardCode: String(s.cardCode || s.customerCode || '').trim(),
+          extraName: String(s.extraName || '').trim(),
+          address: String(s.address || '').trim(),
+          phone: String(s.phone || '').trim(),
+          ...(latitude !== undefined && longitude !== undefined ? { latitude, longitude } : {}),
+        });
+      }
+    }
+
+    const routes = (Array.isArray(rootRows) ? rootRows : []).map((r, idx) => {
+      const rid = String(r.routeId || '').trim();
+      return {
+        routeId: rid,
+        siraNo: idx + 1,
+        routeName: String(r.routeName || '').trim() || `RUT-${idx + 1}`,
+        personelCariId: r.personelCariId ? String(r.personelCariId).trim() : '',
+        personelCariCode: String(r.personelCariCode || '').trim(),
+        personelName: String(r.personelName || '').trim(),
+        repCode: String(r.repCode || '').trim(),
+        stops: stopsByRouteId.get(rid) || [],
+      };
+    });
+
+    memCache.erpRoutes.set(dbKey, { data: routes, expiresAt: Date.now() + 15000 });
+    return routes;
   },
 
   // 2. STOK KARTLARI, BARKODLAR, FİYATLAR VE MEVCUTLAR (TÜM ERP12 VERİTABANLARI İLE UYUMLU)
@@ -2098,6 +2215,8 @@ export const erpQueries = {
         C.AD AS name,
         ISNULL(A.ADRES, '') AS address,
         ISNULL(A.TELEFON_CEP, ISNULL(A.TELEFON, '')) AS phone,
+        ISNULL(A.ENLEM, '') AS latitudeRaw,
+        ISNULL(A.BOYLAM, '') AS longitudeRaw,
         ISNULL(C.VERGI_DAIRESI, '') AS taxOffice,
         ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')) AS taxNumber,
         ISNULL(B.BAKIYE, 0) AS balance

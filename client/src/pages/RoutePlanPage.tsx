@@ -1,14 +1,23 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
-import type { VisitRecord, Customer, NoOrderReason, GeoLocationState } from '../types';
+import type {
+  VisitRecord,
+  Customer,
+  NoOrderReason,
+  GeoLocationState,
+  ErpRouteDefinition,
+} from '../types';
 import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
+import { apiService } from '../services/apiService';
+import { formatFullName, plasiyerAuthService } from '../services/plasiyerAuthService';
 import { 
-  Navigation, Calendar, CheckCircle2, Clock, Play, Check, 
+  Navigation, CheckCircle2, Clock, Play, Check, 
   MapPin, Phone, ShoppingCart, Banknote, FileText, AlertTriangle, 
   X, RotateCcw, TrendingUp, Compass, Map as MapIcon, List, 
-  Sparkles, ShieldCheck, ShieldAlert, BatteryCharging, RefreshCw
+  Sparkles, ShieldCheck, ShieldAlert, BatteryCharging, RefreshCw,
+  Search, Route as RouteIcon, User
 } from 'lucide-react';
 import { CustomerStatementModal } from '../components/CustomerStatementModal';
 import { RouteMap } from '../components/RouteMap';
@@ -21,14 +30,20 @@ import {
   SIMULATED_LOCATIONS 
 } from '../services/geoService';
 
-const DAYS = [
-  { id: 1, name: 'Pazartesi', short: 'Pzt' },
-  { id: 2, name: 'Salı', short: 'Sal' },
-  { id: 3, name: 'Çarşamba', short: 'Çar' },
-  { id: 4, name: 'Perşembe', short: 'Per' },
-  { id: 5, name: 'Cuma', short: 'Cum' },
-  { id: 6, name: 'Cumartesi', short: 'Cmt' },
-];
+const toLocalIsoDate = (d: Date = new Date()): string => {
+  const yr = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${yr}-${mo}-${day}`;
+};
+
+const normalizePersonText = (val?: string | null): string =>
+  String(val || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLocaleUpperCase('tr-TR');
+
+const STOPS_INITIAL_LIMIT = 40;
 
 const REASON_LABELS: Record<NoOrderReason, string> = {
   stok_yeterli: 'Mevcut Stok Yeterli',
@@ -42,6 +57,7 @@ const REASON_LABELS: Record<NoOrderReason, string> = {
 
 export const RoutePlanPage: React.FC = () => {
   const { 
+    userRole,
     currentUser,
     isCompanyManager,
     companyIssuer,
@@ -54,9 +70,144 @@ export const RoutePlanPage: React.FC = () => {
     serverConfig
   } = useApp();
 
-  const today = new Date();
-  const currentDayOfWeek = today.getDay() === 0 ? 1 : Math.min(today.getDay(), 6);
-  const [selectedDay, setSelectedDay] = useState<number>(currentDayOfWeek);
+  const isManagerUser = isCompanyManager || userRole === 'admin';
+  const todayIso = toLocalIsoDate();
+  const todayDayNum = (() => {
+    const d = new Date().getDay();
+    return d === 0 ? 1 : Math.min(d, 6);
+  })();
+
+  // ERP12 Ayarlar -> Araçta Satış -> Rut Tanımları
+  const [allErpRoutes, setAllErpRoutes] = useState<ErpRouteDefinition[]>(() =>
+    apiService.getCachedErpRoutes(serverConfig)
+  );
+  const [isLoadingRoutes, setIsLoadingRoutes] = useState<boolean>(false);
+  const [selectedRouteId, setSelectedRouteId] = useState<string>('');
+  const [stopSearchTerm, setStopSearchTerm] = useState<string>('');
+  const [visibleStopLimit, setVisibleStopLimit] = useState<number>(STOPS_INITIAL_LIMIT);
+
+  const loadErpRoutes = useCallback(
+    async (forceRefresh = false) => {
+      setIsLoadingRoutes(true);
+      try {
+        const fetched = await apiService.fetchErpRoutes(serverConfig, forceRefresh);
+        setAllErpRoutes(fetched);
+      } finally {
+        setIsLoadingRoutes(false);
+      }
+    },
+    [serverConfig]
+  );
+
+  useEffect(() => {
+    loadErpRoutes(false);
+    const onRoutesUpdated = () => {
+      setAllErpRoutes(apiService.getCachedErpRoutes(serverConfig));
+    };
+    window.addEventListener('plasiyer-erp-routes-updated', onRoutesUpdated);
+    return () => window.removeEventListener('plasiyer-erp-routes-updated', onRoutesUpdated);
+  }, [loadErpRoutes, serverConfig]);
+
+  // Eski simüle Pzt-Cmt (erpRouteId olmayan) bekleyen sahte ziyaret kayıtlarını temizle
+  useEffect(() => {
+    db.visits
+      .filter((v) => !v.erpRouteId && v.status === 'pending')
+      .delete()
+      .catch(() => {});
+  }, []);
+
+  // Giriş yapan personele ait ERP12 Rutlarını eşleştir (Yönetici ise tüm personel rutlarını görebilir)
+  const matchedSelfAccount = useMemo(() => {
+    const cCode = (currentUser?.companyCode || serverConfig.companyCode || '').trim().toUpperCase();
+    const rCode = (currentUser?.salesRepCode || currentUser?.code || salesRep.code || '')
+      .trim()
+      .toUpperCase();
+    return plasiyerAuthService
+      .getLocalAccounts()
+      .find(
+        (a) =>
+          (!cCode || a.companyCode.toUpperCase() === cCode) &&
+          a.repCode.toUpperCase() === rCode
+      );
+  }, [currentUser, serverConfig.companyCode, salesRep.code]);
+
+  const doesRouteMatchLoggedInPersonnel = useCallback(
+    (route: ErpRouteDefinition): boolean => {
+      const userRepCode = (
+        currentUser?.salesRepCode ||
+        currentUser?.code ||
+        salesRep.code ||
+        ''
+      )
+        .trim()
+        .toUpperCase();
+      const userErpCariId = String(matchedSelfAccount?.erpCariId || '').trim();
+      const userErpCariCode = String(matchedSelfAccount?.erpCariCode || '')
+        .trim()
+        .toUpperCase();
+
+      const normSalesName = normalizePersonText(salesRep.name);
+      const normUserName = normalizePersonText(currentUser?.name);
+      const normAccName = matchedSelfAccount
+        ? normalizePersonText(formatFullName(matchedSelfAccount.firstName, matchedSelfAccount.lastName))
+        : '';
+
+      const rRepCode = String(route.repCode || '').trim().toUpperCase();
+      const rCariId = String(route.personelCariId || '').trim();
+      const rCariCode = String(route.personelCariCode || '').trim().toUpperCase();
+      const rPersonName = normalizePersonText(route.personelName);
+
+      if (rRepCode && userRepCode && rRepCode === userRepCode) return true;
+      if (rCariId && userErpCariId && rCariId === userErpCariId) return true;
+      if (
+        rCariCode &&
+        ((userErpCariCode && rCariCode === userErpCariCode) ||
+          (userRepCode && rCariCode === userRepCode))
+      ) {
+        return true;
+      }
+      if (
+        rPersonName &&
+        ((normSalesName && rPersonName === normSalesName) ||
+          (normUserName && rPersonName === normUserName) ||
+          (normAccName && rPersonName === normAccName))
+      ) {
+        return true;
+      }
+      return false;
+    },
+    [currentUser, salesRep.code, salesRep.name, matchedSelfAccount]
+  );
+
+  const visibleRoutes = useMemo(() => {
+    if (isManagerUser) {
+      // Yönetici tüm tanımlı ERP12 rutlarını görür; kendi adıyla eşleşen varsa en başa alır
+      return [...allErpRoutes].sort((a, b) => {
+        const aSelf = doesRouteMatchLoggedInPersonnel(a) ? 0 : 1;
+        const bSelf = doesRouteMatchLoggedInPersonnel(b) ? 0 : 1;
+        if (aSelf !== bSelf) return aSelf - bSelf;
+        return (a.siraNo || 0) - (b.siraNo || 0);
+      });
+    }
+    return allErpRoutes.filter((r) => doesRouteMatchLoggedInPersonnel(r));
+  }, [allErpRoutes, isManagerUser, doesRouteMatchLoggedInPersonnel]);
+
+  useEffect(() => {
+    if (visibleRoutes.length === 0) {
+      if (selectedRouteId !== '') setSelectedRouteId('');
+      return;
+    }
+    if (!visibleRoutes.some((r) => r.routeId === selectedRouteId)) {
+      setSelectedRouteId(visibleRoutes[0].routeId);
+      setVisibleStopLimit(STOPS_INITIAL_LIMIT);
+      setStopSearchTerm('');
+    }
+  }, [visibleRoutes, selectedRouteId]);
+
+  const activeRoute = useMemo(
+    () => visibleRoutes.find((r) => r.routeId === selectedRouteId) || visibleRoutes[0] || null,
+    [visibleRoutes, selectedRouteId]
+  );
 
   const rawCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
   const customers = useMemo(
@@ -281,61 +432,202 @@ export const RoutePlanPage: React.FC = () => {
     }
   };
 
-  // Canlı veriler (Dexie) - Plasiyerin sadece kendine tanımlı Rut Bölgelerindeki carileri göster
-  const rawVisits = useLiveQuery(
-    () => db.visits.where('dayOfWeek').equals(selectedDay).toArray(),
-    [selectedDay]
-  ) || [];
+  // Canlı veriler (Dexie) - ERP12'de personele tanımlı Rut (CARI_ROOT / CARI_ROOT_CARI) durakları
+  const rawTodayVisits =
+    useLiveQuery(
+      () => db.visits.where('visitDate').equals(todayIso).toArray(),
+      [todayIso]
+    ) || [];
 
   const customerMap = useMemo(() => {
     const m = new Map<string, Customer>();
+    rawCustomers.forEach((c) => m.set(c.id, c));
     customers.forEach((c) => m.set(c.id, c));
+
+    if (activeRoute) {
+      for (const stop of activeRoute.stops) {
+        const existing = m.get(stop.customerId);
+        if (existing) {
+          m.set(stop.customerId, {
+            ...existing,
+            address: stop.address || existing.address,
+            phone: stop.phone || existing.phone,
+            latitude: stop.latitude ?? existing.latitude,
+            longitude: stop.longitude ?? existing.longitude,
+          });
+        } else {
+          m.set(stop.customerId, {
+            id: stop.customerId,
+            code: stop.customerCode || stop.cardCode,
+            name: stop.customerName,
+            city: companyIssuer.city || 'Erzurum',
+            district: activeRoute.routeName || 'Merkez',
+            address: stop.address || '',
+            phone: stop.phone || '',
+            balance: 0,
+            riskLimit: 0,
+            salesRepCode: activeRoute.repCode || salesRep.code,
+            priceList: 1,
+            specialDiscount: 0,
+            latitude: stop.latitude,
+            longitude: stop.longitude,
+          });
+        }
+      }
+    }
     return m;
-  }, [customers]);
+  }, [rawCustomers, customers, activeRoute, companyIssuer.city, salesRep.code]);
 
-  const visits = useMemo(
-    () => rawVisits.filter((v) => customerMap.has(v.customerId)),
-    [rawVisits, customerMap]
-  );
-
-  // Eğer canlı ERP12 carileri yüklendiyse ve bu güne ait ziyaret planı henüz yerel tabloda yoksa,
-  // plasiyere tanımlı Rut Bölgesi carilerinden günlere dengeli şekilde otomatik rut oluştur
+  // Seçili ERP12 Rutunun duraklarını günün yerel ziyaret tablosuyla (Check-in / Check-out korunacak şekilde) eşitle
   useEffect(() => {
-    if (customers.length === 0 || visits.length > 0) return;
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const dayCustomers = customers
-      .filter((_, idx) => (idx % 6) + 1 === selectedDay)
-      .slice(0, 25);
-    if (dayCustomers.length === 0) return;
+    if (!activeRoute) return;
+    let cancelled = false;
 
-    const toSeed: VisitRecord[] = dayCustomers.map((c, idx) => ({
-      customerId: c.id,
-      customerCode: c.code,
-      customerName: c.name,
-      salesRepCode: salesRep.code,
+    const syncRouteStopsToVisits = async () => {
+      const existingAll = await db.visits
+        .where('visitDate')
+        .equals(todayIso)
+        .toArray();
+      if (cancelled) return;
+
+      const existingForRoute = existingAll.filter(
+        (v) => v.erpRouteId === activeRoute.routeId
+      );
+      const byStopKey = new Map<string, VisitRecord>();
+      for (const ex of existingForRoute) {
+        const key = ex.erpStopId || ex.customerId;
+        if (key && !byStopKey.has(key)) {
+          byStopKey.set(key, ex);
+        }
+      }
+
+      const validStopKeys = new Set<string>();
+      const toInsert: VisitRecord[] = [];
+
+      activeRoute.stops.forEach((stop, idx) => {
+        const stopKey = stop.stopId || stop.customerId;
+        validStopKeys.add(stopKey);
+        const found = byStopKey.get(stopKey);
+        if (!found) {
+          toInsert.push({
+            customerId: stop.customerId,
+            customerCode: stop.customerCode || stop.cardCode,
+            customerName: stop.customerName,
+            customerAddress: stop.address || undefined,
+            salesRepCode: activeRoute.repCode || salesRep.code,
+            visitDate: todayIso,
+            dayOfWeek: todayDayNum,
+            status: 'pending',
+            synced: true,
+            routeOrder: idx + 1,
+            erpRouteId: activeRoute.routeId,
+            erpRouteName: activeRoute.routeName,
+            erpStopId: stop.stopId,
+            cardCode: stop.cardCode || stop.customerCode,
+            extraName: stop.extraName || undefined,
+          });
+        } else if (
+          found.id &&
+          (found.customerName !== stop.customerName ||
+            (stop.address && found.customerAddress !== stop.address) ||
+            found.cardCode !== (stop.cardCode || stop.customerCode) ||
+            found.extraName !== (stop.extraName || undefined))
+        ) {
+          db.visits
+            .update(found.id, {
+              customerName: stop.customerName,
+              customerAddress: stop.address || found.customerAddress,
+              cardCode: stop.cardCode || stop.customerCode,
+              extraName: stop.extraName || undefined,
+              erpRouteName: activeRoute.routeName,
+            })
+            .catch(() => {});
+        }
+      });
+
+      // ERP12 Rut ekranından silinmiş durakların bekleyen (henüz ziyaret edilmemiş) kayıtlarını temizle
+      const staleIds = existingForRoute
+        .filter(
+          (ex) =>
+            ex.id &&
+            ex.status === 'pending' &&
+            !validStopKeys.has(ex.erpStopId || ex.customerId)
+        )
+        .map((ex) => ex.id as number);
+
+      if (staleIds.length > 0) {
+        await db.visits.bulkDelete(staleIds).catch(() => {});
+      }
+      if (toInsert.length > 0) {
+        await db.visits.bulkAdd(toInsert).catch(() => {});
+      }
+    };
+
+    syncRouteStopsToVisits().catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoute, todayIso, todayDayNum, salesRep.code]);
+
+  const visits = useMemo<VisitRecord[]>(() => {
+    if (!activeRoute) return [];
+    const persisted = rawTodayVisits
+      .filter((v) => v.erpRouteId === activeRoute.routeId)
+      .sort((a, b) => (a.routeOrder ?? 999999) - (b.routeOrder ?? 999999));
+
+    if (persisted.length > 0) return persisted;
+
+    // Dexie yazımı tamamlanana kadar ilk milisaniyede boş ekran yanıp sönmesini önle
+    return activeRoute.stops.map((stop, idx) => ({
+      customerId: stop.customerId,
+      customerCode: stop.customerCode || stop.cardCode,
+      customerName: stop.customerName,
+      customerAddress: stop.address || undefined,
+      salesRepCode: activeRoute.repCode || salesRep.code,
       visitDate: todayIso,
-      dayOfWeek: selectedDay,
+      dayOfWeek: todayDayNum,
       status: 'pending',
       synced: true,
       routeOrder: idx + 1,
+      erpRouteId: activeRoute.routeId,
+      erpRouteName: activeRoute.routeName,
+      erpStopId: stop.stopId,
+      cardCode: stop.cardCode || stop.customerCode,
+      extraName: stop.extraName || undefined,
     }));
+  }, [activeRoute, rawTodayVisits, salesRep.code, todayIso, todayDayNum]);
 
-    db.visits
-      .where('dayOfWeek')
-      .equals(selectedDay)
-      .toArray()
-      .then((existing) => {
-        const hasValid = existing.some((v) => customerMap.has(v.customerId));
-        if (!hasValid) {
-          db.visits.bulkAdd(toSeed).catch(() => {});
-        }
-      })
-      .catch(() => {});
-  }, [customers, visits.length, selectedDay, salesRep.code, customerMap]);
+  const filteredVisits = useMemo(() => {
+    const q = stopSearchTerm.trim().toLocaleLowerCase('tr-TR');
+    if (!q) return visits;
+    return visits.filter(
+      (v) =>
+        v.customerName.toLocaleLowerCase('tr-TR').includes(q) ||
+        v.customerCode.toLocaleLowerCase('tr-TR').includes(q) ||
+        (v.cardCode || '').toLocaleLowerCase('tr-TR').includes(q) ||
+        (v.extraName || '').toLocaleLowerCase('tr-TR').includes(q) ||
+        (v.customerAddress || '').toLocaleLowerCase('tr-TR').includes(q)
+    );
+  }, [visits, stopSearchTerm]);
 
   // AŞAMA 9: Geofence Kontrollü Ziyaret Başlatma (Check-in)
   const handleCheckIn = async (visit: VisitRecord, bypassGeofence = false) => {
-    if (!visit.id) return;
+    let targetVisitId = visit.id;
+    if (!targetVisitId && visit.erpRouteId) {
+      const found = await db.visits
+        .where('visitDate')
+        .equals(todayIso)
+        .filter(
+          (v) =>
+            v.erpRouteId === visit.erpRouteId &&
+            (visit.erpStopId
+              ? v.erpStopId === visit.erpStopId
+              : v.customerId === visit.customerId)
+        )
+        .first();
+      targetVisitId = found?.id;
+    }
+    if (!targetVisitId) return;
     const cust = customerMap.get(visit.customerId);
     const radius = cust?.geofenceRadiusMeters || 150;
 
@@ -368,7 +660,7 @@ export const RoutePlanPage: React.FC = () => {
     }
 
     const nowIso = new Date().toISOString();
-    await db.visits.update(visit.id, {
+    await db.visits.update(targetVisitId, {
       status: 'in_progress',
       checkInTime: nowIso,
       checkInLatitude: currentLocation.latitude,
@@ -379,7 +671,7 @@ export const RoutePlanPage: React.FC = () => {
     });
 
     setGeofenceWarning(null);
-    setSelectedVisitId(visit.id);
+    setSelectedVisitId(targetVisitId);
   };
 
   // Sipariş Yazma Sayfasına Yönlendir
@@ -652,32 +944,87 @@ export const RoutePlanPage: React.FC = () => {
         )}
       </div>
 
-      {/* Gün Seçici Tabs (Pazartesi - Cumartesi) */}
-      <div className="grid grid-cols-6 gap-1 bg-slate-200/80 dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-300 dark:border-slate-800 text-xs">
-        {DAYS.map((d) => {
-          const isSelected = selectedDay === d.id;
-          const isToday = currentDayOfWeek === d.id;
+      {/* ERP12 Tanımlı Rut Seçici (Günler Çubuğu Kaldırıldı -> Doğrudan ERP12 Personel Rutları) */}
+      {visibleRoutes.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <RouteIcon className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 truncate">
+                {isManagerUser
+                  ? `ERP12 Tanımlı Rutlar (${visibleRoutes.length})`
+                  : visibleRoutes.length > 1
+                  ? `Size Tanımlı ERP12 Rutları (${visibleRoutes.length})`
+                  : 'ERP12 Tanımlı Rutunuz'}
+              </span>
+            </div>
 
-          return (
             <button
-              key={d.id}
-              onClick={() => setSelectedDay(d.id)}
-              className={`py-2 px-1 rounded-xl font-bold flex flex-col items-center justify-center transition relative ${
-                isSelected
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
+              type="button"
+              onClick={() => loadErpRoutes(true)}
+              disabled={isLoadingRoutes}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-[11px] font-bold transition active:scale-95 shrink-0"
+              title="ERP12 Rut tanımlarını yeniden çek"
             >
-              <span className="text-[11px]">{d.short}</span>
-              {isToday && (
-                <span className={`w-1.5 h-1.5 rounded-full mt-1 ${
-                  isSelected ? 'bg-amber-300' : 'bg-blue-500'
-                }`} />
-              )}
+              <RefreshCw
+                className={`w-3 h-3 ${isLoadingRoutes ? 'animate-spin text-blue-500' : ''}`}
+              />
+              <span>Rutları Yenile</span>
             </button>
-          );
-        })}
-      </div>
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+            {visibleRoutes.map((r) => {
+              const isSelected = activeRoute?.routeId === r.routeId;
+              return (
+                <button
+                  key={r.routeId}
+                  type="button"
+                  onClick={() => {
+                    setSelectedRouteId(r.routeId);
+                    setVisibleStopLimit(STOPS_INITIAL_LIMIT);
+                    setStopSearchTerm('');
+                  }}
+                  className={`shrink-0 px-3.5 py-2 rounded-xl text-left transition border flex items-center gap-2 ${
+                    isSelected
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-600/25'
+                      : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-extrabold tracking-tight">
+                        {r.routeName}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                          isSelected
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {r.stops.length} Cari
+                      </span>
+                    </div>
+                    {r.personelName && (isManagerUser || visibleRoutes.length > 1) && (
+                      <div
+                        className={`text-[10px] flex items-center gap-1 mt-0.5 ${
+                          isSelected
+                            ? 'text-blue-100'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        <User className="w-2.5 h-2.5 shrink-0" />
+                        <span>{r.personelName}</span>
+                      </div>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* AŞAMA 9: Canlı İnteraktif Harita Alanı */}
       {viewMode !== 'list' && (
@@ -694,33 +1041,88 @@ export const RoutePlanPage: React.FC = () => {
         </div>
       )}
 
-      {/* Günlük Ziyaret Listesi */}
+      {/* ERP12 Rut Ziyaret Listesi */}
       {viewMode !== 'map' && (
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
             <span className="font-bold uppercase tracking-wider text-[11px]">
-              {DAYS.find(d => d.id === selectedDay)?.name} Rut Sıralaması
+              {activeRoute
+                ? `${activeRoute.routeName} RUT SIRALAMASI${
+                    activeRoute.personelName ? ` • ${activeRoute.personelName}` : ''
+                  }`
+                : 'ERP12 RUT SIRALAMASI'}
             </span>
             <span>{visits.length} Ziyaret Noktası</span>
           </div>
 
+          {/* Rut İçi Hızlı Cari / Kod / Ek Ad Arama Kutusu */}
+          {visits.length > 6 && (
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                data-no-autoscroll="true"
+                value={stopSearchTerm}
+                onChange={(e) => {
+                  setStopSearchTerm(e.target.value);
+                  setVisibleStopLimit(STOPS_INITIAL_LIMIT);
+                }}
+                placeholder="Bu rut içindeki carilerde ara (Ad, Kart kodu, Ek ad veya Adres)..."
+                className="w-full min-w-0 max-w-full pl-9 pr-9 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-2xs"
+              />
+              {stopSearchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setStopSearchTerm('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
+
           {visits.length === 0 ? (
-            <div className="py-16 text-center text-slate-400 bg-white dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
-              <Calendar className="w-10 h-10 mx-auto mb-2 opacity-30 text-blue-500" />
+            <div className="py-12 text-center text-slate-400 bg-white dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-3">
+              <RouteIcon className="w-10 h-10 mx-auto opacity-35 text-blue-500" />
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  {isLoadingRoutes
+                    ? 'ERP12 Rut tanımları yükleniyor...'
+                    : visibleRoutes.length === 0
+                    ? 'ERP12 sisteminde bu personele tanımlı bir Rut bulunamadı.'
+                    : 'Seçili rutta henüz tanımlı cari bulunmuyor.'}
+                </p>
+                <p className="text-xs text-slate-400">
+                  ERP12 masaüstü uygulamasında <strong>Ayarlar → Araçta Satış → Rut</strong> ekranından personele rut ve cari tanımlandığında burada otomatik görünür.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => loadErpRoutes(true)}
+                disabled={isLoadingRoutes}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRoutes ? 'animate-spin' : ''}`} />
+                <span>ERP12'den Tekrar Kontrol Et</span>
+              </button>
+            </div>
+          ) : filteredVisits.length === 0 ? (
+            <div className="py-10 text-center text-slate-400 bg-white dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
               <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                Bu gün için planlanmış rut ziyareti bulunmuyor.
-              </p>
-              <p className="text-xs text-slate-400 mt-1">
-                Diğer günleri kontrol edebilir veya cariler sayfasından yeni müşteri seçebilirsiniz.
+                Aramanızla eşleşen rut durağı bulunamadı.
               </p>
             </div>
           ) : (
-            visits.map((visit, idx) => {
+            <>
+            {filteredVisits.slice(0, visibleStopLimit).map((visit, idx) => {
               const cust = customerMap.get(visit.customerId);
               const isInProgress = visit.status === 'in_progress';
               const isCompleted = visit.status === 'completed';
               const isSkipped = visit.status === 'skipped';
-              const isSelected = selectedVisitId === visit.id;
+              const isSelected = selectedVisitId !== null && selectedVisitId === visit.id;
+              const displayOrder = visit.routeOrder || idx + 1;
+              const displayCode = visit.cardCode || visit.customerCode;
 
               // Geofence ve Mesafe Denetimi
               const geofence = checkGeofence(
@@ -733,8 +1135,8 @@ export const RoutePlanPage: React.FC = () => {
 
               return (
                 <div
-                  key={visit.id || idx}
-                  onClick={() => setSelectedVisitId(visit.id || null)}
+                  key={visit.id || visit.erpStopId || `${visit.customerId}-${idx}`}
+                  onClick={() => visit.id && setSelectedVisitId(visit.id)}
                   className={`bg-white dark:bg-slate-900 rounded-2xl p-4 border transition-all shadow-xs cursor-pointer ${
                     isInProgress
                       ? 'border-blue-500 ring-2 ring-blue-500/20 shadow-md shadow-blue-500/10'
@@ -749,7 +1151,7 @@ export const RoutePlanPage: React.FC = () => {
                 >
                   {/* Kart Üst Bilgisi */}
                   <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5">
+                    <div className="flex items-start gap-2.5 min-w-0">
                       {/* Sıra Numarası */}
                       <div className={`w-7 h-7 rounded-lg font-bold text-xs flex items-center justify-center shrink-0 ${
                         isInProgress
@@ -760,14 +1162,20 @@ export const RoutePlanPage: React.FC = () => {
                               ? 'bg-amber-600 text-white'
                               : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                       }`}>
-                        {isCompleted ? <Check className="w-4 h-4" /> : idx + 1}
+                        {isCompleted ? <Check className="w-4 h-4" /> : displayOrder}
                       </div>
 
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
-                            {visit.customerCode}
+                            {displayCode}
                           </span>
+
+                          {visit.extraName && (
+                            <span className="text-[10px] font-extrabold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded-full">
+                              {visit.extraName}
+                            </span>
+                          )}
 
                           {/* AŞAMA 9: Canlı Geofence ve Mesafe Rozeti */}
                           {cust?.latitude && cust?.longitude && (
@@ -808,13 +1216,19 @@ export const RoutePlanPage: React.FC = () => {
                           )}
                         </div>
 
-                        <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-1">
+                        <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-1 break-words">
                           {visit.customerName}
                         </h3>
 
                         <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
                           <MapPin className="w-3 h-3 shrink-0 text-slate-400" />
-                          <span className="truncate">{cust?.address || `${cust?.district || 'Merkez'}, Erzurum`}</span>
+                          <span className="truncate">
+                            {visit.customerAddress ||
+                              cust?.address ||
+                              `${cust?.district || activeRoute?.routeName || 'Merkez'}, ${
+                                companyIssuer.city || 'Erzurum'
+                              }`}
+                          </span>
                         </p>
                       </div>
                     </div>
@@ -945,7 +1359,27 @@ export const RoutePlanPage: React.FC = () => {
                   </div>
                 </div>
               );
-            })
+            })}
+
+            {filteredVisits.length > visibleStopLimit && (
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleStopLimit((prev) => prev + 50)}
+                  className="px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs transition active:scale-95"
+                >
+                  Daha Fazla Ziyaret Noktası Göster ({visibleStopLimit} / {filteredVisits.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleStopLimit(filteredVisits.length)}
+                  className="px-4 py-2.5 rounded-2xl bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition active:scale-95"
+                >
+                  Tümünü Göster ({filteredVisits.length})
+                </button>
+              </div>
+            )}
+            </>
           )}
         </div>
       )}

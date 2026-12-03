@@ -39,6 +39,7 @@ export const syncService = {
         apiService.fetchProducts(config),
         apiService.fetchCompanyInfo(config).catch(() => null),
         apiService.fetchOrders(config).catch(() => []),
+        apiService.fetchErpRoutes(config, true).catch(() => []),
       ]);
 
       // ERP12'deki siparişleri yerel sipariş havuzuna (db.orders) eşitle

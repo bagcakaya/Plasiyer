@@ -185,9 +185,7 @@ export const DailyReportModal: React.FC = () => {
   }, [collections, selectedDate, isManagerView, selectedRepFilter, companyPlasiyers, salesRep, matchedSelfAcc]);
 
   const dayVisits = useMemo(() => {
-    const selDateObj = new Date(selectedDate + 'T00:00:00');
-    const dayOfWeek = selDateObj.getDay() === 0 ? 1 : Math.min(selDateObj.getDay(), 6);
-    return visits.filter((v) => v.visitDate === selectedDate || v.dayOfWeek === dayOfWeek);
+    return visits.filter((v) => v.visitDate === selectedDate);
   }, [visits, selectedDate]);
 
   const dayReturns = useMemo(() => {

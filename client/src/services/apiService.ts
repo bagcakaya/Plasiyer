@@ -1,4 +1,4 @@
-import type { Customer, Product, Order, CollectionRecord, ServerConfig, CustomerStatement, CustomerHistoryResponse, CustomerHistoryItem, CustomerHistoryFinancial, ReturnRecord, CompanyIssuerInfo, PlasiyerAccount, ErpLocation, ErpLocationType, ErpPosCard, VanStockItem } from '../types';
+import type { Customer, Product, Order, CollectionRecord, ServerConfig, CustomerStatement, CustomerHistoryResponse, CustomerHistoryItem, CustomerHistoryFinancial, ReturnRecord, CompanyIssuerInfo, PlasiyerAccount, ErpLocation, ErpLocationType, ErpPosCard, VanStockItem, ErpRouteDefinition } from '../types';
 import { db, initialCustomers, initialProducts } from '../db';
 
 export const DEFAULT_ERP_POS_CARDS: ErpPosCard[] = [
@@ -602,6 +602,100 @@ export const apiService = {
     } catch (err: any) {
       clearTimeout(timeoutId);
       throw handleFetchError(err);
+    }
+  },
+
+  // ERP12'den Personele Tanımlı Rutları Çek (Ayarlar -> Araçta Satış -> Rut)
+  getCachedErpRoutes(config?: ServerConfig): ErpRouteDefinition[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const companyCode = getEffectiveCompanyCode(config);
+      const raw = localStorage.getItem(`plasiyer_erp_routes_${companyCode}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveCachedErpRoutes(config: ServerConfig | undefined, routes: ErpRouteDefinition[]): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const companyCode = getEffectiveCompanyCode(config);
+      localStorage.setItem(`plasiyer_erp_routes_${companyCode}`, JSON.stringify(routes));
+      window.dispatchEvent(new CustomEvent('plasiyer-erp-routes-updated'));
+    } catch {
+      // ignore storage quota errors
+    }
+  },
+
+  async fetchErpRoutes(
+    config: ServerConfig,
+    forceRefresh = false
+  ): Promise<ErpRouteDefinition[]> {
+    if (isDemoMode(config)) {
+      const demoCusts = (await db.customers.toArray()) || initialCustomers;
+      const demoRoute: ErpRouteDefinition = {
+        routeId: 'DEMO-RUT-1',
+        siraNo: 1,
+        routeName: 'MERKEZ RUT',
+        personelName: 'DEMO PLASİYER',
+        repCode: 'PLS01',
+        stops: demoCusts.slice(0, 10).map((c, idx) => ({
+          stopId: `DEMO-STOP-${idx + 1}`,
+          routeOrder: idx + 1,
+          siraNo: idx + 1,
+          customerId: c.id,
+          customerCode: c.code,
+          customerName: c.name,
+          cardCode: c.code,
+          address: c.address,
+          phone: c.phone,
+          latitude: c.latitude,
+          longitude: c.longitude,
+        })),
+      };
+      return [demoRoute];
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const companyCode = getEffectiveCompanyCode(config);
+    const querySuffix = `/erp-routes?company=${encodeURIComponent(companyCode)}${
+      forceRefresh ? '&refresh=1' : ''
+    }`;
+    const reqHeaders = { ...buildSqlHeaders(config) };
+
+    try {
+      const baseUrl = await resolveApiBaseUrlAsync(config);
+      let response = await fetch(`${baseUrl}${querySuffix}`, {
+        headers: reqHeaders,
+        signal: controller.signal,
+      }).catch(() => null);
+
+      if ((!response || !response.ok) && baseUrl !== '/api') {
+        response = await fetch(`/api${querySuffix}`, {
+          headers: reqHeaders,
+          signal: controller.signal,
+        }).catch(() => null);
+      }
+
+      clearTimeout(timeoutId);
+      if (!response || !response.ok) {
+        return this.getCachedErpRoutes(config);
+      }
+      const data = await response.json();
+      const routes: ErpRouteDefinition[] = Array.isArray(data?.routes)
+        ? data.routes
+        : Array.isArray(data)
+        ? data
+        : [];
+      this.saveCachedErpRoutes(config, routes);
+      return routes;
+    } catch {
+      clearTimeout(timeoutId);
+      return this.getCachedErpRoutes(config);
     }
   },
 
