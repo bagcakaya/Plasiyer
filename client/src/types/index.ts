@@ -414,6 +414,8 @@ export interface ErpRouteStop {
   customerName: string;
   cardCode: string;
   extraName?: string;
+  city?: string;
+  district?: string;
   address?: string;
   phone?: string;
   latitude?: number;

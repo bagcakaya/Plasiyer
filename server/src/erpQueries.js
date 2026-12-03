@@ -385,6 +385,15 @@ export const erpQueries = {
         ISNULL(A.TELEFON_CEP, ISNULL(A.TELEFON, '')) AS phone,
         ISNULL(A.ENLEM, '') AS latitudeRaw,
         ISNULL(A.BOYLAM, '') AS longitudeRaw,
+        LTRIM(RTRIM(CASE
+          WHEN IL.AD IS NOT NULL AND LTRIM(RTRIM(IL.AD)) <> '' THEN IL.AD
+          WHEN ILCE.KONUM_TURU = 2 THEN ISNULL(ILCE.AD, '')
+          ELSE ''
+        END)) AS cityName,
+        LTRIM(RTRIM(CASE
+          WHEN ILCE.KONUM_TURU = 3 THEN ISNULL(ILCE.AD, '')
+          ELSE ''
+        END)) AS districtName,
         ISNULL(C.VERGI_DAIRESI, '') AS taxOffice,
         ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')) AS taxNumber,
         ISNULL(CAST(C.TEMSILCI AS varchar(50)), '0') AS salesRepCode,
@@ -406,6 +415,8 @@ export const erpQueries = {
       FROM CARI C WITH(NOLOCK)
       LEFT JOIN CARI_BAKIYELER B WITH(NOLOCK) ON B.ID = C.ID
       LEFT JOIN CARI_ADRES A WITH(NOLOCK) ON A.CARI = C.ID AND A.VARSAYILAN = 1
+      LEFT JOIN ILILCE ILCE WITH(NOLOCK) ON ILCE.ID = A.ILILCE
+      LEFT JOIN ILILCE IL WITH(NOLOCK) ON IL.ID = ILCE.USTID
       LEFT JOIN CARI_GRUP CG WITH(NOLOCK) ON CG.ID = C.CARI_GRUP
       OUTER APPLY (
         SELECT TOP 1 LTRIM(RTRIM(CR.AD)) AS rootName
@@ -506,12 +517,16 @@ export const erpQueries = {
       const assignedRepCodes = repByCariId.get(cid) || [];
       const latitude = parseOptionalCoordinate(row.latitudeRaw, -90, 90);
       const longitude = parseOptionalCoordinate(row.longitudeRaw, -180, 180);
+      const resolvedCity = String(row.cityName || '').trim() || 'Erzurum';
+      const resolvedDistrict =
+        String(row.districtName || '').trim() ||
+        (regionCode && regionCode !== 'GENEL' ? regionCode : 'Merkez');
       return {
         id: cid,
         code: codeStr,
         name: String(row.name),
-        city: 'Erzurum',
-        district: regionCode && regionCode !== 'GENEL' ? regionCode : 'Merkez',
+        city: resolvedCity,
+        district: resolvedDistrict,
         regionCode,
         assignedRepCodes,
         address: String(row.address || ''),
@@ -572,6 +587,15 @@ export const erpQueries = {
             LTRIM(RTRIM(ISNULL(C.AD, ''))) AS customerName,
             LTRIM(RTRIM(ISNULL(CRC.KOD, ''))) AS cardCode,
             LTRIM(RTRIM(ISNULL(CRC.EK_AD, ''))) AS extraName,
+            LTRIM(RTRIM(CASE
+              WHEN IL.AD IS NOT NULL AND LTRIM(RTRIM(IL.AD)) <> '' THEN IL.AD
+              WHEN ILCE.KONUM_TURU = 2 THEN ISNULL(ILCE.AD, '')
+              ELSE ''
+            END)) AS cityName,
+            LTRIM(RTRIM(CASE
+              WHEN ILCE.KONUM_TURU = 3 THEN ISNULL(ILCE.AD, '')
+              ELSE ''
+            END)) AS districtName,
             LTRIM(RTRIM(COALESCE(NULLIF(CA.ADRES, ''), ADEF.ADRES, ''))) AS address,
             LTRIM(RTRIM(COALESCE(NULLIF(CA.TELEFON_CEP, ''), NULLIF(CA.TELEFON, ''), NULLIF(ADEF.TELEFON_CEP, ''), ADEF.TELEFON, ''))) AS phone,
             LTRIM(RTRIM(COALESCE(NULLIF(CA.ENLEM, ''), ADEF.ENLEM, ''))) AS latitudeRaw,
@@ -580,6 +604,8 @@ export const erpQueries = {
           INNER JOIN CARI C WITH(NOLOCK) ON C.ID = CRC.CARI
           LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.ID = CRC.BK_CARI_ADRES
           LEFT JOIN CARI_ADRES ADEF WITH(NOLOCK) ON ADEF.CARI = C.ID AND ADEF.VARSAYILAN = 1
+          LEFT JOIN ILILCE ILCE WITH(NOLOCK) ON ILCE.ID = COALESCE(CA.ILILCE, ADEF.ILILCE)
+          LEFT JOIN ILILCE IL WITH(NOLOCK) ON IL.ID = ILCE.USTID
           WHERE C.AKTIF = 1
           ORDER BY
             CRC.CARI_ROOT ASC,
@@ -609,6 +635,8 @@ export const erpQueries = {
           customerName: String(s.customerName || '').trim(),
           cardCode: String(s.cardCode || s.customerCode || '').trim(),
           extraName: String(s.extraName || '').trim(),
+          city: String(s.cityName || '').trim() || undefined,
+          district: String(s.districtName || '').trim() || undefined,
           address: String(s.address || '').trim(),
           phone: String(s.phone || '').trim(),
           ...(latitude !== undefined && longitude !== undefined ? { latitude, longitude } : {}),

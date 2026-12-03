@@ -2,13 +2,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import type { VisitRecord, Customer, GeoLocationState } from '../types';
-import { formatDistance, checkGeofence, getNavigationUrl } from '../services/geoService';
+import {
+  formatDistance,
+  checkGeofence,
+  getNavigationUrl,
+  calculateDistanceMeters,
+} from '../services/geoService';
 
 interface RouteMapProps {
   visits: VisitRecord[];
   customerMap: Map<string, Customer>;
   currentLocation: GeoLocationState;
   selectedVisitId?: number | null;
+  routeKey?: string;
+  isPickLocationMode?: boolean;
+  onPickLocation?: (lat: number, lon: number) => void;
+  onTogglePickLocationMode?: () => void;
   onSelectVisit?: (visit: VisitRecord) => void;
   onCheckIn?: (visit: VisitRecord) => void;
   onStartOrder?: (visit: VisitRecord) => void;
@@ -19,6 +28,10 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   customerMap,
   currentLocation,
   selectedVisitId,
+  routeKey,
+  isPickLocationMode = false,
+  onPickLocation,
+  onTogglePickLocationMode,
   onSelectVisit,
   onCheckIn,
   onStartOrder,
@@ -27,8 +40,12 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   const mapInstanceRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const lastFittedKeyRef = useRef<string>('');
+  const pickCallbackRef = useRef(onPickLocation);
+  const pickModeRef = useRef(isPickLocationMode);
+  pickCallbackRef.current = onPickLocation;
+  pickModeRef.current = isPickLocationMode;
 
-  // Google Maps Görünüm Tipi: roadmap (Sokak), hybrid (Uydu+Yol), terrain (Arazi)
   const [mapType, setMapType] = useState<'roadmap' | 'hybrid' | 'terrain'>('roadmap');
 
   // Haritayı başlat
@@ -40,20 +57,31 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         center: [currentLocation.latitude, currentLocation.longitude],
         zoom: 14,
         zoomControl: true,
-        attributionControl: false, // Leaflet filigranını kaldırıyoruz; orijinal Google marka ve telifini özel olarak ekliyoruz
+        attributionControl: false,
       });
 
-      // Google Maps Standart Yol Haritası Katmanı (mt0-mt3 tile sunucuları, Türkçe dil desteği hl=tr)
-      const googleTileLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=m&hl=tr&x={x}&y={y}&z={z}', {
-        maxZoom: 22,
-        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
-      }).addTo(map);
+      const googleTileLayer = L.tileLayer(
+        'https://{s}.google.com/vt/lyrs=m&hl=tr&x={x}&y={y}&z={z}',
+        {
+          maxZoom: 22,
+          subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+        }
+      ).addTo(map);
 
       tileLayerRef.current = googleTileLayer;
 
       const layerGroup = L.layerGroup().addTo(map);
       layerGroupRef.current = layerGroup;
       mapInstanceRef.current = map;
+
+      map.on('click', (e: L.LeafletMouseEvent) => {
+        if (pickModeRef.current && pickCallbackRef.current) {
+          pickCallbackRef.current(
+            Number(e.latlng.lat.toFixed(6)),
+            Number(e.latlng.lng.toFixed(6))
+          );
+        }
+      });
     }
 
     return () => {
@@ -62,7 +90,15 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         mapInstanceRef.current = null;
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Harita seçim modunda imleci artı (+) yap
+  useEffect(() => {
+    const el = mapContainerRef.current;
+    if (!el) return;
+    el.style.cursor = isPickLocationMode ? 'crosshair' : '';
+  }, [isPickLocationMode]);
 
   // Harita Tipi Değiştiğinde (Google Sokak / Google Uydu / Google Arazi)
   useEffect(() => {
@@ -73,18 +109,16 @@ export const RouteMap: React.FC<RouteMapProps> = ({
       map.removeLayer(tileLayerRef.current);
     }
 
-    // Google Maps Harita Katman Parametreleri:
-    // m = Sokak Haritası, y = Uydu + Hibrit (Sokak İsimli), p = Arazi (Topoğrafya)
-    // hl=tr = Türkçe yer ve cadde adları
     const lyrs = mapType === 'hybrid' ? 'y' : mapType === 'terrain' ? 'p' : 'm';
-    const newTileLayer = L.tileLayer(`https://{s}.google.com/vt/lyrs=${lyrs}&hl=tr&x={x}&y={y}&z={z}`, {
-      maxZoom: 22,
-      subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
-    }).addTo(map);
+    const newTileLayer = L.tileLayer(
+      `https://{s}.google.com/vt/lyrs=${lyrs}&hl=tr&x={x}&y={y}&z={z}`,
+      {
+        maxZoom: 22,
+        subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+      }
+    ).addTo(map);
 
-    // Harita katmanını en alta gönder ki pinler ve rota çizgileri her zaman üstte kalsın
     newTileLayer.bringToBack();
-
     tileLayerRef.current = newTileLayer;
   }, [mapType]);
 
@@ -96,9 +130,9 @@ export const RouteMap: React.FC<RouteMapProps> = ({
 
     layerGroup.clearLayers();
 
-    const boundsPoints: L.LatLngExpression[] = [];
+    const stopBoundsPoints: L.LatLngExpression[] = [];
 
-    // 1. Plasiyerin Canlı GPS Konum İkonu (Mavi Radar)
+    // 1. Plasiyerin Konum İkonu (Mavi Radar)
     const plasiyerIcon = L.divIcon({
       className: 'custom-plasiyer-pin',
       html: `
@@ -116,12 +150,15 @@ export const RouteMap: React.FC<RouteMapProps> = ({
       zIndexOffset: 1000,
     }).addTo(layerGroup);
 
-    plasiyerMarker.bindTooltip('<strong>📍 Siz (Plasiyer)</strong><br/>Anlık Saha Konumunuz', {
-      direction: 'top',
-      offset: [0, -10],
-    });
-
-    boundsPoints.push([currentLocation.latitude, currentLocation.longitude]);
+    plasiyerMarker.bindTooltip(
+      currentLocation.isSimulated
+        ? '<strong>📍 Başlangıç Noktası</strong><br/>Değiştirmek için "Haritadan Seç" veya "Uydu GPS" kullanabilirsiniz'
+        : '<strong>📍 Siz (Plasiyer)</strong><br/>Canlı Saha Konumunuz',
+      {
+        direction: 'top',
+        offset: [0, -10],
+      }
+    );
 
     // 2. Müşteri Pinleri & Rota Hattı Koordinatları
     const routePoints: L.LatLngExpression[] = [
@@ -132,7 +169,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
       const cust = customerMap.get(visit.customerId);
       if (!cust || !cust.latitude || !cust.longitude) return;
 
-      boundsPoints.push([cust.latitude, cust.longitude]);
+      stopBoundsPoints.push([cust.latitude, cust.longitude]);
       routePoints.push([cust.latitude, cust.longitude]);
 
       const geofence = checkGeofence(
@@ -143,40 +180,40 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         cust.geofenceRadiusMeters || 150
       );
 
-      // Duruma göre renk ve içerik
-      let bgColor = '#2563eb'; // Mavi (pending)
+      let bgColor = '#2563eb';
       let statusText = 'Bekliyor';
-      let iconContent = `${index + 1}`;
+      let iconContent = `${visit.routeOrder || index + 1}`;
 
       if (visit.status === 'completed') {
-        bgColor = '#059669'; // Yeşil
+        bgColor = '#059669';
         statusText = 'Ziyaret Tamamlandı';
         iconContent = '✓';
       } else if (visit.status === 'in_progress') {
-        bgColor = '#d97706'; // Amber / Turuncu
+        bgColor = '#d97706';
         statusText = 'Ziyarette (İşlemde)';
         iconContent = '▶';
       } else if (visit.status === 'skipped') {
-        bgColor = '#64748b'; // Gri
+        bgColor = '#64748b';
         statusText = 'Siparişsiz Geçildi';
         iconContent = '✕';
       }
 
-      const isSelected = selectedVisitId === visit.id;
+      const isSelected = selectedVisitId !== undefined && selectedVisitId !== null && selectedVisitId === visit.id;
 
       const customerPinHtml = `
         <div style="position: relative; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; cursor: pointer;">
           ${isSelected ? '<div style="position: absolute; width: 44px; height: 44px; border-radius: 9999px; border: 3px dashed #d97706; animation: spin 8s linear infinite;"></div>' : ''}
           <div style="
-            width: 30px; 
-            height: 30px; 
+            min-width: 28px; 
+            height: 28px;
+            padding: 0 4px;
             border-radius: 9999px; 
             background: ${bgColor}; 
             color: white; 
             display: flex; 
             align-items: center; 
             justify-content: center; 
-            font-size: 12px; 
+            font-size: 11px; 
             font-weight: 800; 
             border: 2px solid white; 
             box-shadow: 0 4px 10px rgba(0,0,0,0.35);
@@ -197,7 +234,6 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         icon: markerIcon,
       }).addTo(layerGroup);
 
-      // Seçili ise veya ziyaret ediliyorsa geofence halkası çiz
       if (isSelected || visit.status === 'in_progress') {
         L.circle([cust.latitude, cust.longitude], {
           radius: cust.geofenceRadiusMeters || 150,
@@ -209,17 +245,21 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         }).addTo(layerGroup);
       }
 
-      // Popup içeriği
-      const googleNavUrl = getNavigationUrl(cust.latitude, cust.longitude, cust.name, 'google');
+      const addrDestination =
+        cust.address && cust.address.trim().length >= 8
+          ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+              [cust.address, cust.district, cust.city].filter(Boolean).join(', ')
+            )}&travelmode=driving`
+          : getNavigationUrl(cust.latitude, cust.longitude, cust.name, 'google');
       const yandexNavUrl = getNavigationUrl(cust.latitude, cust.longitude, cust.name, 'yandex');
 
       const popupDiv = document.createElement('div');
       popupDiv.className = 'p-1 text-slate-800 space-y-2 text-xs font-sans min-w-[230px]';
       popupDiv.innerHTML = `
         <div style="border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;">
-          <div style="font-size: 10px; color: #64748b; font-weight: bold; text-transform: uppercase;">Sıra: #${index + 1} &bull; ${cust.code}</div>
+          <div style="font-size: 10px; color: #64748b; font-weight: bold; text-transform: uppercase;">Sıra: #${visit.routeOrder || index + 1} &bull; ${visit.cardCode || cust.code}</div>
           <div style="font-weight: bold; font-size: 13px; color: #0f172a; margin-top: 2px;">${cust.name}</div>
-          <div style="font-size: 11px; color: #475569; margin-top: 2px;">${cust.district} &bull; ${cust.address}</div>
+          <div style="font-size: 11px; color: #475569; margin-top: 2px;">${[cust.district, cust.city].filter(Boolean).join(' / ')}${cust.address ? ` &bull; ${cust.address}` : ''}</div>
         </div>
         
         <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px;">
@@ -232,12 +272,8 @@ export const RouteMap: React.FC<RouteMapProps> = ({
           <span style="color: ${bgColor}; font-weight: bold;">${statusText}</span>
         </div>
 
-        <div style="padding: 4px 6px; border-radius: 6px; font-size: 10px; font-weight: bold; background: ${geofence.isWithin ? '#ecfdf5' : '#fffbeb'}; color: ${geofence.isWithin ? '#065f46' : '#92400e'}; border: 1px solid ${geofence.isWithin ? '#a7f3d0' : '#fde68a'};">
-          ${geofence.isWithin ? '✓ Geofence İçi (Konumdasınız)' : `⚠️ Geofence Dışı (${formatDistance(geofence.distanceMeters)} uzak)`}
-        </div>
-
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding-top: 4px;">
-          <a href="${googleNavUrl}" target="_blank" rel="noopener noreferrer" style="background: #2563eb; color: white; text-align: center; padding: 6px 4px; border-radius: 8px; font-weight: bold; text-decoration: none; font-size: 10px;">
+          <a href="${addrDestination}" target="_blank" rel="noopener noreferrer" style="background: #2563eb; color: white; text-align: center; padding: 6px 4px; border-radius: 8px; font-weight: bold; text-decoration: none; font-size: 10px;">
             🧭 Google Harita
           </a>
           <a href="${yandexNavUrl}" target="_blank" rel="noopener noreferrer" style="background: #ea580c; color: white; text-align: center; padding: 6px 4px; border-radius: 8px; font-weight: bold; text-decoration: none; font-size: 10px;">
@@ -246,11 +282,11 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         </div>
       `;
 
-      // Check-in butonu ekle
       if (visit.status === 'pending') {
         const btnCheckIn = document.createElement('button');
         btnCheckIn.innerText = '▶ Ziyareti Başlat (Check-in)';
-        btnCheckIn.style.cssText = 'width: 100%; margin-top: 4px; background: #059669; color: white; border: none; padding: 6px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 11px;';
+        btnCheckIn.style.cssText =
+          'width: 100%; margin-top: 4px; background: #059669; color: white; border: none; padding: 6px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 11px;';
         btnCheckIn.onclick = () => {
           if (onCheckIn) onCheckIn(visit);
         };
@@ -258,7 +294,8 @@ export const RouteMap: React.FC<RouteMapProps> = ({
       } else if (visit.status === 'in_progress') {
         const btnOrder = document.createElement('button');
         btnOrder.innerText = '🛍️ Sipariş Yazmaya Başla';
-        btnOrder.style.cssText = 'width: 100%; margin-top: 4px; background: #2563eb; color: white; border: none; padding: 6px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 11px;';
+        btnOrder.style.cssText =
+          'width: 100%; margin-top: 4px; background: #2563eb; color: white; border: none; padding: 6px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 11px;';
         btnOrder.onclick = () => {
           if (onStartOrder) onStartOrder(visit);
         };
@@ -276,51 +313,76 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     if (routePoints.length > 1) {
       L.polyline(routePoints, {
         color: '#2563eb',
-        weight: 4,
-        opacity: 0.8,
+        weight: 3.5,
+        opacity: 0.75,
         dashArray: '6, 8',
       }).addTo(layerGroup);
     }
 
-    // Harita alanını pinleri kapsayacak şekilde genişlet
-    if (boundsPoints.length === 1) {
-      map.setView([currentLocation.latitude, currentLocation.longitude], 13);
-    } else if (boundsPoints.length > 1) {
-      const bounds = L.latLngBounds(boundsPoints);
-      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+    // Seçili durak değiştiyse o durağa odaklan; aksi halde sadece rut veya konum anahtarı değiştiğinde fitBounds yap
+    if (selectedVisitId) {
+      const selVisit = visits.find((v) => v.id === selectedVisitId);
+      const selCust = selVisit ? customerMap.get(selVisit.customerId) : undefined;
+      if (selCust?.latitude && selCust?.longitude) {
+        map.flyTo([selCust.latitude, selCust.longitude], Math.max(map.getZoom(), 15), {
+          duration: 0.6,
+        });
+        return;
+      }
     }
-  }, [visits, customerMap, currentLocation, selectedVisitId, onSelectVisit, onCheckIn, onStartOrder]);
+
+    const fitSignature = `${routeKey || 'default'}::${visits.length}::${currentLocation.latitude.toFixed(
+      3
+    )},${currentLocation.longitude.toFixed(3)}`;
+    if (lastFittedKeyRef.current !== fitSignature) {
+      lastFittedKeyRef.current = fitSignature;
+      if (stopBoundsPoints.length === 0) {
+        map.setView([currentLocation.latitude, currentLocation.longitude], 13);
+      } else {
+        const firstStop = stopBoundsPoints[0] as [number, number];
+        const distFromStops = calculateDistanceMeters(
+          currentLocation.latitude,
+          currentLocation.longitude,
+          firstStop[0],
+          firstStop[1]
+        );
+        // Plasiyer konumu rut şehrine yakınsa (80 km içinde) ikisini birlikte sığdır, uzaksa doğrudan rut duraklarına odaklan
+        const pointsToFit =
+          distFromStops <= 80000
+            ? [[currentLocation.latitude, currentLocation.longitude] as L.LatLngExpression, ...stopBoundsPoints]
+            : stopBoundsPoints;
+        const bounds = L.latLngBounds(pointsToFit);
+        map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 });
+      }
+    }
+  }, [
+    visits,
+    customerMap,
+    currentLocation,
+    selectedVisitId,
+    routeKey,
+    onSelectVisit,
+    onCheckIn,
+    onStartOrder,
+  ]);
 
   const handleCenterOnUser = () => {
     if (mapInstanceRef.current) {
       mapInstanceRef.current.flyTo(
         [currentLocation.latitude, currentLocation.longitude],
-        16,
-        { duration: 1 }
+        15,
+        { duration: 0.8 }
       );
     }
   };
 
-  // Önbelleği temizle ve sayfayı tam yenile (Google Maps güncellemesini zorla uygula)
-  const handleHardRefresh = async () => {
-    try {
-      if ('caches' in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k)));
-      }
-      if ('serviceWorker' in navigator) {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.unregister()));
-      }
-    } catch {
-      // ignore
-    }
-    window.location.reload();
-  };
-
-  // Google Haritalar uygulamasında tüm rotayı çoklu durak olarak başlat
+  // Google Haritalar uygulamasında sıradaki durakları çoklu durak (maks 15 durak URL sınırı) olarak başlat
   const handleOpenGoogleMapsRoute = () => {
-    const validStops = visits
+    const activePending = visits.filter(
+      (v) => v.status !== 'completed' && v.status !== 'skipped'
+    );
+    const targetList = (activePending.length > 0 ? activePending : visits).slice(0, 16);
+    const validStops = targetList
       .map((v) => customerMap.get(v.customerId))
       .filter((c): c is Customer => !!c && !!c.latitude && !!c.longitude);
 
@@ -349,36 +411,52 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     <div className="relative w-full h-full min-h-[380px] rounded-3xl overflow-hidden shadow-inner border border-slate-200 dark:border-slate-800">
       <div ref={mapContainerRef} className="w-full h-full z-0 min-h-[380px]" />
 
+      {/* Haritadan Konum Seçme Bilgi Çubuğu */}
+      {isPickLocationMode && (
+        <div className="absolute top-14 left-3 right-3 z-20 bg-indigo-600 text-white px-3.5 py-2 rounded-2xl shadow-xl text-xs font-extrabold flex items-center justify-between gap-2 animate-fadeIn">
+          <span>📍 Harita üzerinde bulunduğunuz noktaya dokunun</span>
+          {onTogglePickLocationMode && (
+            <button
+              type="button"
+              onClick={onTogglePickLocationMode}
+              className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-[11px] font-bold"
+            >
+              İptal
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Harita Katman Seçici (Google Sokak / Google Uydu / Google Arazi) */}
       <div className="absolute top-3 right-3 z-10 flex bg-white/95 dark:bg-slate-900/95 backdrop-blur-md p-1 rounded-2xl shadow-md border border-slate-200 dark:border-slate-800 gap-1 text-[11px] font-bold">
         <button
           type="button"
           onClick={() => setMapType('roadmap')}
-          className={`px-2.5 py-1 rounded-xl transition flex items-center gap-1 ${
+          className={`px-2 py-1 rounded-xl transition flex items-center gap-1 ${
             mapType === 'roadmap'
               ? 'bg-blue-600 text-white shadow-xs'
               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
           }`}
           title="Google Standart Yol / Sokak Haritası"
         >
-          <span>🗺️ Google Sokak</span>
+          <span>🗺️ Sokak</span>
         </button>
         <button
           type="button"
           onClick={() => setMapType('hybrid')}
-          className={`px-2.5 py-1 rounded-xl transition flex items-center gap-1 ${
+          className={`px-2 py-1 rounded-xl transition flex items-center gap-1 ${
             mapType === 'hybrid'
               ? 'bg-blue-600 text-white shadow-xs'
               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
           }`}
           title="Google Uydu ve Cadde Hibrit Haritası"
         >
-          <span>🛰️ Google Uydu</span>
+          <span>🛰️ Uydu</span>
         </button>
         <button
           type="button"
           onClick={() => setMapType('terrain')}
-          className={`px-2.5 py-1 rounded-xl transition flex items-center gap-1 ${
+          className={`px-2 py-1 rounded-xl transition flex items-center gap-1 ${
             mapType === 'terrain'
               ? 'bg-blue-600 text-white shadow-xs'
               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -389,7 +467,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         </button>
       </div>
 
-      {/* Sol Üst Harita Bilgi Rozeti & Google Maps Markası */}
+      {/* Sol Üst Harita Bilgi Rozeti */}
       <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
         <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-3 py-1.5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -409,8 +487,8 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         </span>
       </div>
 
-      {/* Sağ Alt Harita Kontrolleri: Rotayı Google Maps'te Aç & Konumuma Odaklan */}
-      <div className="absolute bottom-3 right-3 z-10 flex flex-col sm:flex-row gap-2 items-end sm:items-center">
+      {/* Sağ Alt Harita Kontrolleri */}
+      <div className="absolute bottom-3 right-3 z-10 flex flex-col sm:flex-row gap-1.5 items-end sm:items-center">
         <button
           type="button"
           onClick={handleOpenGoogleMapsRoute}
@@ -421,24 +499,30 @@ export const RouteMap: React.FC<RouteMapProps> = ({
           <span>Google Haritalar'da Rotayı Aç</span>
         </button>
 
+        {onTogglePickLocationMode && (
+          <button
+            type="button"
+            onClick={onTogglePickLocationMode}
+            className={`px-3 py-2 rounded-2xl shadow-lg border transition active:scale-95 flex items-center gap-1.5 text-xs font-bold ${
+              isPickLocationMode
+                ? 'bg-indigo-600 text-white border-indigo-500'
+                : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-white border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+            title="Bulunduğunuz noktayı harita üzerine dokunarak belirleyin"
+          >
+            <span>📌</span>
+            <span>{isPickLocationMode ? 'Seçim Açık' : 'Haritadan Konum Seç'}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={handleCenterOnUser}
-          className="bg-white dark:bg-slate-900 text-slate-800 dark:text-white p-2 sm:px-3 sm:py-2 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition active:scale-95 flex items-center gap-1.5 text-xs font-bold"
+          className="bg-white dark:bg-slate-900 text-slate-800 dark:text-white px-3 py-2 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition active:scale-95 flex items-center gap-1.5 text-xs font-bold"
           title="Haritayı Benim Konumuma Odakla"
         >
           <span className="w-2.5 h-2.5 rounded-full bg-blue-600 animate-pulse"></span>
           <span>Konumuma Odaklan</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleHardRefresh}
-          className="bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 p-2 sm:px-3 sm:py-2 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition active:scale-95 flex items-center gap-1.5 text-xs font-bold"
-          title="Önbelleği temizle ve Google Haritasını yeniden yükle"
-        >
-          <span>🔄</span>
-          <span>Haritayı Yenile</span>
         </button>
       </div>
     </div>
