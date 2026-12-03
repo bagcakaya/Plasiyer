@@ -159,6 +159,8 @@ export interface PlasiyerAccount {
   erpForbiddenStockGroups?: string[];
   // Yöneticinin yetki verdiği plasiyer Fiş ve Faturada değişiklik yapabilir (Yönetici için varsayılan true, Plasiyer için varsayılan false)
   canEditDocs?: boolean;
+  // Yöneticinin yetki verdiği plasiyer Stokta Bulunmayan (Tükendi) ürünleri satabilir (Yönetici için varsayılan true, Plasiyer için varsayılan false)
+  canSellOutOfStock?: boolean;
   updatedAt?: string;
 }
 
@@ -387,6 +389,7 @@ export interface AuthUser {
   erpAssignedStockGroups?: string[];
   erpForbiddenStockGroups?: string[];
   canEditDocs?: boolean;
+  canSellOutOfStock?: boolean;
   token?: string;
 }
 

@@ -27,6 +27,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     updateCartItemQuantity,
     cart,
     userRole,
+    canSellOutOfStock,
     isQuoteSelectMode,
     quoteCustomPrices,
     setQuoteProductCustomPrice,
@@ -164,6 +165,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     : (parseFloat(quantityInput.replace(',', '.')) > 0 ? parseFloat(quantityInput.replace(',', '.')) : 1);
 
   const isQuotePricingEnabled = isQuoteSelectMode && userRole !== 'customer';
+  const allowOutOfStockSale = isQuoteSelectMode || canSellOutOfStock;
+  const isBlockedOutOfStock = product.stockQuantity <= 0 && !allowOutOfStockSale;
   const defaultCustPrice = Number(priceInfo.customerPrice.toFixed(2));
   const parsedQuoteBase = parseFloat(quoteUnitPriceInput.replace(',', '.').trim());
   const safeQuoteBase =
@@ -178,6 +181,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     : priceInfo.customerPrice;
 
   const handleAddToCart = () => {
+    if (isBlockedOutOfStock) return;
     if (isQuotePricingEnabled) {
       if (
         hasTouchedQuotePrice ||
@@ -539,15 +543,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           <button
             type="button"
             onClick={handleAddToCart}
+            disabled={isBlockedOutOfStock}
             className={`px-5 py-3.5 rounded-2xl font-extrabold text-xs sm:text-sm shadow-lg transition active:scale-95 flex items-center gap-2 shrink-0 ${
-              addedAnimation 
+              isBlockedOutOfStock
+                ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed shadow-none'
+                : addedAnimation 
                 ? 'bg-emerald-600 text-white shadow-emerald-600/30' 
                 : isQuotePricingEnabled
                 ? 'bg-sky-600 hover:bg-sky-700 text-white shadow-sky-600/30'
                 : 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/30'
             }`}
           >
-            {addedAnimation ? (
+            {isBlockedOutOfStock ? (
+              <span>Stokta Yok (Satışa Kapalı)</span>
+            ) : addedAnimation ? (
               <>
                 <Check className="w-4 h-4 animate-bounce" />
                 <span>{isQuotePricingEnabled ? 'Teklife Kaydedildi!' : 'Sepete Eklendi!'}</span>

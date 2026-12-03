@@ -45,6 +45,7 @@ export interface ActivePlasiyerScope {
   hasCustomStockOverride: boolean;
   forbiddenStockGroups: string[];
   canEditDocs: boolean;
+  canSellOutOfStock: boolean;
 }
 
 export function resolveActivePlasiyerScope(
@@ -68,6 +69,12 @@ export function resolveActivePlasiyerScope(
         : isCompanyManager
         ? matchedAcc?.canEditDocs ?? currentUser?.canEditDocs ?? true
         : false;
+    const managerCanSellOutOfStock =
+      currentUser?.role === 'admin'
+        ? true
+        : isCompanyManager
+        ? matchedAcc?.canSellOutOfStock ?? currentUser?.canSellOutOfStock ?? true
+        : false;
     return {
       isRestrictedPlasiyer: false,
       repCode: rCode,
@@ -80,6 +87,7 @@ export function resolveActivePlasiyerScope(
       hasCustomStockOverride: false,
       forbiddenStockGroups: [],
       canEditDocs: managerCanEdit,
+      canSellOutOfStock: managerCanSellOutOfStock,
     };
   }
 
@@ -108,6 +116,9 @@ export function resolveActivePlasiyerScope(
     .filter(Boolean);
 
   const canEditDocs = Boolean(matchedAcc?.canEditDocs ?? currentUser.canEditDocs ?? false);
+  const canSellOutOfStock = Boolean(
+    matchedAcc?.canSellOutOfStock ?? currentUser.canSellOutOfStock ?? false
+  );
 
   return {
     isRestrictedPlasiyer: true,
@@ -121,6 +132,7 @@ export function resolveActivePlasiyerScope(
     hasCustomStockOverride,
     forbiddenStockGroups,
     canEditDocs,
+    canSellOutOfStock,
   };
 }
 
@@ -280,9 +292,14 @@ export function filterProductsForPlasiyer(
       const inRoute =
         Array.isArray(p.routeRepCodes) &&
         p.routeRepCodes.some((r) => r.trim().toUpperCase() === repCode);
-      if (!inRoute) continue;
-    } else if (hasLocationTaggedProducts && !scope.hasCustomStockOverride) {
+      if (!inRoute && !scope.canSellOutOfStock) continue;
+    } else if (
+      hasLocationTaggedProducts &&
+      !scope.hasCustomStockOverride &&
+      !scope.canSellOutOfStock
+    ) {
       // 4. Varsayılan ERP12 Lokasyon Stoku Filtresi (Örn: Plasiyerin Lokasyonu = "25 ADY 050")
+      // Not: Stoksuz satış yetkisi açıksa plasiyerin aracında/lokasyonunda hareket görmemiş (0 stoklu) ürünler de Tükendi olarak listelenir ve satılabilir.
       const inLocation =
         Array.isArray(p.locationNames) &&
         p.locationNames.some((l) => l.trim().toLocaleUpperCase('tr-TR') === locUpper);
@@ -290,14 +307,23 @@ export function filterProductsForPlasiyer(
     }
 
     // Plasiyere tanımlı lokasyon varsa o lokasyondaki stok miktarını göster
-    if (hasLocationTaggedProducts && p.locationStocks) {
-      const matchedLocKey = Object.keys(p.locationStocks).find(
-        (k) => k.trim().toLocaleUpperCase('tr-TR') === locUpper
-      );
-      if (matchedLocKey !== undefined) {
+    if (hasLocationTaggedProducts) {
+      const matchedLocKey = p.locationStocks
+        ? Object.keys(p.locationStocks).find(
+            (k) => k.trim().toLocaleUpperCase('tr-TR') === locUpper
+          )
+        : undefined;
+      if (matchedLocKey !== undefined && p.locationStocks) {
         filtered.push({
           ...p,
           stockQuantity: Number(p.locationStocks[matchedLocKey] ?? p.stockQuantity ?? 0),
+        });
+        continue;
+      }
+      if (scope.canSellOutOfStock && !scope.hasCustomStockOverride) {
+        filtered.push({
+          ...p,
+          stockQuantity: 0,
         });
         continue;
       }

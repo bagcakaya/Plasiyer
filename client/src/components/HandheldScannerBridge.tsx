@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ScanBarcode,
@@ -13,6 +13,7 @@ import {
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
 import { resolveMediaAssetUrl } from '../services/apiService';
+import { filterProductsForPlasiyer } from '../utils/plasiyerScope';
 import { soundNotification } from '../utils/soundNotification';
 import {
   cleanScannedBarcode,
@@ -25,6 +26,10 @@ import type { Product } from '../types';
 export const HandheldScannerBridge: React.FC = () => {
   const {
     isAuthenticated,
+    currentUser,
+    isCompanyManager,
+    canSellOutOfStock,
+    isQuoteSelectMode,
     userRole,
     cart,
     addToCart,
@@ -36,12 +41,20 @@ export const HandheldScannerBridge: React.FC = () => {
     setActiveTab,
   } = useApp();
 
-  const products = useLiveQuery(() => db.products.toArray(), []) || [];
+  const rawProducts = useLiveQuery(() => db.products.toArray(), []) || [];
+  const products = useMemo(
+    () =>
+      userRole === 'plasiyer'
+        ? filterProductsForPlasiyer(rawProducts, currentUser, isCompanyManager)
+        : rawProducts,
+    [rawProducts, userRole, currentUser, isCompanyManager, canSellOutOfStock]
+  );
   const productsRef = useRef<Product[]>(products);
   productsRef.current = products;
 
   const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
+  const [outOfStockMessage, setOutOfStockMessage] = useState<string | null>(null);
   const [qtyDraft, setQtyDraft] = useState<string | null>(null);
   const [isEditingQty, setIsEditingQty] = useState<boolean>(false);
 
@@ -53,6 +66,7 @@ export const HandheldScannerBridge: React.FC = () => {
     hideTimerRef.current = setTimeout(() => {
       setScannedProduct(null);
       setNotFoundCode(null);
+      setOutOfStockMessage(null);
       setQtyDraft(null);
     }, ms);
   };
@@ -60,7 +74,7 @@ export const HandheldScannerBridge: React.FC = () => {
   useEffect(() => {
     if (isEditingQty && hideTimerRef.current) {
       clearTimeout(hideTimerRef.current);
-    } else if (!isEditingQty && (scannedProduct || notFoundCode)) {
+    } else if (!isEditingQty && (scannedProduct || notFoundCode || outOfStockMessage)) {
       scheduleAutoHide(7500);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -86,15 +100,30 @@ export const HandheldScannerBridge: React.FC = () => {
 
     const matched = findProductByScannedBarcode(productsRef.current, code);
     if (matched) {
+      if (
+        (matched.stockQuantity ?? 0) <= 0 &&
+        !isQuoteSelectMode &&
+        !canSellOutOfStock
+      ) {
+        soundNotification.playBarcodeErrorBeep();
+        setScannedProduct(null);
+        setNotFoundCode(null);
+        setOutOfStockMessage(`"${matched.name}" stokta bulunmuyor (Stoksuz satış yetkisi kapalı)`);
+        scheduleAutoHide(4500);
+        return;
+      }
+
       soundNotification.playBarcodeBeep();
       addToCart(matched, 1);
       setNotFoundCode(null);
+      setOutOfStockMessage(null);
       setQtyDraft(null);
       setScannedProduct(matched);
       scheduleAutoHide(8500);
     } else {
       soundNotification.playBarcodeErrorBeep();
       setScannedProduct(null);
+      setOutOfStockMessage(null);
       setNotFoundCode(code);
       scheduleAutoHide(4500);
     }
@@ -207,7 +236,7 @@ export const HandheldScannerBridge: React.FC = () => {
     };
   }, [isAuthenticated]);
 
-  if (!scannedProduct && !notFoundCode) return null;
+  if (!scannedProduct && !notFoundCode && !outOfStockMessage) return null;
 
   const activeCustomer = userRole === 'customer' ? currentCustomerUser : selectedCustomer;
   const inCartItem = scannedProduct
@@ -225,7 +254,24 @@ export const HandheldScannerBridge: React.FC = () => {
 
   return (
     <div className="fixed left-3 right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] md:bottom-5 md:left-auto md:right-6 md:w-[430px] z-[75] animate-fadeIn">
-      {notFoundCode ? (
+      {outOfStockMessage ? (
+        <div className="bg-amber-600 text-white rounded-2xl p-3.5 shadow-2xl border border-amber-400/50 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertCircle className="w-5 h-5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold">Stokta Bulunmuyor • Satışa Kapalı</div>
+              <div className="text-[11px] opacity-95 truncate">{outOfStockMessage}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOutOfStockMessage(null)}
+            className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 transition shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      ) : notFoundCode ? (
         <div className="bg-rose-600 text-white rounded-2xl p-3.5 shadow-2xl border border-rose-400/50 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertCircle className="w-5 h-5 shrink-0" />

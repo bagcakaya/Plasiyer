@@ -54,6 +54,7 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
   const [useErpDefaultStocks, setUseErpDefaultStocks] = useState<boolean>(true);
   const [selectedStockGroups, setSelectedStockGroups] = useState<string[]>([]);
   const [canEditDocs, setCanEditDocs] = useState<boolean>(false);
+  const [canSellOutOfStock, setCanSellOutOfStock] = useState<boolean>(false);
 
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -92,6 +93,11 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
       account.accountRole === 'manager'
         ? account.canEditDocs ?? true
         : Boolean(account.canEditDocs)
+    );
+    setCanSellOutOfStock(
+      account.accountRole === 'manager'
+        ? account.canSellOutOfStock ?? true
+        : Boolean(account.canSellOutOfStock)
     );
 
     // Eğer yerel IndexedDB'de cari/stok yoksa veya başka firma düzenleniyorsa canlı API'den çek
@@ -246,6 +252,7 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
             ? undefined
             : selectedStockGroups,
           canEditDocs,
+          canSellOutOfStock,
         },
         resolvedConfig
       );
@@ -370,6 +377,80 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                     Yönetici yetkisiyle plasiyer kesilen Fiş ve Faturalarda kalem, miktar, fiyat ve iskonto düzenleyebilir.
+                  </p>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* BÖLÜM 0B: STOKTA BULUNMAYAN ÜRÜNLERİ SATMA YETKİSİ */}
+          <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 p-4 space-y-3 bg-emerald-50/40 dark:bg-emerald-950/20">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Package className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                  Stokta Bulunmayan (Tükendi) Ürünleri Satma Yetkisi
+                </h4>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  canSellOutOfStock
+                    ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {canSellOutOfStock ? 'Yetki Açık: Stoksuz Satış Yapabilir' : 'Yetki Kapalı: Stoksuz Satamaz'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setCanSellOutOfStock(false)}
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
+                  !canSellOutOfStock
+                    ? 'bg-slate-100 dark:bg-slate-800/90 border-slate-500 ring-2 ring-slate-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                }`}
+              >
+                <Lock
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    !canSellOutOfStock ? 'text-slate-700 dark:text-slate-200' : 'text-slate-400'
+                  }`}
+                />
+                <div>
+                  <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <span>Stoksuz Satış Yapamaz</span>
+                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-black">
+                      VARSAYILAN
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    Plasiyer stok miktarı 0 (Tükendi) olan ürünleri sepete ekleyemez ve satışını yapamaz.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCanSellOutOfStock(true)}
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
+                  canSellOutOfStock
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 ring-2 ring-emerald-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                }`}
+              >
+                <Package
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    canSellOutOfStock ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                  }`}
+                />
+                <div>
+                  <div className="font-extrabold text-slate-900 dark:text-white">
+                    Stokta Bulunmayan Ürünleri Satabilsin
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    Yönetici yetkisiyle plasiyer stokta bulunmayan (0 / Tükendi) ürünleri sepete ekleyip sipariş, fiş veya fatura kesebilir.
                   </p>
                 </div>
               </button>

@@ -70,6 +70,7 @@ interface AppContextType {
   currentUser: AuthUser | null;
   isCompanyManager: boolean;
   canEditDocs: boolean;
+  canSellOutOfStock: boolean;
   login: (user: AuthUser) => void;
   logout: () => void;
   userRole: UserRole;
@@ -626,7 +627,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return Boolean(matched?.canEditDocs ?? currentUser.canEditDocs ?? false);
   }, [currentUser, isCompanyManager]);
 
-  // Plasiyer / Yönetici oturumu açıkken yetki bayraklarını (canEditDocs, Rut, Stok) açılışta sunucuyla sessizce eşitle
+  const canSellOutOfStock = useMemo(() => {
+    if (!currentUser) return false;
+    if (currentUser.role === 'admin') return true;
+    if (currentUser.role !== 'plasiyer') return false;
+    const cCode = (currentUser.companyCode || '').trim().toUpperCase();
+    const rCode = (currentUser.salesRepCode || currentUser.code || '').trim().toUpperCase();
+    const matched = plasiyerAuthService
+      .getLocalAccounts()
+      .find(
+        (a) =>
+          (!cCode || a.companyCode.toUpperCase() === cCode) &&
+          a.repCode.toUpperCase() === rCode
+      );
+    if (isCompanyManager) {
+      return matched?.canSellOutOfStock ?? currentUser.canSellOutOfStock ?? true;
+    }
+    return Boolean(matched?.canSellOutOfStock ?? currentUser.canSellOutOfStock ?? false);
+  }, [currentUser, isCompanyManager]);
+
+  // Plasiyer / Yönetici oturumu açıkken yetki bayraklarını (canEditDocs, canSellOutOfStock, Rut, Stok) açılışta sunucuyla sessizce eşitle
   useEffect(() => {
     if (!currentUser || currentUser.role !== 'plasiyer' || !isOnline) return;
     let cancelled = false;
@@ -650,8 +670,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           matchedAcc.accountRole === 'manager'
             ? matchedAcc.canEditDocs ?? true
             : Boolean(matchedAcc.canEditDocs);
+        const nextCanSellOutOfStock =
+          matchedAcc.accountRole === 'manager'
+            ? matchedAcc.canSellOutOfStock ?? true
+            : Boolean(matchedAcc.canSellOutOfStock);
         if (
-          Boolean(currentUser.canEditDocs) !== nextCanEdit ||
+          currentUser.canEditDocs !== nextCanEdit ||
+          currentUser.canSellOutOfStock !== nextCanSellOutOfStock ||
           Boolean(currentUser.viewAllRoutes) !== Boolean(matchedAcc.viewAllRoutes) ||
           Boolean(currentUser.viewAllStocks) !== Boolean(matchedAcc.viewAllStocks)
         ) {
@@ -666,6 +691,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             erpAssignedStockGroups: matchedAcc.erpAssignedStockGroups,
             erpForbiddenStockGroups: matchedAcc.erpForbiddenStockGroups,
             canEditDocs: nextCanEdit,
+            canSellOutOfStock: nextCanSellOutOfStock,
           };
           setCurrentUser(updatedUser);
           localStorage.setItem('plasiyer_auth_user', JSON.stringify(updatedUser));
@@ -1289,6 +1315,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               allowedStockGroups: myAcc.allowedStockGroups,
               erpAssignedStockGroups: myAcc.erpAssignedStockGroups ?? prev.erpAssignedStockGroups,
               erpForbiddenStockGroups: myAcc.erpForbiddenStockGroups ?? prev.erpForbiddenStockGroups,
+              canEditDocs:
+                myAcc.accountRole === 'manager'
+                  ? myAcc.canEditDocs ?? true
+                  : Boolean(myAcc.canEditDocs),
+              canSellOutOfStock:
+                myAcc.accountRole === 'manager'
+                  ? myAcc.canSellOutOfStock ?? true
+                  : Boolean(myAcc.canSellOutOfStock),
             };
             const prevJson = JSON.stringify(prev);
             const nextJson = JSON.stringify(nextUser);
@@ -2122,7 +2156,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // AŞAMA 8: Sıcak Satış Kontrolü ve Araç Stoğu Düşümü (Yalnızca seçili ürünler için)
       if (userRole === 'plasiyer' && saleMode === 'hot') {
         const availability = await vanStockService.checkVanStockAvailability(selectedCartItems);
-        if (!availability.isAvailable) {
+        if (!availability.isAvailable && !canSellOutOfStock) {
           const shortageNames = availability.shortages
             .map((s) => `${s.productName} (İstenen: ${s.requested}, Araçta: ${s.inVan})`)
             .join(', ');
@@ -2560,6 +2594,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 matchedAcc.accountRole === 'manager'
                   ? matchedAcc.canEditDocs ?? true
                   : Boolean(matchedAcc.canEditDocs),
+              canSellOutOfStock:
+                matchedAcc.accountRole === 'manager'
+                  ? matchedAcc.canSellOutOfStock ?? true
+                  : Boolean(matchedAcc.canSellOutOfStock),
             };
             setCurrentUser(updatedUser);
             localStorage.setItem('plasiyer_auth_user', JSON.stringify(updatedUser));
@@ -2760,6 +2798,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currentUser,
         isCompanyManager,
         canEditDocs,
+        canSellOutOfStock,
         login,
         logout,
         userRole,

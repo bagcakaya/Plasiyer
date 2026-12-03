@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import {
   X,
@@ -23,6 +23,7 @@ import { db } from '../db';
 import type { Product } from '../types';
 import { useApp } from '../context/AppContext';
 import { resolveMediaAssetUrl } from '../services/apiService';
+import { filterProductsForPlasiyer } from '../utils/plasiyerScope';
 import {
   cleanScannedBarcode,
   findProductByScannedBarcode,
@@ -50,6 +51,10 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     calculateCustomerPrice,
     selectedCustomer,
     currentCustomerUser,
+    currentUser,
+    isCompanyManager,
+    canSellOutOfStock,
+    isQuoteSelectMode,
     userRole,
     setActiveTab,
   } = useApp();
@@ -83,7 +88,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const lastScannedCodeRef = useRef<string>('');
   const readerElementId = 'barcode-camera-reader';
 
-  const products = useLiveQuery(() => db.products.toArray(), []) || [];
+  const rawProducts = useLiveQuery(() => db.products.toArray(), []) || [];
+  const products = useMemo(
+    () =>
+      !selectOnly && userRole === 'plasiyer'
+        ? filterProductsForPlasiyer(rawProducts, currentUser, isCompanyManager)
+        : rawProducts,
+    [rawProducts, selectOnly, userRole, currentUser, isCompanyManager, canSellOutOfStock]
+  );
   const productsRef = useRef<Product[]>(products);
   productsRef.current = products;
 
@@ -122,6 +134,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     const matched = findProductByScannedBarcode(productsRef.current, code);
 
     if (matched) {
+      if (
+        !selectOnly &&
+        (matched.stockQuantity ?? 0) <= 0 &&
+        !isQuoteSelectMode &&
+        !canSellOutOfStock
+      ) {
+        soundNotification.playBarcodeErrorBeep();
+        setLastScannedProduct(null);
+        setScanStatusMessage(`"${matched.name}" stokta bulunmuyor (Stoksuz satış yetkisi kapalı)!`);
+        return;
+      }
+
       soundNotification.playBarcodeBeep();
       setLastScannedProduct(matched);
       setQtyDraft(null);

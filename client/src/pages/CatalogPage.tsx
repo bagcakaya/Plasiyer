@@ -69,6 +69,7 @@ export const CatalogPage: React.FC = () => {
     setSelectedCategory,
     selectedSubCategory,
     setSelectedSubCategory,
+    canSellOutOfStock,
     isQuoteSelectMode,
     quoteTargetCustomer,
     quoteCustomPrices,
@@ -101,13 +102,26 @@ export const CatalogPage: React.FC = () => {
     return PAGE_SIZE_OPTIONS.includes(saved as (typeof PAGE_SIZE_OPTIONS)[number]) ? saved : 20;
   });
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [onlyInStock, setOnlyInStock] = useState<boolean>(true);
-  const prevOnlyInStockRef = useRef<boolean>(true);
+  const allowOutOfStockSale = isQuoteSelectMode || canSellOutOfStock;
+  const [onlyInStock, setOnlyInStock] = useState<boolean>(() => !canSellOutOfStock);
+  const prevOnlyInStockRef = useRef<boolean>(!canSellOutOfStock);
 
   // Teklif Moduna Özel Hızlı Satır İçi Fiyat / İskonto Düzenleme Durumu
   const [editingPriceProductId, setEditingPriceProductId] = useState<string | null>(null);
   const [quotePriceDraft, setQuotePriceDraft] = useState<string>('');
   const [quoteDiscountDraft, setQuoteDiscountDraft] = useState<string>('');
+
+  // Stoksuz satış yetkisi açık olan Yönetici / Plasiyer için tükenen ürünleri otomatik görünür yap
+  useEffect(() => {
+    if (canSellOutOfStock) {
+      prevOnlyInStockRef.current = false;
+      setOnlyInStock(false);
+    } else if (!isQuoteSelectMode) {
+      prevOnlyInStockRef.current = true;
+      setOnlyInStock(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canSellOutOfStock]);
 
   // Teklif moduna girildiğinde stokta 0 / Tükendi görünen ürünlerin de teklif edilebilmesi için filtreyi otomatik aç
   useEffect(() => {
@@ -116,7 +130,7 @@ export const CatalogPage: React.FC = () => {
       setOnlyInStock(false);
       setEditingPriceProductId(null);
     } else {
-      setOnlyInStock(prevOnlyInStockRef.current);
+      setOnlyInStock(canSellOutOfStock ? false : prevOnlyInStockRef.current);
       setEditingPriceProductId(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -133,7 +147,7 @@ export const CatalogPage: React.FC = () => {
   const products = useMemo(() => {
     if (!rawProducts) return undefined;
     return filterProductsForPlasiyer(rawProducts, currentUser, isCompanyManager);
-  }, [rawProducts, currentUser, isCompanyManager]);
+  }, [rawProducts, currentUser, isCompanyManager, canSellOutOfStock]);
 
   const activeCustomer = userRole === 'customer' ? currentCustomerUser : selectedCustomer;
 
@@ -1000,9 +1014,9 @@ export const CatalogPage: React.FC = () => {
                     ) : (
                       <button
                         onClick={() => addToCart(product, 1)}
-                        disabled={isOutOfStock && !isQuoteSelectMode}
+                        disabled={isOutOfStock && !allowOutOfStockSale}
                         className={`w-full flex items-center justify-center gap-1 py-1.5 rounded-xl text-xs font-bold transition active:scale-95 shadow-xs ${
-                          isOutOfStock && !isQuoteSelectMode
+                          isOutOfStock && !allowOutOfStockSale
                             ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
                             : isQuoteSelectMode
                             ? 'bg-sky-600 hover:bg-sky-700 text-white'
@@ -1322,9 +1336,9 @@ export const CatalogPage: React.FC = () => {
                     ) : (
                       <button
                         onClick={() => addToCart(product, 1)}
-                        disabled={isOutOfStock && !isQuoteSelectMode}
+                        disabled={isOutOfStock && !allowOutOfStockSale}
                         className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition active:scale-95 shadow-xs ${
-                          isOutOfStock && !isQuoteSelectMode
+                          isOutOfStock && !allowOutOfStockSale
                             ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
                             : isQuoteSelectMode
                             ? 'bg-sky-600 hover:bg-sky-700 text-white'

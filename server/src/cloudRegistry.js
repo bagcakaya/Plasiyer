@@ -183,6 +183,12 @@ function normalizeAccount(a) {
         ? Boolean(a.canEditDocs)
         : true
       : Boolean(a.canEditDocs);
+  const canSellOutOfStock =
+    accountRole === 'manager'
+      ? a.canSellOutOfStock !== undefined
+        ? Boolean(a.canSellOutOfStock)
+        : true
+      : Boolean(a.canSellOutOfStock);
   return {
     id: `acc-${companyCode}-${repCode}`,
     companyCode,
@@ -204,6 +210,7 @@ function normalizeAccount(a) {
     erpAssignedStockGroups: normalizeStringArray(a.erpAssignedStockGroups),
     erpForbiddenStockGroups: normalizeStringArray(a.erpForbiddenStockGroups),
     canEditDocs,
+    canSellOutOfStock,
     updatedAt: a.updatedAt || new Date().toISOString(),
   };
 }
@@ -868,6 +875,12 @@ export const cloudRegistry = {
             : resolvedRole === 'manager'
             ? existing?.canEditDocs ?? true
             : Boolean(existing?.canEditDocs),
+        canSellOutOfStock:
+          typeof rawAccount?.canSellOutOfStock === 'boolean'
+            ? rawAccount.canSellOutOfStock
+            : resolvedRole === 'manager'
+            ? existing?.canSellOutOfStock ?? true
+            : Boolean(existing?.canSellOutOfStock),
         updatedAt: new Date().toISOString(),
       });
       delete store.deletedAccounts[key];
@@ -969,6 +982,10 @@ export const cloudRegistry = {
             existing?.accountRole === 'manager'
               ? existing.canEditDocs ?? true
               : Boolean(existing?.canEditDocs),
+          canSellOutOfStock:
+            existing?.accountRole === 'manager'
+              ? existing.canSellOutOfStock ?? true
+              : Boolean(existing?.canSellOutOfStock),
           updatedAt: nowIso,
         });
 

@@ -173,6 +173,10 @@ export const LoginPage: React.FC = () => {
         erpAssignedStockGroups: acc.erpAssignedStockGroups,
         erpForbiddenStockGroups: acc.erpForbiddenStockGroups,
         canEditDocs: acc.accountRole === 'manager' ? acc.canEditDocs ?? true : Boolean(acc.canEditDocs),
+        canSellOutOfStock:
+          acc.accountRole === 'manager'
+            ? acc.canSellOutOfStock ?? true
+            : Boolean(acc.canSellOutOfStock),
       };
 
       login(authUser);

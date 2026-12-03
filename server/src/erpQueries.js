@@ -2773,6 +2773,7 @@ export const erpQueries = {
           TUM_STOKLARI_GORUR bit NOT NULL DEFAULT 0,
           IZINLI_STOK_GRUPLARI nvarchar(max) NULL,
           BELGE_DUZENLEME_YETKISI bit NOT NULL DEFAULT 0,
+          STOKSUZ_SATIS_YETKISI bit NOT NULL DEFAULT 0,
           AKTIF bit NOT NULL DEFAULT 1,
           GUNCELLEME_TARIHI datetime NOT NULL DEFAULT GETDATE()
         );
@@ -2791,6 +2792,8 @@ export const erpQueries = {
           ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD IZINLI_STOK_GRUPLARI nvarchar(max) NULL;
         IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'BELGE_DUZENLEME_YETKISI') IS NULL
           ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD BELGE_DUZENLEME_YETKISI bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_BELGEDUZ DEFAULT 0;
+        IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'STOKSUZ_SATIS_YETKISI') IS NULL
+          ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD STOKSUZ_SATIS_YETKISI bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_STOKSUZ DEFAULT 0;
       END
       SELECT 1 AS ok;
     `;
@@ -3053,6 +3056,7 @@ export const erpQueries = {
           ISNULL(TUM_STOKLARI_GORUR, 0) AS viewAllStocks,
           IZINLI_STOK_GRUPLARI AS allowedStockGroupsJson,
           ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs,
+          ISNULL(STOKSUZ_SATIS_YETKISI, 0) AS canSellOutOfStock,
           CONVERT(varchar(19), GUNCELLEME_TARIHI, 120) AS updatedAt
         FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
         WHERE AKTIF = 1 ${filterSql}
@@ -3082,6 +3086,7 @@ export const erpQueries = {
               viewAllStocks: Boolean(r.viewAllStocks),
               allowedStockGroups: parseJsonStringArray(r.allowedStockGroupsJson),
               canEditDocs: role === 'manager' ? true : Boolean(r.canEditDocs),
+              canSellOutOfStock: role === 'manager' ? true : Boolean(r.canSellOutOfStock),
               updatedAt: String(r.updatedAt || ''),
             };
           });
@@ -3096,7 +3101,7 @@ export const erpQueries = {
       merged.set(acc.repCode.toUpperCase(), acc);
     }
     // ERP12 Personel Tanıtım Kartı (*** -> Personel No & Şifre) kayıtları birincil kaynaktır;
-    // ancak Yöneticinin Ayarlardan bu plasiyer için kaydettiği Rut, Stok ve Belge Düzenleme yetki tercihlerini (customAcc) korur!
+    // ancak Yöneticinin Ayarlardan bu plasiyer için kaydettiği Rut, Stok, Belge ve Stoksuz Satış yetki tercihlerini (customAcc) korur!
     for (const nativeAcc of nativeList) {
       if (!nativeAcc.repCode) continue;
       const rKey = nativeAcc.repCode.toUpperCase();
@@ -3110,6 +3115,7 @@ export const erpQueries = {
         viewAllStocks: customAcc ? Boolean(customAcc.viewAllStocks) : false,
         allowedStockGroups: customAcc?.allowedStockGroups ?? undefined,
         canEditDocs: effRole === 'manager' ? true : Boolean(customAcc?.canEditDocs),
+        canSellOutOfStock: effRole === 'manager' ? true : Boolean(customAcc?.canSellOutOfStock),
       });
     }
     return Array.from(merged.values());
@@ -3127,6 +3133,7 @@ export const erpQueries = {
     viewAllStocks,
     allowedStockGroups,
     canEditDocs,
+    canSellOutOfStock,
   }) {
     const esc = (v) => String(v ?? '').replace(/'/g, "''").trim();
     const cCode = esc(companyCode).toUpperCase();
@@ -3156,6 +3163,10 @@ export const erpQueries = {
     const hasCanEditDocs = typeof canEditDocs === 'boolean';
     const canEditDocsBit = roleVal === 'manager' ? (canEditDocs === false ? 0 : 1) : (canEditDocs ? 1 : 0);
 
+    const hasCanSellOutOfStock = typeof canSellOutOfStock === 'boolean';
+    const canSellOutOfStockBit =
+      roleVal === 'manager' ? (canSellOutOfStock === false ? 0 : 1) : (canSellOutOfStock ? 1 : 0);
+
     await this.ensurePlasiyerAccountsTable();
     await executeJsonQuery(`
       IF EXISTS (
@@ -3173,6 +3184,7 @@ export const erpQueries = {
             ${hasViewAllStocks ? `TUM_STOKLARI_GORUR = ${viewAllStocksBit},` : ''}
             ${hasAllowedStocks ? `IZINLI_STOK_GRUPLARI = ${allowedStocksSql},` : ''}
             ${hasCanEditDocs ? `BELGE_DUZENLEME_YETKISI = ${canEditDocsBit},` : ''}
+            ${hasCanSellOutOfStock ? `STOKSUZ_SATIS_YETKISI = ${canSellOutOfStockBit},` : ''}
             AKTIF = 1,
             GUNCELLEME_TARIHI = GETDATE()
         WHERE UPPER(FIRMA_KODU) = N'${cCode}' AND UPPER(PLASIYER_KODU) = N'${rCode}';
@@ -3182,12 +3194,12 @@ export const erpQueries = {
         INSERT INTO dbo.ERP12_MOBIL_PLASIYER (
           FIRMA_KODU, PLASIYER_KODU, AD, SOYAD, SIFRE, YETKI_ROLU,
           TUM_RUTLARI_GORUR, IZINLI_RUT_BOLGELERI, TUM_STOKLARI_GORUR, IZINLI_STOK_GRUPLARI,
-          BELGE_DUZENLEME_YETKISI, AKTIF, GUNCELLEME_TARIHI
+          BELGE_DUZENLEME_YETKISI, STOKSUZ_SATIS_YETKISI, AKTIF, GUNCELLEME_TARIHI
         )
         VALUES (
           N'${cCode}', N'${rCode}', N'${fName}', N'${lName}', N'${pwd}', N'${roleVal}',
           ${viewAllRoutesBit}, ${allowedRoutesSql}, ${viewAllStocksBit}, ${allowedStocksSql},
-          ${canEditDocsBit}, 1, GETDATE()
+          ${canEditDocsBit}, ${canSellOutOfStockBit}, 1, GETDATE()
         );
       END
       SELECT 1 AS ok;
@@ -3206,6 +3218,7 @@ export const erpQueries = {
       viewAllStocks: Boolean(viewAllStocks),
       allowedStockGroups: Array.isArray(allowedStockGroups) ? allowedStockGroups : undefined,
       canEditDocs: Boolean(canEditDocsBit),
+      canSellOutOfStock: Boolean(canSellOutOfStockBit),
     };
   },
 
@@ -3267,7 +3280,8 @@ export const erpQueries = {
           IZINLI_RUT_BOLGELERI AS allowedRouteRegionsJson,
           ISNULL(TUM_STOKLARI_GORUR, 0) AS viewAllStocks,
           IZINLI_STOK_GRUPLARI AS allowedStockGroupsJson,
-          ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs
+          ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs,
+          ISNULL(STOKSUZ_SATIS_YETKISI, 0) AS canSellOutOfStock
         FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
         WHERE AKTIF = 1
           AND UPPER(FIRMA_KODU) = N'${cCode}'
@@ -3304,6 +3318,7 @@ export const erpQueries = {
           viewAllStocks: Boolean(row.viewAllStocks),
           allowedStockGroups: parseJsonStringArray(row.allowedStockGroupsJson),
           canEditDocs: effRole === 'manager' ? true : Boolean(row.canEditDocs),
+          canSellOutOfStock: effRole === 'manager' ? true : Boolean(row.canSellOutOfStock),
         },
       };
     } catch (err) {

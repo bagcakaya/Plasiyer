@@ -354,6 +354,7 @@ export const plasiyerAuthService = {
     erpAssignedStockGroups?: string[];
     erpForbiddenStockGroups?: string[];
     canEditDocs?: boolean;
+    canSellOutOfStock?: boolean;
     updatedAt?: string;
   }): PlasiyerAccount {
     const companyCode = input.companyCode.trim().toUpperCase();
@@ -411,6 +412,12 @@ export const plasiyerAuthService = {
           : resolvedRole === 'manager'
           ? existing?.canEditDocs ?? true
           : Boolean(existing?.canEditDocs),
+      canSellOutOfStock:
+        input.canSellOutOfStock !== undefined
+          ? input.canSellOutOfStock
+          : resolvedRole === 'manager'
+          ? existing?.canSellOutOfStock ?? true
+          : Boolean(existing?.canSellOutOfStock),
       updatedAt: input.updatedAt || new Date().toISOString(),
     };
 
@@ -440,6 +447,7 @@ export const plasiyerAuthService = {
       viewAllStocks?: boolean;
       allowedStockGroups?: string[];
       canEditDocs?: boolean;
+      canSellOutOfStock?: boolean;
     },
     serverConfig?: ServerConfig
   ): Promise<PlasiyerAccount> {
@@ -457,6 +465,7 @@ export const plasiyerAuthService = {
       viewAllStocks: Boolean(savedLocal.viewAllStocks),
       allowedStockGroups: savedLocal.allowedStockGroups,
       canEditDocs: Boolean(savedLocal.canEditDocs),
+      canSellOutOfStock: Boolean(savedLocal.canSellOutOfStock),
     };
 
     // 1. Merkezi bulut kaydına (ve buluttan erişilebiliyorsa SQL'e) yaz
@@ -612,6 +621,10 @@ export const plasiyerAuthService = {
             remote.accountRole === 'manager'
               ? remote.canEditDocs ?? prev?.canEditDocs ?? true
               : Boolean(remote.canEditDocs ?? prev?.canEditDocs),
+          canSellOutOfStock:
+            remote.accountRole === 'manager'
+              ? remote.canSellOutOfStock ?? prev?.canSellOutOfStock ?? true
+              : Boolean(remote.canSellOutOfStock ?? prev?.canSellOutOfStock),
           updatedAt: remote.updatedAt || new Date().toISOString(),
         });
       }
@@ -1322,6 +1335,10 @@ export const plasiyerAuthService = {
                 cloudData.account.accountRole === 'manager'
                   ? cloudData.account.canEditDocs ?? true
                   : Boolean(cloudData.account.canEditDocs),
+              canSellOutOfStock:
+                cloudData.account.accountRole === 'manager'
+                  ? cloudData.account.canSellOutOfStock ?? true
+                  : Boolean(cloudData.account.canSellOutOfStock),
               updatedAt: cloudData.account.updatedAt,
             });
 
@@ -1416,6 +1433,10 @@ export const plasiyerAuthService = {
                 data.account.accountRole === 'manager'
                   ? data.account.canEditDocs ?? true
                   : Boolean(data.account.canEditDocs),
+              canSellOutOfStock:
+                data.account.accountRole === 'manager'
+                  ? data.account.canSellOutOfStock ?? true
+                  : Boolean(data.account.canSellOutOfStock),
             });
             return {
               success: true,
