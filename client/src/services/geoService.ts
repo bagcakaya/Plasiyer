@@ -1,7 +1,8 @@
 import type { VisitRecord, Customer, NavigationApp } from '../types';
 
 const GEOCODE_CACHE_KEY = 'plasiyer_geocode_cache_v2';
-const SAVED_GPS_FIX_KEY = 'plasiyer_live_gps_fix_v2';
+const SAVED_GPS_FIX_KEY = 'plasiyer_exact_gps_fix_v3';
+const SENSOR_BRIDGE_BASE = 'https://plasiyer.vercel.app';
 
 export interface SavedGpsFix {
   latitude: number;
@@ -656,15 +657,16 @@ export function saveLiveGpsFix(fix: SavedGpsFix): void {
 }
 
 /**
- * TAMAMEN UYGULAMA İÇİ SESSİZ CANLI KONUM ALMA (Hiçbir dış pencere, popup veya başka site AÇMAZ!):
- * 1. Önce tarayıcının yerleşik donanım GPS'ini dener.
- * 2. HTTP bağlantısı nedeniyle tarayıcı donanım GPS'ine izin vermezse, arka planda sessiz JSON isteğiyle
- *    cihazın kendi canlı ağ/operatör konumunu doğrudan uygulama içinde alır.
+ * Yöneticidekiyle (%100 aynı donanım/Wi-Fi sokak hassasiyetinde) gerçek canlı GPS konumunu alır:
+ * - HTTPS / localhost üzerinde doğrudan tarayıcı içinden okur.
+ * - HTTP sunucu (81.213.219.69:4000) üzerinde /api/gps-bridge izole sensör uç noktasını kullanır
+ *   (/api/* yolu Service Worker'dan tamamen muaftır; hiçbir uygulama ekranı, localStorage veya Yönetici oturumu içermez,
+ *   sadece koordinatı okuyup 0.15 saniyede kendi kendine kapanır ve ana sayfayı asla başka adrese yönlendirmez).
  */
-export async function acquireInAppLiveLocation(): Promise<SavedGpsFix | null> {
+export async function acquireInAppLiveLocation(allowSensorPopup = false): Promise<SavedGpsFix | null> {
   if (typeof window === 'undefined') return null;
 
-  // 1. Güvenli bağlamda veya izin verilmiş tarayıcıda doğrudan donanım GPS'i
+  // 1. Güvenli bağlamda doğrudan tarayıcı donanım/Wi-Fi GPS'i
   if ('geolocation' in navigator && window.isSecureContext) {
     const gpsFix = await new Promise<SavedGpsFix | null>((resolve) => {
       navigator.geolocation.getCurrentPosition(
@@ -676,7 +678,20 @@ export async function acquireInAppLiveLocation(): Promise<SavedGpsFix | null> {
             timestamp: pos.timestamp || Date.now(),
           });
         },
-        () => resolve(null),
+        () => {
+          navigator.geolocation.getCurrentPosition(
+            (pos2) => {
+              resolve({
+                latitude: pos2.coords.latitude,
+                longitude: pos2.coords.longitude,
+                accuracy: pos2.coords.accuracy || 25,
+                timestamp: pos2.timestamp || Date.now(),
+              });
+            },
+            () => resolve(null),
+            { enableHighAccuracy: false, timeout: 8000, maximumAge: 30000 }
+          );
+        },
         { enableHighAccuracy: true, timeout: 8000, maximumAge: 10000 }
       );
     });
@@ -686,68 +701,111 @@ export async function acquireInAppLiveLocation(): Promise<SavedGpsFix | null> {
     }
   }
 
-  // 2. HTTP sunucu bağlantısında tamamen sessiz (penceresiz) JSON ağ konumu
-  const jsonProviders: Array<{
-    url: string;
-    extract: (d: Record<string, unknown>) => { lat: number; lon: number } | null;
-  }> = [
-    {
-      url: 'https://ipwho.is/',
-      extract: (d) =>
-        d && d.success !== false
-          ? { lat: Number(d.latitude), lon: Number(d.longitude) }
-          : null,
-    },
-    {
-      url: 'https://get.geojs.io/v1/ip/geo.json',
-      extract: (d) =>
-        d ? { lat: Number(d.latitude), lon: Number(d.longitude) } : null,
-    },
-    {
-      url: 'https://ipapi.co/json/',
-      extract: (d) =>
-        d ? { lat: Number(d.latitude), lon: Number(d.longitude) } : null,
-    },
-    {
-      url: '/api/client-geo',
-      extract: (d) =>
-        d && d.success
-          ? { lat: Number(d.latitude), lon: Number(d.longitude) }
-          : null,
-    },
-  ];
-
-  for (const provider of jsonProviders) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(provider.url, {
-        signal: controller.signal,
-        cache: 'no-store',
-      }).finally(() => clearTimeout(timer));
-      if (!res.ok) continue;
-      const data = (await res.json()) as Record<string, unknown>;
-      const coords = provider.extract(data);
-      if (
-        coords &&
-        Number.isFinite(coords.lat) &&
-        Number.isFinite(coords.lon) &&
-        Math.abs(coords.lat) > 1 &&
-        Math.abs(coords.lon) > 1
-      ) {
-        const fix: SavedGpsFix = {
-          latitude: coords.lat,
-          longitude: coords.lon,
-          accuracy: 120,
-          timestamp: Date.now(),
-        };
-        saveLiveGpsFix(fix);
-        return fix;
-      }
-    } catch {
-      // sıradaki sağlayıcıyı dene
-    }
+  if (!allowSensorPopup) {
+    return getSavedLiveGpsFix();
   }
 
-  return null;
+  // 2. HTTP sunucuda kullanıcı butona tıkladığında izole /api/gps-bridge sensöründen birebir sokak GPS'i al
+  return new Promise<SavedGpsFix | null>((resolve) => {
+    const sid = `gps-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const currentOrigin = window.location.origin;
+    const sensorUrl = `${SENSOR_BRIDGE_BASE}/api/gps-bridge?sid=${encodeURIComponent(
+      sid
+    )}&origin=${encodeURIComponent(currentOrigin)}`;
+
+    let finished = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('message', onMsg);
+      if (pollTimer) clearInterval(pollTimer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+    };
+
+    const done = (fix: SavedGpsFix | null) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      if (fix) saveLiveGpsFix(fix);
+      resolve(fix);
+    };
+
+    const onMsg = (ev: MessageEvent) => {
+      const d = ev?.data;
+      if (!d || d.type !== 'PLASIYER_GPS_SENSOR_FIX') return;
+      if (d.sid && d.sid !== sid) return;
+      const lat = Number(d.latitude);
+      const lon = Number(d.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        done({
+          latitude: lat,
+          longitude: lon,
+          accuracy: Number(d.accuracy || 15),
+          timestamp: Number(d.timestamp) || Date.now(),
+        });
+      }
+    };
+
+    window.addEventListener('message', onMsg);
+
+    const popup = window.open(
+      sensorUrl,
+      'PlasiyerIsolatedGpsSensor',
+      'width=330,height=250,left=120,top=120,menubar=no,toolbar=no,location=no,status=no'
+    );
+
+    if (!popup) {
+      // Asla ana pencereyi başka adrese yönlendirme!
+      done(null);
+      return;
+    }
+
+    pollTimer = setInterval(async () => {
+      if (finished) return;
+      if (popup.closed) {
+        // Son kez relay kontrol et ve bitir
+        setTimeout(() => {
+          if (!finished) done(null);
+        }, 600);
+      }
+      const urls = [
+        `/api/gps-relay?sid=${encodeURIComponent(sid)}`,
+        `${SENSOR_BRIDGE_BASE}/api/gps-relay?sid=${encodeURIComponent(sid)}`,
+      ];
+      for (const u of urls) {
+        try {
+          const r = await fetch(u, { cache: 'no-store' });
+          if (r.ok) {
+            const j = await r.json();
+            if (j?.found && Number.isFinite(Number(j.latitude)) && Number.isFinite(Number(j.longitude))) {
+              try {
+                popup.close();
+              } catch {
+                // ignore
+              }
+              done({
+                latitude: Number(j.latitude),
+                longitude: Number(j.longitude),
+                accuracy: Number(j.accuracy || 15),
+                timestamp: Number(j.timestamp) || Date.now(),
+              });
+              return;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }, 700);
+
+    timeoutTimer = setTimeout(() => {
+      try {
+        popup.close();
+      } catch {
+        // ignore
+      }
+      done(null);
+    }, 30000);
+  });
 }

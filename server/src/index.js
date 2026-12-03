@@ -192,47 +192,192 @@ async function hasValidWriteAuthorization(req) {
 app.use(express.json({ limit: '12mb' }));
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 
-// HTTP Sunucu (örn. http://81.213.219.69:4000) üzerinden açılan cihazlar için
-// uygulama içi sessiz IP / Ağ Konum Çözümleme Servisi (Hiçbir dış pencere / popup açmaz!)
-app.get('/api/client-geo', async (req, res) => {
-  try {
-    const rawIp = getClientIp(req).replace(/^::ffff:/, '').trim();
-    const isPrivateIp =
-      !rawIp ||
-      rawIp === 'unknown' ||
-      rawIp === '127.0.0.1' ||
-      rawIp === '::1' ||
-      rawIp.startsWith('192.168.') ||
-      rawIp.startsWith('10.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(rawIp);
+// HTTP Sunucu (örn. http://81.213.219.69:4000) üzerinden çalışan Plasiyer ekranının,
+// hiçbir uygulama arayüzü / oturum / localStorage yüklemeden (/api/* yolu Service Worker'dan %100 muaftır)
+// yalnızca tarayıcı donanım GPS sensörünü okuyup anında kapanan izole sensör köprüsü:
+const gpsRelayStore = new Map();
 
-    const targetUrl = isPrivateIp
-      ? 'https://ipwho.is/'
-      : `https://ipwho.is/${encodeURIComponent(rawIp)}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const r = await fetch(targetUrl, { signal: controller.signal }).finally(() =>
-      clearTimeout(timer)
-    );
-    if (r.ok) {
-      const data = await r.json();
-      const lat = Number(data?.latitude);
-      const lon = Number(data?.longitude);
-      if (data?.success !== false && Number.isFinite(lat) && Number.isFinite(lon)) {
-        return res.json({
-          success: true,
-          latitude: lat,
-          longitude: lon,
-          city: String(data.city || data.region || '').trim(),
-          region: String(data.region || '').trim(),
-          country: String(data.country_code || '').trim(),
-        });
-      }
+function cleanupGpsRelayStore() {
+  const now = Date.now();
+  for (const [key, val] of gpsRelayStore.entries()) {
+    if (!val || now - val.savedAt > 2 * 60 * 1000) {
+      gpsRelayStore.delete(key);
     }
-  } catch {
-    // ignore ip-geo network error
   }
-  return res.json({ success: false });
+}
+
+app.get('/api/gps-bridge', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Cross-Origin-Opener-Policy', 'unsafe-none');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.send(`<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPS Sensörü</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      text-align: center;
+      user-select: none;
+    }
+    .box {
+      width: 100%;
+      max-width: 310px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 20px;
+      padding: 20px 16px;
+    }
+    .icon { font-size: 28px; margin-bottom: 8px; }
+    .title { font-size: 14px; font-weight: 800; margin-bottom: 6px; }
+    .msg { font-size: 12px; color: #94a3b8; line-height: 1.45; }
+    .msg.ok { color: #34d399; font-weight: 700; }
+    .msg.err { color: #fca5a5; }
+    button {
+      margin-top: 12px;
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 10px;
+      background: #2563eb;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="icon">📡</div>
+    <div class="title">Cihaz Konum Sensörü</div>
+    <div id="st" class="msg">Canlı konumunuz alınıyor, izin istenirse onaylayın...</div>
+    <button id="btn" type="button" style="display:none;">Tekrar Dene</button>
+  </div>
+  <script>
+    (function () {
+      var p = new URLSearchParams(window.location.search);
+      var sid = p.get('sid') || '';
+      var orig = p.get('origin') || '';
+      var st = document.getElementById('st');
+      var btn = document.getElementById('btn');
+
+      async function sendFix(pos) {
+        var payload = {
+          type: 'PLASIYER_GPS_SENSOR_FIX',
+          sid: sid,
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy || 15,
+          timestamp: Date.now()
+        };
+        st.className = 'msg ok';
+        st.textContent = '✓ Konum aktarıldı, pencere kapanıyor...';
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(payload, '*');
+          }
+        } catch (e) {}
+        var targets = [];
+        if (orig && orig.indexOf('http') === 0) {
+          targets.push(orig.replace(/\\/$/, '') + '/api/gps-relay');
+        }
+        targets.push('/api/gps-relay');
+        await Promise.all(targets.map(function (u) {
+          return fetch(u, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          }).catch(function () {});
+        }));
+        setTimeout(function () { window.close(); }, 150);
+      }
+
+      function readGps() {
+        btn.style.display = 'none';
+        st.className = 'msg';
+        st.textContent = 'Canlı konumunuz alınıyor...';
+        if (!navigator.geolocation) {
+          st.className = 'msg err';
+          st.textContent = 'Bu tarayıcıda GPS desteği bulunamadı.';
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          sendFix,
+          function (err) {
+            navigator.geolocation.getCurrentPosition(
+              sendFix,
+              function () {
+                st.className = 'msg err';
+                st.textContent = err && err.code === 1
+                  ? 'Konum izni kapalı. Adres çubuğundan Konum iznine İzin Ver deyip tekrar deneyin.'
+                  : 'GPS sinyali alınamadı.';
+                btn.style.display = 'block';
+              },
+              { enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 }
+            );
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 10000 }
+        );
+      }
+      btn.onclick = readGps;
+      readGps();
+    })();
+  </script>
+</body>
+</html>`);
+});
+
+app.post('/api/gps-relay', (req, res) => {
+  cleanupGpsRelayStore();
+  const sid = String(req.body?.sid || '').trim();
+  const latitude = Number(req.body?.latitude);
+  const longitude = Number(req.body?.longitude);
+  const accuracy = Number(req.body?.accuracy || 15);
+  if (
+    !sid ||
+    sid.length < 6 ||
+    sid.length > 80 ||
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180
+  ) {
+    return res.status(400).json({ success: false });
+  }
+  gpsRelayStore.set(sid, {
+    latitude,
+    longitude,
+    accuracy: Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 15,
+    timestamp: Number(req.body?.timestamp) || Date.now(),
+    savedAt: Date.now(),
+  });
+  return res.json({ success: true });
+});
+
+app.get('/api/gps-relay', (req, res) => {
+  cleanupGpsRelayStore();
+  const sid = String(req.query?.sid || '').trim();
+  const entry = sid ? gpsRelayStore.get(sid) : null;
+  if (!entry) return res.json({ found: false });
+  return res.json({
+    found: true,
+    latitude: entry.latitude,
+    longitude: entry.longitude,
+    accuracy: entry.accuracy,
+    timestamp: entry.timestamp,
+  });
 });
 
 // Canlı SQL veya Tünel gecikirse 2 dakika bekletmeden anında Bulut Aynası / Outbox kuyruğuna düşürmek için hızlı zaman aşımı sarmalayıcısı

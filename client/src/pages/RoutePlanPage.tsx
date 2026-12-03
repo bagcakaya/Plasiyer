@@ -250,19 +250,18 @@ export const RoutePlanPage: React.FC = () => {
   const [gpsNotice, setGpsNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
   const [isOptimizing, setIsOptimizing] = useState<boolean>(false);
 
-  // TAMAMEN UYGULAMA İÇİ SESSİZ CANLI KONUM ALMA (Hiçbir dış pencere, popup veya başka site AÇMAZ!)
-  const handleRequestLiveGps = useCallback(async () => {
+  const handleRequestLiveGps = useCallback(async (fromUserClick = true) => {
     setGpsNotice(null);
     setIsAcquiringGps(true);
     try {
-      const fix = await acquireInAppLiveLocation();
+      const fix = await acquireInAppLiveLocation(fromUserClick);
       if (fix) {
         setLiveLocation(fix);
         setGpsNotice(null);
-      } else {
+      } else if (fromUserClick) {
         setGpsNotice({
           type: 'error',
-          text: 'Canlı konum sinyali alınamadı. İnternet veya konum bağlantınızı kontrol edin.',
+          text: 'Canlı konum sinyali alınamadı. Konum izninizin açık olduğundan emin olun.',
         });
       }
     } finally {
@@ -282,10 +281,10 @@ export const RoutePlanPage: React.FC = () => {
     setGpsNotice(null);
   }, []);
 
-  // Sayfa açılışında hiçbir dış sayfa açmadan sessizce canlı konumu al
+  // Sayfa açılışında güvenli bağlamda doğrudan GPS'i, HTTP bağlamda ise son kaydedilmiş taze GPS'i yükle
   useEffect(() => {
-    if (!liveLocation) {
-      handleRequestLiveGps();
+    if (!liveLocation && !isHttpInsecureOrigin) {
+      handleRequestLiveGps(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -891,7 +890,7 @@ export const RoutePlanPage: React.FC = () => {
           <div className="flex items-center gap-1.5 flex-wrap flex-1 min-w-[220px]">
             <button
               type="button"
-              onClick={handleRequestLiveGps}
+              onClick={() => handleRequestLiveGps(true)}
               disabled={isAcquiringGps}
               className={`px-3 py-2 rounded-xl font-extrabold flex items-center gap-1.5 transition active:scale-95 shadow-xs ${
                 liveLocation
@@ -1073,7 +1072,7 @@ export const RoutePlanPage: React.FC = () => {
             customerMap={customerMap}
             liveLocation={liveLocation}
             isAcquiringGps={isAcquiringGps}
-            onRequestLiveGps={handleRequestLiveGps}
+            onRequestLiveGps={() => handleRequestLiveGps(true)}
             onAdjustLiveLocation={handleAdjustLiveLocation}
             selectedVisitId={selectedVisitId}
             onSelectVisit={(v) => setSelectedVisitId(v.id || null)}
