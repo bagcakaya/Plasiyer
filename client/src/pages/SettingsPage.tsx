@@ -576,6 +576,9 @@ export const SettingsPage: React.FC = () => {
           canEditDocs: isSelfManager
             ? existingAcc?.canEditDocs ?? true
             : Boolean(existingAcc?.canEditDocs),
+          canSellOutOfStock: isSelfManager
+            ? existingAcc?.canSellOutOfStock ?? true
+            : Boolean(existingAcc?.canSellOutOfStock),
         },
         serverConfig
       );
@@ -1061,40 +1064,66 @@ export const SettingsPage: React.FC = () => {
                         setRepPassword(acc.password);
                         setRepNotice(null);
                       }}
-                      className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 cursor-pointer transition ${
+                      className={`p-3 rounded-xl border flex flex-col gap-2.5 cursor-pointer transition overflow-hidden min-w-0 ${
                         isEditingThis
                           ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-400/70 dark:border-blue-700'
                           : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                       }`}
                     >
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
-                            {acc.repCode}
-                          </span>
-                          <span className="font-bold text-xs text-slate-900 dark:text-white truncate">
-                            {fullName}
-                          </span>
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                            Plasiyer
-                          </span>
-                          {acc.locationName && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60">
-                              Lokasyon: {acc.locationName}
+                      <div className="min-w-0 w-full space-y-1.5">
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 shrink-0">
+                              {acc.repCode}
                             </span>
-                          )}
+                            <span className="font-bold text-xs text-slate-900 dark:text-white truncate max-w-full">
+                              {fullName}
+                            </span>
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-400 shrink-0">
+                              Plasiyer
+                            </span>
+                            {acc.locationName && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60 truncate max-w-full">
+                                Lokasyon: {acc.locationName}
+                              </span>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              if (
+                                !window.confirm(
+                                  `"${acc.repCode}" (${fullName}) plasiyer hesabını silmek istediğinize emin misiniz?`
+                                )
+                              ) {
+                                return;
+                              }
+                              const remaining = await plasiyerAuthService.deleteAccount(
+                                acc.companyCode,
+                                acc.repCode,
+                                serverConfig
+                              );
+                              setPlasiyerAccounts(remaining);
+                            }}
+                            className="p-1.5 -mt-0.5 -mr-0.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition shrink-0"
+                            title="Plasiyer hesabını sil"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
 
-                        <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                        <div className="flex items-center gap-1.5 flex-wrap text-[10px] min-w-0">
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold max-w-full ${
                               acc.viewAllRoutes
                                 ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
                                 : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
                             }`}
                           >
-                            <MapPin className="w-3 h-3" />
-                            <span>
+                            <MapPin className="w-3 h-3 shrink-0" />
+                            <span className="truncate">
                               {acc.viewAllRoutes
                                 ? 'Tüm Rut Bölgeleri'
                                 : `Sadece Kendi Rutları (${routeCount > 0 ? `${routeCount} Bölge` : 'Tanımlı'})`}
@@ -1102,14 +1131,14 @@ export const SettingsPage: React.FC = () => {
                           </span>
 
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold max-w-full ${
                               acc.viewAllStocks
                                 ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
                                 : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
                             }`}
                           >
-                            <Package className="w-3 h-3" />
-                            <span>
+                            <Package className="w-3 h-3 shrink-0" />
+                            <span className="truncate">
                               {acc.viewAllStocks
                                 ? 'Tüm Stoklar'
                                 : `Sadece Kendi Stokları${acc.locationName ? ` (${acc.locationName})` : ''}`}
@@ -1117,37 +1146,37 @@ export const SettingsPage: React.FC = () => {
                           </span>
 
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold max-w-full ${
                               acc.canEditDocs
                                 ? 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-800 dark:text-indigo-300'
                                 : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                             }`}
                           >
                             {acc.canEditDocs ? (
-                              <FileCheck className="w-3 h-3" />
+                              <FileCheck className="w-3 h-3 shrink-0" />
                             ) : (
-                              <Lock className="w-3 h-3" />
+                              <Lock className="w-3 h-3 shrink-0" />
                             )}
-                            <span>
+                            <span className="truncate">
                               {acc.canEditDocs
-                                ? 'Fiş & Fatura Düzenleme: Açık'
-                                : 'Fiş & Fatura Düzenleme: Kapalı'}
+                                ? 'Fiş & Fatura: Açık'
+                                : 'Fiş & Fatura: Kapalı'}
                             </span>
                           </span>
 
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold max-w-full ${
                               acc.canSellOutOfStock
                                 ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300'
                                 : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                             }`}
                           >
                             {acc.canSellOutOfStock ? (
-                              <Package className="w-3 h-3" />
+                              <Package className="w-3 h-3 shrink-0" />
                             ) : (
-                              <Lock className="w-3 h-3" />
+                              <Lock className="w-3 h-3 shrink-0" />
                             )}
-                            <span>
+                            <span className="truncate">
                               {acc.canSellOutOfStock
                                 ? 'Stoksuz Satış: Açık'
                                 : 'Stoksuz Satış: Kapalı'}
@@ -1156,7 +1185,10 @@ export const SettingsPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap" onClick={(e) => e.stopPropagation()}>
+                      <div
+                        className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 w-full min-w-0 pt-2 border-t border-slate-200/70 dark:border-slate-800"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={async () => {
@@ -1180,16 +1212,16 @@ export const SettingsPage: React.FC = () => {
                             );
                             setPlasiyerAccounts(plasiyerAuthService.getLocalAccounts());
                           }}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 shadow-2xs transition active:scale-95 border ${
+                          className={`w-full min-w-0 px-2 py-2 rounded-lg text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-2xs transition active:scale-95 border ${
                             acc.canEditDocs
                               ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600'
                               : 'bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                           }`}
                           title="Bu plasiyere Fiş ve Fatura üzerinde değişiklik yapma yetkisi ver / kaldır"
                         >
-                          <FileCheck className="w-3.5 h-3.5" />
-                          <span>
-                            {acc.canEditDocs ? 'Fiş/Fatura Yetkisi Açık ✓' : 'Fiş/Fatura Yetkisi Ver'}
+                          <FileCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {acc.canEditDocs ? 'Fiş/Fatura Açık ✓' : 'Fiş/Fatura Yetkisi'}
                           </span>
                         </button>
 
@@ -1216,71 +1248,50 @@ export const SettingsPage: React.FC = () => {
                             );
                             setPlasiyerAccounts(plasiyerAuthService.getLocalAccounts());
                           }}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 shadow-2xs transition active:scale-95 border ${
+                          className={`w-full min-w-0 px-2 py-2 rounded-lg text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-2xs transition active:scale-95 border ${
                             acc.canSellOutOfStock
                               ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
                               : 'bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                           }`}
                           title="Bu plasiyere Stokta Bulunmayan (Tükendi) ürünleri satma yetkisi ver / kaldır"
                         >
-                          <Package className="w-3.5 h-3.5" />
-                          <span>
+                          <Package className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
                             {acc.canSellOutOfStock
                               ? 'Stoksuz Satış Açık ✓'
-                              : 'Stoksuz Satış Yetkisi Ver'}
+                              : 'Stoksuz Satış Yetkisi'}
                           </span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => setScopeTargetAccount(acc)}
-                          className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold flex items-center gap-1 shadow-2xs transition active:scale-95"
+                          className="w-full min-w-0 px-2 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-2xs transition active:scale-95"
                           title="Plasiyerin görebileceği Rut Bölgelerini, Stokları ve Belge Yetkilerini düzenle"
                         >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Rut &amp; Stok Yetkileri</span>
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Rut &amp; Stok Yetkileri</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => handleCopyInviteLink(acc)}
-                          className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-blue-600 dark:text-blue-400 flex items-center gap-1 transition"
+                          className="w-full min-w-0 px-2 py-2 rounded-lg bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-blue-600 dark:text-blue-400 flex items-center justify-center gap-1 transition active:scale-95"
                           title="Plasiyerin telefonunda tek tıkla kurulum yapmak için bağlantıyı kopyala"
                         >
                           {copiedAccountId === acc.id ? (
                             <>
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                              <span className="text-emerald-600 dark:text-emerald-400">Kopyalandı</span>
+                              <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                              <span className="text-emerald-600 dark:text-emerald-400 truncate">
+                                Kopyalandı
+                              </span>
                             </>
                           ) : (
                             <>
-                              <Share2 className="w-3.5 h-3.5" />
-                              <span>Mobil Link</span>
+                              <Share2 className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">Mobil Link</span>
                             </>
                           )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (
-                              !window.confirm(
-                                `"${acc.repCode}" (${fullName}) plasiyer hesabını silmek istediğinize emin misiniz?`
-                              )
-                            ) {
-                              return;
-                            }
-                            const remaining = await plasiyerAuthService.deleteAccount(
-                              acc.companyCode,
-                              acc.repCode,
-                              serverConfig
-                            );
-                            setPlasiyerAccounts(remaining);
-                          }}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
-                          title="Plasiyer hesabını sil"
-                        >
-                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
@@ -2119,83 +2130,104 @@ export const SettingsPage: React.FC = () => {
                       setRepPassword(acc.password);
                       setRepNotice(null);
                     }}
-                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 cursor-pointer transition ${
+                    className={`p-3 rounded-xl border flex flex-col gap-2 cursor-pointer transition overflow-hidden min-w-0 ${
                       isSelectedAcc
                         ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-400/70 dark:border-blue-700'
                         : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                     }`}
                   >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
-                          {acc.companyCode}
-                        </span>
-                        <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                            acc.accountRole === 'manager'
-                              ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
-                              : 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300'
-                          }`}
-                        >
-                          {acc.accountRole === 'manager' ? 'Firma Yetkilisi' : 'Plasiyer'}
-                        </span>
-                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
-                          {acc.repCode}
-                        </span>
-                        <span className="font-bold text-xs text-slate-900 dark:text-white truncate">
-                          {fullName}
-                        </span>
+                    <div className="min-w-0 w-full space-y-1.5">
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 shrink-0">
+                            {acc.companyCode}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                              acc.accountRole === 'manager'
+                                ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                                : 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300'
+                            }`}
+                          >
+                            {acc.accountRole === 'manager' ? 'Firma Yetkilisi' : 'Plasiyer'}
+                          </span>
+                          <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 shrink-0">
+                            {acc.repCode}
+                          </span>
+                          <span className="font-bold text-xs text-slate-900 dark:text-white truncate max-w-full">
+                            {fullName}
+                          </span>
+                        </div>
+
+                        {plasiyerAccounts.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const remaining = await plasiyerAuthService.deleteAccount(
+                                acc.companyCode,
+                                acc.repCode,
+                                serverConfig
+                              );
+                              setPlasiyerAccounts(remaining);
+                            }}
+                            className="p-1.5 -mt-0.5 -mr-0.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition shrink-0"
+                            title="Plasiyer hesabını sil"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
 
                       {acc.accountRole !== 'manager' && (
-                        <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                        <div className="flex items-center gap-1.5 flex-wrap text-[10px] min-w-0">
                           <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-bold ${
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold max-w-full ${
                               acc.viewAllRoutes
                                 ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
                                 : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
                             }`}
                           >
-                            <MapPin className="w-2.5 h-2.5" />
-                            <span>
+                            <MapPin className="w-2.5 h-2.5 shrink-0" />
+                            <span className="truncate">
                               {acc.viewAllRoutes ? 'Tüm Rutlar' : 'Sadece Kendi Rutları'}
                             </span>
                           </span>
                           <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-bold ${
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold max-w-full ${
                               acc.viewAllStocks
                                 ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
                                 : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
                             }`}
                           >
-                            <Package className="w-2.5 h-2.5" />
-                            <span>
+                            <Package className="w-2.5 h-2.5 shrink-0" />
+                            <span className="truncate">
                               {acc.viewAllStocks
                                 ? 'Tüm Stoklar'
                                 : `Kendi Stokları${acc.locationName ? ` (${acc.locationName})` : ''}`}
                             </span>
                           </span>
                           <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-bold ${
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold max-w-full ${
                               acc.canEditDocs
                                 ? 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-800 dark:text-indigo-300'
                                 : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                             }`}
                           >
-                            <FileCheck className="w-2.5 h-2.5" />
-                            <span>
-                              {acc.canEditDocs ? 'Fiş/Fatura Yetkisi Açık' : 'Fiş/Fatura Salt Okunur'}
+                            <FileCheck className="w-2.5 h-2.5 shrink-0" />
+                            <span className="truncate">
+                              {acc.canEditDocs ? 'Fiş/Fatura Açık' : 'Fiş/Fatura Salt Okunur'}
                             </span>
                           </span>
                           <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded font-bold ${
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold max-w-full ${
                               acc.canSellOutOfStock
                                 ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300'
                                 : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                             }`}
                           >
-                            <Package className="w-2.5 h-2.5" />
-                            <span>
+                            <Package className="w-2.5 h-2.5 shrink-0" />
+                            <span className="truncate">
                               {acc.canSellOutOfStock ? 'Stoksuz Satış Açık' : 'Stoksuz Satış Kapalı'}
                             </span>
                           </span>
@@ -2203,7 +2235,12 @@ export const SettingsPage: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0 flex-wrap" onClick={(e) => e.stopPropagation()}>
+                    <div
+                      className={`grid grid-cols-2 ${
+                        acc.accountRole !== 'manager' ? 'lg:grid-cols-4' : 'sm:grid-cols-3'
+                      } gap-1.5 w-full min-w-0 pt-2 border-t border-slate-200/70 dark:border-slate-800`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
                         onClick={async () => {
@@ -2237,18 +2274,18 @@ export const SettingsPage: React.FC = () => {
                           );
                           setPlasiyerAccounts(plasiyerAuthService.getLocalAccounts());
                         }}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold flex items-center gap-1 transition border ${
+                        className={`w-full min-w-0 px-2 py-1.5 rounded-lg text-[10px] font-extrabold flex items-center justify-center gap-1 transition border ${
                           (acc.accountRole === 'manager' ? acc.canEditDocs ?? true : Boolean(acc.canEditDocs))
                             ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600'
                             : 'bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                         }`}
                         title="Fiş ve Fatura düzenleme yetkisini aç / kapat"
                       >
-                        <FileCheck className="w-3 h-3" />
-                        <span>
+                        <FileCheck className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
                           {(acc.accountRole === 'manager' ? acc.canEditDocs ?? true : Boolean(acc.canEditDocs))
                             ? 'Belge Yetkisi Açık ✓'
-                            : 'Belge Yetkisi Ver'}
+                            : 'Belge Yetkisi'}
                         </span>
                       </button>
 
@@ -2285,7 +2322,7 @@ export const SettingsPage: React.FC = () => {
                           );
                           setPlasiyerAccounts(plasiyerAuthService.getLocalAccounts());
                         }}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold flex items-center gap-1 transition border ${
+                        className={`w-full min-w-0 px-2 py-1.5 rounded-lg text-[10px] font-extrabold flex items-center justify-center gap-1 transition border ${
                           (acc.accountRole === 'manager'
                             ? acc.canSellOutOfStock ?? true
                             : Boolean(acc.canSellOutOfStock))
@@ -2294,13 +2331,13 @@ export const SettingsPage: React.FC = () => {
                         }`}
                         title="Stokta bulunmayan (Tükendi) ürünleri satma yetkisini aç / kapat"
                       >
-                        <Package className="w-3 h-3" />
-                        <span>
+                        <Package className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
                           {(acc.accountRole === 'manager'
                             ? acc.canSellOutOfStock ?? true
                             : Boolean(acc.canSellOutOfStock))
                             ? 'Stoksuz Satış Açık ✓'
-                            : 'Stoksuz Satış Yetkisi Ver'}
+                            : 'Stoksuz Satış Yetkisi'}
                         </span>
                       </button>
 
@@ -2308,50 +2345,34 @@ export const SettingsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setScopeTargetAccount(acc)}
-                          className="px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-extrabold flex items-center gap-1 transition"
+                          className="w-full min-w-0 px-2 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-extrabold flex items-center justify-center gap-1 transition"
                           title="Plasiyerin görebileceği Rut Bölgelerini ve Stokları düzenle"
                         >
-                          <ShieldCheck className="w-3 h-3" />
-                          <span>Rut &amp; Stok Yetkisi</span>
+                          <ShieldCheck className="w-3 h-3 shrink-0" />
+                          <span className="truncate">Rut &amp; Stok Yetkisi</span>
                         </button>
                       )}
 
                       <button
                         type="button"
                         onClick={() => handleCopyInviteLink(acc)}
-                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-blue-600 dark:text-blue-400 flex items-center gap-1 transition"
+                        className="w-full min-w-0 px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-blue-600 dark:text-blue-400 flex items-center justify-center gap-1 transition"
                         title="Plasiyerin telefonunda tek tıkla firma bağlantısını tanımlamak için kurulum linkini kopyala"
                       >
                         {copiedAccountId === acc.id ? (
                           <>
-                            <Check className="w-3 h-3 text-emerald-500" />
-                            <span className="text-emerald-600 dark:text-emerald-400">Kopyalandı</span>
+                            <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                            <span className="text-emerald-600 dark:text-emerald-400 truncate">
+                              Kopyalandı
+                            </span>
                           </>
                         ) : (
                           <>
-                            <Share2 className="w-3 h-3" />
-                            <span>Mobil Link</span>
+                            <Share2 className="w-3 h-3 shrink-0" />
+                            <span className="truncate">Mobil Link</span>
                           </>
                         )}
                       </button>
-
-                      {plasiyerAccounts.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const remaining = await plasiyerAuthService.deleteAccount(
-                              acc.companyCode,
-                              acc.repCode,
-                              serverConfig
-                            );
-                            setPlasiyerAccounts(remaining);
-                          }}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
-                          title="Plasiyer hesabını sil"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
                     </div>
                   </div>
                 );
