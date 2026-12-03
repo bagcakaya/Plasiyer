@@ -2153,8 +2153,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         documentType === 'receipt' ? 'FIS-' : documentType === 'invoice' ? 'FTR-' : 'ORD-';
       const tempId = prefix + dateStr + '-' + Math.floor(1000 + Math.random() * 9000);
 
+      const isManagerActor =
+        isCompanyManager ||
+        (currentUser?.code || '').trim().toUpperCase() === 'YONETICI' ||
+        (currentUser?.salesRepCode || '').trim().toUpperCase() === 'YONETICI';
+
+      const assignedUserLoc = !isManagerActor ? findAssignedLocationForUser(allErpLocations) : null;
+      const effectiveAssignedLocName = (
+        assignedUserLoc?.name ||
+        (!isManagerActor ? currentUser?.locationName : '') ||
+        ''
+      ).trim();
+      const hasNonMerkezAssignedLoc =
+        Boolean(effectiveAssignedLocName) &&
+        effectiveAssignedLocName.toUpperCase() !== 'MERKEZ';
+
       // AŞAMA 8: Sıcak Satış Kontrolü ve Araç Stoğu Düşümü (Yalnızca seçili ürünler için)
-      if (userRole === 'plasiyer' && saleMode === 'hot') {
+      if (userRole === 'plasiyer' && !isManagerActor && saleMode === 'hot') {
         const availability = await vanStockService.checkVanStockAvailability(selectedCartItems);
         if (!availability.isAvailable && !canSellOutOfStock) {
           const shortageNames = availability.shortages
@@ -2167,18 +2182,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         // Araç stoğundan anlık düşüm yap
-        await vanStockService.recordHotSaleDeduction(selectedCartItems, vanPlate);
+        await vanStockService.recordHotSaleDeduction(
+          selectedCartItems,
+          effectiveAssignedLocName || vanPlate
+        );
+      } else if (
+        userRole === 'plasiyer' &&
+        !isManagerActor &&
+        hasNonMerkezAssignedLoc &&
+        (documentType === 'receipt' || documentType === 'invoice')
+      ) {
+        // Plasiyer kendi araç/şube lokasyonuna bağlıysa Fiş/Fatura kesildiğinde yerel araç stoğunu da düş
+        await vanStockService
+          .recordHotSaleDeduction(selectedCartItems, effectiveAssignedLocName)
+          .catch(() => {});
       }
 
-      const activeRepCode =
-        (currentUser?.salesRepCode || currentUser?.code || salesRep.code || '').trim() ||
-        (activeCust?.salesRepCode && activeCust.salesRepCode !== '0'
-          ? activeCust.salesRepCode
-          : '');
-      const activeRepName = (currentUser?.name || salesRep.name || '').trim();
+      const activeRepCode = isManagerActor
+        ? 'YONETICI'
+        : (currentUser?.salesRepCode || currentUser?.code || salesRep.code || '').trim() ||
+          (activeCust?.salesRepCode && activeCust.salesRepCode !== '0'
+            ? activeCust.salesRepCode
+            : '');
+      const activeRepName = isManagerActor
+        ? 'Firma Yetkilisi'
+        : (currentUser?.name || salesRep.name || '').trim();
 
       const customerLoc = [activeCust?.district, activeCust?.city].filter(Boolean).join(' / ');
       const customerFullAddress = [activeCust?.address, customerLoc].filter(Boolean).join(' • ');
+
+      const effectiveOrderSaleType: SaleMode =
+        userRole === 'plasiyer' && !isManagerActor
+          ? hasNonMerkezAssignedLoc
+            ? 'hot'
+            : saleMode
+          : 'cold';
+      const effectiveOrderVanPlate =
+        userRole === 'plasiyer' && !isManagerActor
+          ? hasNonMerkezAssignedLoc
+            ? effectiveAssignedLocName
+            : saleMode === 'hot'
+            ? vanPlate
+            : undefined
+          : undefined;
 
       const newOrder: Order = {
         tempId,
@@ -2196,7 +2242,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notes: notes || '',
         items: selectedCartItems.map(({ image: _img, ...it }) => ({
           ...it,
-          saleType: userRole === 'plasiyer' ? saleMode : 'cold',
+          saleType: effectiveOrderSaleType,
         })),
         subtotal: cartSummary.subtotal,
         totalDiscount: cartSummary.totalDiscount,
@@ -2205,10 +2251,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         campaignDiscount: cartSummary.campaignDiscountAmount,
         totalCampaignSavings: cartSummary.totalCampaignSavings,
         appliedCampaigns: cartSummary.appliedCampaigns,
-        saleType: userRole === 'plasiyer' ? saleMode : 'cold',
-        vanPlate: userRole === 'plasiyer' && saleMode === 'hot' ? vanPlate : undefined,
-        vanWarehouseCode:
-          userRole === 'plasiyer' && saleMode === 'hot' ? '02 ARAÇ DEPOSU' : undefined,
+        saleType: effectiveOrderSaleType,
+        vanPlate: effectiveOrderVanPlate,
+        vanWarehouseCode: effectiveOrderVanPlate
+          ? effectiveAssignedLocName || '02 ARAÇ DEPOSU'
+          : undefined,
         ...(documentType === 'invoice'
           ? {
               invoiceStatus: 'invoiced',
@@ -2241,6 +2288,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const newBal = Number(((cust.balance || 0) + cartSummary.grandTotal).toFixed(2));
             await db.customers.update(activeCust.id, { balance: newBal });
           }
+        }
+
+        if (assignedUserLoc && isOnline && !isDemoMode(serverConfig)) {
+          loadStocksForLocation(assignedUserLoc, serverConfig).catch(() => {});
         }
 
         // Seçili ürünleri sepetten çıkar ve aktif cariyi kapatarak yeni cariye hazır hale getir
@@ -2312,9 +2363,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const tempId = `THS-${dateStr}-${randomSuffix}`;
       const receiptNo = `MAK-${dateStr.slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-      const activeRepCode =
-        (currentUser?.salesRepCode || currentUser?.code || salesRep.code || '').trim();
-      const activeRepName = (currentUser?.name || salesRep.name || '').trim();
+      const isManagerActor =
+        isCompanyManager ||
+        (currentUser?.code || '').trim().toUpperCase() === 'YONETICI' ||
+        (currentUser?.salesRepCode || '').trim().toUpperCase() === 'YONETICI';
+      const activeRepCode = isManagerActor
+        ? 'YONETICI'
+        : (currentUser?.salesRepCode || currentUser?.code || salesRep.code || '').trim();
+      const activeRepName = isManagerActor
+        ? 'Firma Yetkilisi'
+        : (currentUser?.name || salesRep.name || '').trim();
 
       const newCollection: CollectionRecord = {
         tempId,

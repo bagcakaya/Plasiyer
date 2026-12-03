@@ -1487,37 +1487,26 @@ export const erpQueries = {
         DECLARE @cariAdresId bigint;
         SELECT TOP 1 @cariAdresId = ID FROM CARI_ADRES WITH(NOLOCK) WHERE CARI = @cariId ORDER BY ID ASC;
 
-        DECLARE @lokId bigint;
-        IF N'${safeSaleType}' = N'hot' AND N'${safeVanPlate}' <> N''
-        BEGIN
-          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK)
-          WHERE ISNULL(AKTIF, 1) = 1
-            AND (
-              UPPER(LTRIM(RTRIM(AD))) = UPPER(N'${safeVanPlate}')
-              OR UPPER(REPLACE(AD, N' ', N'')) = UPPER(REPLACE(N'${safeVanPlate}', N' ', N''))
-            );
-        END;
-        IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ID = 75919;
-        IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) ORDER BY ID ASC;
-
-        DECLARE @projeId bigint;
-        SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = 75916;
-        IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) ORDER BY ID ASC;
-
         DECLARE @dovizId bigint;
         SELECT TOP 1 @dovizId = ID FROM DOVIZ_AD WITH(NOLOCK) WHERE ID = 1;
         IF @dovizId IS NULL SELECT TOP 1 @dovizId = ID FROM DOVIZ_AD WITH(NOLOCK) ORDER BY ID ASC;
 
-        DECLARE @cariPersonelId bigint;
-        DECLARE @personelAdSoyad nvarchar(200);
-        SET @cariPersonelId = 0;
-        SET @personelAdSoyad = N'';
+        DECLARE @cariPersonelId bigint = 0;
+        DECLARE @personelAdSoyad nvarchar(200) = N'';
+        DECLARE @personelLokId bigint = NULL;
+        DECLARE @personelKasaId bigint = NULL;
+        DECLARE @personelProjeId bigint = NULL;
 
-        IF N'${safeSalesRepCode}' <> N'' AND N'${safeSalesRepCode}' <> N'0'
+        IF N'${safeSalesRepCode}' <> N''
+           AND N'${safeSalesRepCode}' <> N'0'
+           AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI'
         BEGIN
           SELECT TOP 1
             @cariPersonelId = C.ID,
-            @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N'')))
+            @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N''))),
+            @personelLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
+            @personelKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
+            @personelProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
           FROM CARI C WITH(NOLOCK)
           INNER JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
           WHERE C.CARI_TUR = 2
@@ -1528,15 +1517,55 @@ export const erpQueries = {
             );
         END;
 
-        IF (@cariPersonelId IS NULL OR @cariPersonelId = 0) AND N'${safeSalesRepName}' <> N''
+        IF (@cariPersonelId IS NULL OR @cariPersonelId = 0)
+           AND N'${safeSalesRepName}' <> N''
+           AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI'
+           AND UPPER(N'${safeSalesRepName}') NOT IN (N'YONETICI', N'YÖNETİCİ', N'FIRMA YETKILISI', N'FİRMA YETKİLİSİ')
         BEGIN
           SELECT TOP 1
             @cariPersonelId = C.ID,
-            @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N'')))
+            @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N''))),
+            @personelLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
+            @personelKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
+            @personelProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
           FROM CARI C WITH(NOLOCK)
+          LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
           WHERE C.CARI_TUR = 2
             AND LTRIM(RTRIM(C.AD)) = N'${safeSalesRepName}';
         END;
+
+        DECLARE @lokId bigint = NULL;
+        -- 1) Plasiyerin ERP12 Personel Kartında (CARI_PERSONEL.LOKASYON) tanımlı lokasyonu varsa doğrudan onu kullan
+        IF @personelLokId IS NOT NULL
+        BEGIN
+          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK)
+          WHERE ID = @personelLokId AND ISNULL(AKTIF, 1) = 1;
+        END;
+
+        -- 2) Personel kartında lokasyon yoksa ve YONETICI değilse, Sıcak Satış plaka eşleşmesine bak
+        IF @lokId IS NULL AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI' AND N'${safeSaleType}' = N'hot' AND N'${safeVanPlate}' <> N''
+        BEGIN
+          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK)
+          WHERE ISNULL(AKTIF, 1) = 1
+            AND (
+              UPPER(LTRIM(RTRIM(AD))) = UPPER(N'${safeVanPlate}')
+              OR UPPER(REPLACE(AD, N' ', N'')) = UPPER(REPLACE(N'${safeVanPlate}', N' ', N''))
+            );
+        END;
+
+        -- 3) Lokasyonu tanımsız personel veya YONETICI ise Merkez lokasyonundan düş
+        IF @lokId IS NULL
+          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK)
+          WHERE ISNULL(AKTIF, 1) = 1 AND (ID = 75919 OR UPPER(LTRIM(RTRIM(AD))) = N'MERKEZ')
+          ORDER BY CASE WHEN ID = 75919 THEN 0 ELSE 1 END ASC, ID ASC;
+        IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
+        IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) ORDER BY ID ASC;
+
+        DECLARE @projeId bigint = NULL;
+        IF @personelProjeId IS NOT NULL
+          SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = @personelProjeId;
+        IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = 75916;
+        IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) ORDER BY ID ASC;
 
         IF (@personelAdSoyad IS NULL OR @personelAdSoyad = N'') AND OBJECT_ID('dbo.ERP12_MOBIL_PLASIYER', 'U') IS NOT NULL AND N'${safeSalesRepCode}' <> N''
         BEGIN
@@ -1578,9 +1607,13 @@ export const erpQueries = {
           const fisBasimTipi = isInvoice ? 3 : 1;
           const fisAltTipi = 1;
           return `
-        DECLARE @kasaId bigint;
-        SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE LOKASYON = @lokId AND AKTIF = 1 ORDER BY ID ASC;
-        IF @kasaId IS NULL SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ID = 75923;
+        DECLARE @kasaId bigint = NULL;
+        IF @personelKasaId IS NOT NULL
+          SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ID = @personelKasaId AND ISNULL(AKTIF, 1) = 1;
+        IF @kasaId IS NULL
+          SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE LOKASYON = @lokId AND ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
+        IF @kasaId IS NULL
+          SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 AND (ID = 75923 OR UPPER(LTRIM(RTRIM(AD))) LIKE N'%MERKEZ%') ORDER BY CASE WHEN ID = 75923 THEN 0 ELSE 1 END ASC, ID ASC;
         IF @kasaId IS NULL SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) ORDER BY ID ASC;
 
         DECLARE @sevkNedeniId bigint;
@@ -1951,9 +1984,19 @@ export const erpQueries = {
         IF @cariAdresId IS NULL SET @cariAdresId = 0;
 
         DECLARE @cariPersonelId bigint = 0;
-        IF N'${safeSalesRepCode}' <> N'' AND N'${safeSalesRepCode}' <> N'0'
+        DECLARE @personelLokId bigint = NULL;
+        DECLARE @personelKasaId bigint = NULL;
+        DECLARE @personelProjeId bigint = NULL;
+
+        IF N'${safeSalesRepCode}' <> N''
+           AND N'${safeSalesRepCode}' <> N'0'
+           AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI'
         BEGIN
-          SELECT TOP 1 @cariPersonelId = C.ID
+          SELECT TOP 1
+            @cariPersonelId = C.ID,
+            @personelLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
+            @personelKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
+            @personelProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
           FROM CARI C WITH(NOLOCK)
           INNER JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
           WHERE C.CARI_TUR = 2
@@ -1963,10 +2006,18 @@ export const erpQueries = {
               OR CAST(C.ID AS nvarchar(50)) = N'${safeSalesRepCode}'
             );
         END;
-        IF (@cariPersonelId IS NULL OR @cariPersonelId = 0) AND N'${safeSalesRepName}' <> N''
+        IF (@cariPersonelId IS NULL OR @cariPersonelId = 0)
+           AND N'${safeSalesRepName}' <> N''
+           AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI'
+           AND UPPER(N'${safeSalesRepName}') NOT IN (N'YONETICI', N'YÖNETİCİ', N'FIRMA YETKILISI', N'FİRMA YETKİLİSİ')
         BEGIN
-          SELECT TOP 1 @cariPersonelId = C.ID
+          SELECT TOP 1
+            @cariPersonelId = C.ID,
+            @personelLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
+            @personelKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
+            @personelProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
           FROM CARI C WITH(NOLOCK)
+          LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
           WHERE C.CARI_TUR = 2 AND LTRIM(RTRIM(C.AD)) = N'${safeSalesRepName}';
         END;
         IF @cariPersonelId IS NULL SET @cariPersonelId = 0;
@@ -1980,8 +2031,13 @@ export const erpQueries = {
           ) AS T(v)
         ), 3931620) + 1;
 
-        DECLARE @lokId bigint;
-        SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ID = 75919;
+        DECLARE @lokId bigint = NULL;
+        IF @personelLokId IS NOT NULL
+          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ID = @personelLokId AND ISNULL(AKTIF, 1) = 1;
+        IF @lokId IS NULL
+          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK)
+          WHERE ISNULL(AKTIF, 1) = 1 AND (ID = 75919 OR UPPER(LTRIM(RTRIM(AD))) = N'MERKEZ')
+          ORDER BY CASE WHEN ID = 75919 THEN 0 ELSE 1 END ASC, ID ASC;
         IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) ORDER BY ID ASC;
 
         DECLARE @posCardId bigint = NULL;
@@ -1991,7 +2047,7 @@ export const erpQueries = {
           BEGIN
             SELECT TOP 1
               @posCardId = BP.ID,
-              @lokId = ISNULL(BP.LOKASYON, @lokId)
+              @lokId = CASE WHEN @personelLokId IS NOT NULL THEN @lokId ELSE ISNULL(BP.LOKASYON, @lokId) END
             FROM BANKA_POS BP WITH(NOLOCK)
             WHERE BP.ID = TRY_CAST('${safePosCardId}' AS bigint);
           END;
@@ -2000,25 +2056,31 @@ export const erpQueries = {
           BEGIN
             SELECT TOP 1
               @posCardId = BP.ID,
-              @lokId = ISNULL(BP.LOKASYON, @lokId)
+              @lokId = CASE WHEN @personelLokId IS NOT NULL THEN @lokId ELSE ISNULL(BP.LOKASYON, @lokId) END
             FROM BANKA_POS BP WITH(NOLOCK)
             INNER JOIN BANKA B WITH(NOLOCK) ON B.ID = BP.BANKA
             WHERE ISNULL(B.AKTIF, 1) = 1 AND ISNULL(BP.AKTIF, 1) = 1
-            ORDER BY BP.ID ASC;
+            ORDER BY CASE WHEN BP.LOKASYON = @lokId THEN 0 ELSE 1 END ASC, BP.ID ASC;
           END;
         END;
 
-        DECLARE @kasaId bigint;
-        SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE LOKASYON = @lokId AND ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
-        IF @kasaId IS NULL SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ID = 75923;
+        DECLARE @kasaId bigint = NULL;
+        IF @personelKasaId IS NOT NULL
+          SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ID = @personelKasaId AND ISNULL(AKTIF, 1) = 1;
+        IF @kasaId IS NULL
+          SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE LOKASYON = @lokId AND ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
+        IF @kasaId IS NULL
+          SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 AND (ID = 75923 OR UPPER(LTRIM(RTRIM(AD))) LIKE N'%MERKEZ%') ORDER BY CASE WHEN ID = 75923 THEN 0 ELSE 1 END ASC, ID ASC;
         IF @kasaId IS NULL SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) ORDER BY ID ASC;
 
         DECLARE @kartBorcluId bigint = @kasaId;
         IF ${islemTuru} = 15 AND @posCardId IS NOT NULL
           SET @kartBorcluId = @posCardId;
 
-        DECLARE @projeId bigint;
-        SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = 75916;
+        DECLARE @projeId bigint = NULL;
+        IF @personelProjeId IS NOT NULL
+          SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = @personelProjeId;
+        IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = 75916;
         IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) ORDER BY ID ASC;
 
         INSERT INTO FINANS (
@@ -2149,9 +2211,18 @@ export const erpQueries = {
             SET @belgeNo = @seriPrefix + RIGHT(N'000000' + CAST(ISNULL(@maxSeriNum, 0) + 1 AS nvarchar(20)), 6);
           END;
 
-          DECLARE @kasaId bigint;
-          SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE LOKASYON = @lokId AND AKTIF = 1 ORDER BY ID ASC;
-          IF @kasaId IS NULL SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ID = 75923;
+          DECLARE @kasaId bigint = NULL;
+          IF @cariPersonelId IS NOT NULL AND @cariPersonelId > 0
+          BEGIN
+            SELECT TOP 1 @kasaId = K.ID
+            FROM CARI_PERSONEL CP WITH(NOLOCK)
+            INNER JOIN KASA_AD K WITH(NOLOCK) ON K.ID = CP.KASA_AD
+            WHERE CP.CARI = @cariPersonelId AND ISNULL(CP.KASA_AD, 0) > 0 AND ISNULL(K.AKTIF, 1) = 1;
+          END;
+          IF @kasaId IS NULL
+            SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE LOKASYON = @lokId AND ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
+          IF @kasaId IS NULL
+            SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 AND (ID = 75923 OR UPPER(LTRIM(RTRIM(AD))) LIKE N'%MERKEZ%') ORDER BY CASE WHEN ID = 75923 THEN 0 ELSE 1 END ASC, ID ASC;
           IF @kasaId IS NULL SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) ORDER BY ID ASC;
 
           DECLARE @sevkNedeniId bigint;
