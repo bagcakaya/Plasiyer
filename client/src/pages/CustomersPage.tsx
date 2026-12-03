@@ -30,7 +30,6 @@ import { CustomerInvoicesModal } from '../components/CustomerInvoicesModal';
 import { CustomerOrdersModal } from '../components/CustomerOrdersModal';
 import { CustomerStatementModal } from '../components/CustomerStatementModal';
 import { CustomerHistoryModal } from '../components/CustomerHistoryModal';
-import { CustomerQuoteModal } from '../components/CustomerQuoteModal';
 import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 
 export const CustomersPage: React.FC = () => {
@@ -42,6 +41,7 @@ export const CustomersPage: React.FC = () => {
     setActiveTab,
     customerSelectReturnTab,
     openCollectionModal, 
+    startQuoteProductSelection,
     serverConfig,
     triggerSync,
     isSyncing,
@@ -60,7 +60,6 @@ export const CustomersPage: React.FC = () => {
   const [ordersModalCustomer, setOrdersModalCustomer] = useState<Customer | null>(null);
   const [statementCustomer, setStatementCustomer] = useState<Customer | null>(null);
   const [historyModalCustomer, setHistoryModalCustomer] = useState<Customer | null>(null);
-  const [quoteModalCustomer, setQuoteModalCustomer] = useState<Customer | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -581,12 +580,12 @@ export const CustomersPage: React.FC = () => {
                             <span>Raporlar</span>
                           </button>
 
-                          {/* Buton 6: Teklif */}
+                          {/* Buton 6: Teklif (Önce Ürünler sayfasından ürün seçtirir, Devam Et deyince teklif adımlarına geçer) */}
                           <button
                             type="button"
-                            onClick={() => setQuoteModalCustomer(cust)}
+                            onClick={() => startQuoteProductSelection(cust)}
                             className="flex flex-col items-center justify-center py-2.5 px-1 rounded-2xl bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white shadow-md shadow-sky-500/25 transition active:scale-95 group font-bold text-[11px] sm:text-xs"
-                            title="Bu cari için fiyatlı veya fiyatsız kurumsal Teklif (PDF / WhatsApp) hazırla"
+                            title="Bu cari için Ürünler ekranından ürün seçerek fiyatlı veya fiyatsız kurumsal Teklif (PDF / WhatsApp) hazırla"
                           >
                             <FileSignature className="w-4 h-4 mb-1 group-hover:scale-110 transition-transform" />
                             <span>Teklif</span>
@@ -638,13 +637,6 @@ export const CustomersPage: React.FC = () => {
         serverConfig={serverConfig}
         isOpen={!!historyModalCustomer}
         onClose={() => setHistoryModalCustomer(null)}
-      />
-
-      {/* 6. Kurumsal Teklif (Fiyatlı / Fiyatsız PDF & WhatsApp) Modalı */}
-      <CustomerQuoteModal
-        customer={quoteModalCustomer}
-        isOpen={!!quoteModalCustomer}
-        onClose={() => setQuoteModalCustomer(null)}
       />
     </div>
   );

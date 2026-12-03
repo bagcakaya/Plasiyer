@@ -33,6 +33,7 @@ import type {
   VanAuditItem,
   PlasiyerQuotaTarget,
   PlasiyerPerformanceSummary,
+  QuoteRecord,
   CompanyIssuerInfo,
   ErpLocation,
   ErpLocationType,
@@ -151,6 +152,21 @@ interface AppContextType {
   collectionTargetCustomer: Customer | null;
   openCollectionModal: (customer?: Customer | null) => void;
   closeCollectionModal: () => void;
+
+  // Kurumsal Teklif (Ürünler Ekranından Seçim -> Devam Et -> Teklif Formu)
+  isQuoteSelectMode: boolean;
+  quoteTargetCustomer: Customer | null;
+  isQuoteModalOpen: boolean;
+  editingQuoteRecord: QuoteRecord | null;
+  quoteModalInitialTab: 'editor' | 'saved';
+  quoteFromCartActive: boolean;
+  startQuoteProductSelection: (customer?: Customer | null) => void;
+  cancelQuoteProductSelection: () => void;
+  openQuoteCompletionModal: (customer?: Customer | null) => void;
+  openSavedQuotesModal: (customer?: Customer | null) => void;
+  openEditQuoteModal: (quote: QuoteRecord) => void;
+  closeQuoteModal: (returnToCatalog?: boolean) => void;
+  completeQuoteFromCart: () => void;
 
   // Termal Fiş Modalı
   activePrintSlip: PrintSlipParams | null;
@@ -2623,6 +2639,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return calculatePerformanceSummary(allOrdersForPerf, allCollectionsForPerf, allVisitsForPerf, quotaTarget);
   }, [allOrdersForPerf, allCollectionsForPerf, allVisitsForPerf, quotaTarget]);
 
+  // Kurumsal Teklif: Önce Ürünler Ekranından Seçim -> Devam Et -> Teklif Detayları & PDF
+  const [isQuoteSelectMode, setIsQuoteSelectMode] = useState(false);
+  const [quoteTargetCustomer, setQuoteTargetCustomer] = useState<Customer | null>(null);
+  const [isQuoteModalOpen, setIsQuoteModalOpen] = useState(false);
+  const [editingQuoteRecord, setEditingQuoteRecord] = useState<QuoteRecord | null>(null);
+  const [quoteModalInitialTab, setQuoteModalInitialTab] = useState<'editor' | 'saved'>('editor');
+  const [quoteFromCartActive, setQuoteFromCartActive] = useState(false);
+
+  const startQuoteProductSelection = (customer?: Customer | null) => {
+    if (customer) {
+      selectCustomer(customer);
+      setQuoteTargetCustomer(customer);
+    } else {
+      setQuoteTargetCustomer(selectedCustomer || null);
+    }
+    setEditingQuoteRecord(null);
+    setQuoteModalInitialTab('editor');
+    setIsQuoteModalOpen(false);
+    setIsQuoteSelectMode(true);
+    setActiveTab('catalog');
+  };
+
+  const cancelQuoteProductSelection = () => {
+    setIsQuoteSelectMode(false);
+    setQuoteFromCartActive(false);
+  };
+
+  const openQuoteCompletionModal = (customer?: Customer | null) => {
+    const resolvedCust =
+      customer !== undefined ? customer : quoteTargetCustomer || selectedCustomer || null;
+    if (resolvedCust) {
+      setQuoteTargetCustomer(resolvedCust);
+    }
+    setEditingQuoteRecord(null);
+    setQuoteModalInitialTab('editor');
+    setQuoteFromCartActive(true);
+    setIsQuoteModalOpen(true);
+  };
+
+  const openSavedQuotesModal = (customer?: Customer | null) => {
+    setQuoteTargetCustomer(customer !== undefined ? customer : quoteTargetCustomer || null);
+    setEditingQuoteRecord(null);
+    setQuoteModalInitialTab('saved');
+    setQuoteFromCartActive(false);
+    setIsQuoteModalOpen(true);
+  };
+
+  const openEditQuoteModal = (quote: QuoteRecord) => {
+    setEditingQuoteRecord(quote);
+    setQuoteModalInitialTab('editor');
+    setQuoteFromCartActive(false);
+    setIsQuoteModalOpen(true);
+  };
+
+  const closeQuoteModal = (returnToCatalog = false) => {
+    setIsQuoteModalOpen(false);
+    if (returnToCatalog) {
+      setIsQuoteSelectMode(true);
+      setActiveTab('catalog');
+    } else {
+      setEditingQuoteRecord(null);
+    }
+  };
+
+  const completeQuoteFromCart = () => {
+    // Teklife aktarılmış seçili sepet ürünlerini temizle (işareti kaldırılmış ürünler varsa koru)
+    setRawCart((prev) => prev.filter((item) => item.selected === false));
+    setIsQuoteSelectMode(false);
+    setQuoteFromCartActive(false);
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -2679,6 +2766,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         collectionTargetCustomer,
         openCollectionModal,
         closeCollectionModal,
+        isQuoteSelectMode,
+        quoteTargetCustomer,
+        isQuoteModalOpen,
+        editingQuoteRecord,
+        quoteModalInitialTab,
+        quoteFromCartActive,
+        startQuoteProductSelection,
+        cancelQuoteProductSelection,
+        openQuoteCompletionModal,
+        openSavedQuotesModal,
+        openEditQuoteModal,
+        closeQuoteModal,
+        completeQuoteFromCart,
         createReturn,
         pendingReturnsCount,
         isReturnModalOpen,

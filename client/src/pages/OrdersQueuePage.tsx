@@ -31,7 +31,6 @@ import {
 } from 'lucide-react';
 import { InvoiceOrderModal } from '../components/InvoiceOrderModal';
 import { DocumentEditModal } from '../components/DocumentEditModal';
-import { CustomerQuoteModal } from '../components/CustomerQuoteModal';
 import { QuotePreviewModal } from '../components/QuotePreviewModal';
 import { quoteService } from '../services/quoteService';
 import { getEffectiveCompanyCode } from '../services/apiService';
@@ -98,6 +97,8 @@ export const OrdersQueuePage: React.FC = () => {
     setActiveTab,
     openPrintSlip,
     openReturnModal,
+    startQuoteProductSelection,
+    openEditQuoteModal,
     serverConfig,
     companyIssuer,
   } = useApp();
@@ -135,8 +136,6 @@ export const OrdersQueuePage: React.FC = () => {
   const [inspectReturn, setInspectReturn] = useState<ReturnRecord | null>(null);
   const [invoicingOrder, setInvoicingOrder] = useState<Order | null>(null);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-  const [isQuoteEditorOpen, setIsQuoteEditorOpen] = useState(false);
-  const [editingQuoteRecord, setEditingQuoteRecord] = useState<QuoteRecord | null>(null);
   const [previewQuoteRecord, setPreviewQuoteRecord] = useState<QuoteRecord | null>(null);
   const [previewQuoteMode, setPreviewQuoteMode] = useState<'priced' | 'unpriced' | undefined>(
     undefined
@@ -737,10 +736,7 @@ export const OrdersQueuePage: React.FC = () => {
           {activeTabSub === 'quotes' && userRole !== 'customer' && (
             <button
               type="button"
-              onClick={() => {
-                setEditingQuoteRecord(null);
-                setIsQuoteEditorOpen(true);
-              }}
+              onClick={() => startQuoteProductSelection(null)}
               className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold px-3 py-2 rounded-xl shadow-xs transition active:scale-95"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -826,10 +822,7 @@ export const OrdersQueuePage: React.FC = () => {
                 {userRole !== 'customer' && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingQuoteRecord(null);
-                      setIsQuoteEditorOpen(true);
-                    }}
+                    onClick={() => startQuoteProductSelection(null)}
                     className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold px-4 py-2 rounded-xl inline-flex items-center gap-1.5 shadow-xs transition active:scale-95"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -956,8 +949,7 @@ export const OrdersQueuePage: React.FC = () => {
                             updatedAt: new Date().toISOString(),
                           };
                           const saved = await quoteService.saveQuote(copy, serverConfig);
-                          setEditingQuoteRecord(saved);
-                          setIsQuoteEditorOpen(true);
+                          openEditQuoteModal(saved);
                         }}
                         className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
                         title="Teklifi Çoğalt"
@@ -967,10 +959,7 @@ export const OrdersQueuePage: React.FC = () => {
 
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingQuoteRecord(q);
-                          setIsQuoteEditorOpen(true);
-                        }}
+                        onClick={() => openEditQuoteModal(q)}
                         className="inline-flex items-center gap-1 px-3 py-2 rounded-full bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 text-xs font-bold transition"
                         title="Fiyatlarda ve ürünlerde düzeltme yap"
                       >
@@ -1621,16 +1610,6 @@ export const OrdersQueuePage: React.FC = () => {
         }}
       />
 
-      {/* Kurumsal Teklif Hazırlama & Düzeltme Modalı */}
-      <CustomerQuoteModal
-        isOpen={isQuoteEditorOpen}
-        initialEditQuote={editingQuoteRecord}
-        onClose={() => {
-          setIsQuoteEditorOpen(false);
-          setEditingQuoteRecord(null);
-        }}
-      />
-
       {/* Kurumsal Teklif Hazır A4 PDF Ekranı (Cep Bankacılığı Paylaş & İndir) */}
       <QuotePreviewModal
         isOpen={!!previewQuoteRecord}
@@ -1644,8 +1623,7 @@ export const OrdersQueuePage: React.FC = () => {
         }}
         onEdit={(q) => {
           setPreviewQuoteRecord(null);
-          setEditingQuoteRecord(q);
-          setIsQuoteEditorOpen(true);
+          openEditQuoteModal(q);
         }}
         onClose={() => setPreviewQuoteRecord(null)}
       />

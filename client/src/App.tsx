@@ -22,6 +22,7 @@ import { InstallPwaModal } from './components/InstallPwaModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { CustomerSelectModal } from './components/CustomerSelectModal';
 import { HandheldScannerBridge } from './components/HandheldScannerBridge';
+import { CustomerQuoteModal } from './components/CustomerQuoteModal';
 
 const GlobalModals: React.FC = () => {
   const {
@@ -33,6 +34,13 @@ const GlobalModals: React.FC = () => {
     openPrintSlip,
     isPerformanceModalOpen,
     closePerformanceModal,
+    isQuoteModalOpen,
+    quoteTargetCustomer,
+    editingQuoteRecord,
+    quoteModalInitialTab,
+    quoteFromCartActive,
+    closeQuoteModal,
+    completeQuoteFromCart,
   } = useApp();
 
   return (
@@ -63,6 +71,17 @@ const GlobalModals: React.FC = () => {
       <PerformanceDashboardModal
         isOpen={isPerformanceModalOpen}
         onClose={closePerformanceModal}
+      />
+
+      <CustomerQuoteModal
+        isOpen={isQuoteModalOpen}
+        customer={quoteTargetCustomer}
+        initialEditQuote={editingQuoteRecord}
+        initialTab={quoteModalInitialTab}
+        fromCart={quoteFromCartActive}
+        onBackToCatalog={() => closeQuoteModal(true)}
+        onCompletedFromCart={completeQuoteFromCart}
+        onClose={() => closeQuoteModal(false)}
       />
 
       {activePrintSlip && (

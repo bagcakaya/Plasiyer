@@ -29,7 +29,8 @@ import {
   RefreshCw,
   UserX,
   Receipt,
-  FileCheck
+  FileCheck,
+  FileSignature
 } from 'lucide-react';
 
 const formatCurrency = (val: number) => {
@@ -238,6 +239,7 @@ export const CartPage: React.FC = () => {
     isOnline,
     setActiveTab,
     openPrintSlip,
+    openQuoteCompletionModal,
     activeCampaigns,
     openCampaignsModal,
     saleMode,
@@ -879,6 +881,19 @@ export const CartPage: React.FC = () => {
                   </span>
                 </button>
               </>
+            )}
+
+            {userRole !== 'customer' && (
+              /* 4. Kurumsal Teklif Oluştur (Sepetteki Seçili Ürünlerle Teklif Adımlarına Devam Et) */
+              <button
+                type="button"
+                onClick={() => openQuoteCompletionModal(selectedCustomer)}
+                disabled={isSubmitting || cartSummary.totalItems === 0}
+                className="w-full py-3.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-sky-500/20 transition active:scale-95 bg-sky-600 hover:bg-sky-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                <FileSignature className="w-4 h-4" />
+                <span>Teklif Oluştur (Devam Et)</span>
+              </button>
             )}
           </div>
         )}

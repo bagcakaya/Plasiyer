@@ -24,7 +24,9 @@ import {
   Camera,
   RefreshCw,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  FileSignature,
+  FolderOpen,
 } from 'lucide-react';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { ProductDetailModal } from '../components/ProductDetailModal';
@@ -65,6 +67,11 @@ export const CatalogPage: React.FC = () => {
     setSelectedCategory,
     selectedSubCategory,
     setSelectedSubCategory,
+    isQuoteSelectMode,
+    quoteTargetCustomer,
+    cancelQuoteProductSelection,
+    openQuoteCompletionModal,
+    openSavedQuotesModal,
   } = useApp();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -256,6 +263,47 @@ export const CatalogPage: React.FC = () => {
         >
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{scanToast.message}</span>
+        </div>
+      )}
+
+      {/* Kurumsal Teklif Ürün Seçimi Aktif Bannerı */}
+      {userRole !== 'customer' && isQuoteSelectMode && (
+        <div className="bg-gradient-to-r from-sky-600 to-indigo-700 text-white rounded-2xl p-3.5 shadow-md border border-sky-400/40 flex flex-wrap items-center justify-between gap-2.5 animate-fadeIn">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <FileSignature className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[11px] font-extrabold uppercase tracking-wider text-sky-100">
+                1. Adım • Kurumsal Teklif İçin Ürün Seçin
+              </span>
+              <p className="text-xs sm:text-sm font-bold text-white truncate">
+                {(quoteTargetCustomer || activeCustomer)?.name
+                  ? `Cari: ${(quoteTargetCustomer || activeCustomer)?.name}`
+                  : 'Ürünleri + ile seçip alttan Devam Et butonuna basın'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openSavedQuotesModal(quoteTargetCustomer || activeCustomer)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition active:scale-95"
+            >
+              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>Kayıtlı Teklifler</span>
+            </button>
+            <button
+              type="button"
+              onClick={cancelQuoteProductSelection}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-black/20 hover:bg-black/35 text-white text-xs font-bold transition active:scale-95"
+              title="Teklif ürün seçiminden çık"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Vazgeç</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1100,42 +1148,113 @@ export const CatalogPage: React.FC = () => {
         onClose={() => setPhotoProduct(null)}
       />
 
-      {/* Yüzen Hızlı Sepet Özeti Çubuğu (Sepette ürün varsa görünür) */}
-      {cartSummary.totalItems > 0 && (
-        <div className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] md:bottom-6 left-3 right-3 md:left-auto md:right-8 md:w-96 max-w-lg z-30">
-          <div
-            onClick={() => setActiveTab('cart')}
-            className={`text-white rounded-2xl p-3.5 shadow-2xl flex items-center justify-between cursor-pointer border active:scale-[0.99] transition ${
-              userRole === 'customer'
-                ? 'bg-slate-900 dark:bg-emerald-950 border-emerald-600/40 hover:bg-slate-850'
-                : 'bg-slate-900 dark:bg-slate-950 border-slate-700 dark:border-slate-800 hover:bg-slate-850'
-            }`}
-          >
-            <div className="flex items-center gap-2.5">
-              <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white relative shadow-sm ${
-                userRole === 'customer' ? 'bg-emerald-600' : 'bg-blue-600'
-              }`}>
-                <ShoppingBag className="w-5 h-5" />
-                <span className="absolute -top-1.5 -right-1.5 bg-rose-500 text-white text-[10px] font-bold w-5 h-5 rounded-full flex items-center justify-center border-2 border-slate-900">
-                  {cartSummary.totalItems}
-                </span>
+      {/* Yüzen Alt Çubuk: Teklif Ürün Seçim Modu ("Devam Et") veya Hızlı Sepet Özeti */}
+      {userRole !== 'customer' && isQuoteSelectMode ? (
+        <div className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] md:bottom-6 left-3 right-3 md:left-auto md:right-8 md:w-[430px] max-w-lg z-30">
+          <div className="bg-slate-900 dark:bg-slate-950 text-white rounded-2xl p-3.5 shadow-2xl flex items-center justify-between gap-2.5 border border-sky-500/50">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-sky-600 flex items-center justify-center text-white relative shadow-sm shrink-0">
+                <FileSignature className="w-5 h-5" />
+                {cartSummary.totalItems > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 bg-emerald-500 text-white text-[10px] font-bold w-5 h-5 rounded-full flex items-center justify-center border-2 border-slate-900">
+                    {cartSummary.totalItems}
+                  </span>
+                )}
               </div>
-              <div>
-                <span className="text-xs text-slate-400 block">Sepet Toplamı</span>
-                <span className="font-bold text-sm text-emerald-400">
-                  {formatCurrency(cartSummary.grandTotal)}
+              <div className="min-w-0">
+                <span className="text-[11px] text-sky-300 font-bold block truncate">
+                  {cartSummary.totalItems > 0
+                    ? `Teklif Sepeti (${cart.length} Kalem)`
+                    : 'Teklif İçin Ürün Seçiniz'}
+                </span>
+                <span className="font-extrabold text-sm text-white block truncate">
+                  {cartSummary.totalItems > 0
+                    ? formatCurrency(cartSummary.grandTotal)
+                    : 'Ürünlerden + Ekle seçin'}
                 </span>
               </div>
             </div>
 
-            <div className={`flex items-center gap-1 text-xs font-bold px-3 py-2 rounded-xl text-white shadow-sm ${
-              userRole === 'customer' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-blue-600 hover:bg-blue-700'
-            }`}>
-              <span>Sepeti Gör</span>
-              <ArrowRight className="w-4 h-4" />
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (cartSummary.totalItems <= 0) {
+                  setScanToast({
+                    message: 'Devam etmek için lütfen önce listeden en az 1 ürün ekleyin.',
+                    success: false,
+                  });
+                  setTimeout(() => setScanToast(null), 3000);
+                  return;
+                }
+                openQuoteCompletionModal(quoteTargetCustomer || activeCustomer);
+              }}
+              className="shrink-0 inline-flex items-center gap-1.5 text-xs sm:text-sm font-extrabold px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white shadow-md shadow-sky-500/25 transition active:scale-95"
+            >
+              <span>Devam Et</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
           </div>
         </div>
+      ) : (
+        cartSummary.totalItems > 0 && (
+          <div className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] md:bottom-6 left-3 right-3 md:left-auto md:right-8 md:w-[420px] max-w-lg z-30">
+            <div
+              onClick={() => setActiveTab('cart')}
+              className={`text-white rounded-2xl p-3.5 shadow-2xl flex items-center justify-between gap-2 cursor-pointer border active:scale-[0.99] transition ${
+                userRole === 'customer'
+                  ? 'bg-slate-900 dark:bg-emerald-950 border-emerald-600/40 hover:bg-slate-850'
+                  : 'bg-slate-900 dark:bg-slate-950 border-slate-700 dark:border-slate-800 hover:bg-slate-850'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center text-white relative shadow-sm shrink-0 ${
+                    userRole === 'customer' ? 'bg-emerald-600' : 'bg-blue-600'
+                  }`}
+                >
+                  <ShoppingBag className="w-5 h-5" />
+                  <span className="absolute -top-1.5 -right-1.5 bg-rose-500 text-white text-[10px] font-bold w-5 h-5 rounded-full flex items-center justify-center border-2 border-slate-900">
+                    {cartSummary.totalItems}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-xs text-slate-400 block truncate">Sepet Toplamı</span>
+                  <span className="font-bold text-sm text-emerald-400 block truncate">
+                    {formatCurrency(cartSummary.grandTotal)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {userRole !== 'customer' && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openQuoteCompletionModal(activeCustomer);
+                    }}
+                    className="flex items-center gap-1 text-xs font-bold px-2.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white shadow-sm transition active:scale-95"
+                    title="Seçili ürünlerle Kurumsal Teklif hazırla"
+                  >
+                    <FileSignature className="w-3.5 h-3.5 shrink-0" />
+                    <span>Teklif</span>
+                  </button>
+                )}
+
+                <div
+                  className={`flex items-center gap-1 text-xs font-bold px-3 py-2 rounded-xl text-white shadow-sm ${
+                    userRole === 'customer'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
+                >
+                  <span>Sepeti Gör</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </div>
+              </div>
+            </div>
+          </div>
+        )
       )}
     </div>
   );

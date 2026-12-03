@@ -24,10 +24,9 @@ import {
   ImagePlus,
   CheckCircle2,
   FileCheck2,
-  ArrowRight,
   ArrowLeft,
-  ScanBarcode,
-  Maximize2,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
@@ -46,7 +45,6 @@ import {
   printQuoteDocument,
 } from '../utils/quoteExport';
 import { QuotePreviewModal } from './QuotePreviewModal';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
 import {
   findProductByScannedBarcode,
   registerHardwareBarcodeInterceptor,
@@ -54,6 +52,7 @@ import {
 import { soundNotification } from '../utils/soundNotification';
 import type {
   Customer,
+  OrderItem,
   Product,
   QuoteClause,
   QuoteCurrency,
@@ -66,6 +65,9 @@ interface CustomerQuoteModalProps {
   customer?: Customer | null;
   initialEditQuote?: QuoteRecord | null;
   initialTab?: 'editor' | 'saved';
+  fromCart?: boolean;
+  onBackToCatalog?: () => void;
+  onCompletedFromCart?: () => void;
   onClose: () => void;
 }
 
@@ -119,6 +121,9 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   customer,
   initialEditQuote = null,
   initialTab = 'editor',
+  fromCart = false,
+  onBackToCatalog,
+  onCompletedFromCart,
   onClose,
 }) => {
   const {
@@ -129,6 +134,9 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     serverConfig,
     companyIssuer,
     calculateCustomerPrice,
+    cart,
+    updateCartItemQuantity,
+    removeFromCart,
   } = useApp();
 
   const isManagerUser = isCompanyManager || userRole === 'admin';
@@ -143,9 +151,10 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   };
 
   const [activeModalTab, setActiveModalTab] = useState<'editor' | 'saved'>(initialTab);
-  const [editorStep, setEditorStep] = useState<1 | 2>(1);
+  const [showItemsPanel, setShowItemsPanel] = useState<boolean>(false);
   const [editingQuoteId, setEditingQuoteId] = useState<number | undefined>(undefined);
   const [createdAtIso, setCreatedAtIso] = useState<string>('');
+  const hasUnsavedCartDraftRef = useRef<boolean>(false);
 
   // Bölüm 1: Müşteri / Cari Alanları
   const [selectedCustObj, setSelectedCustObj] = useState<Customer | null>(customer || null);
@@ -181,11 +190,10 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   const [extraNote, setExtraNote] = useState<string>('');
   const [preparedBy, setPreparedBy] = useState<string>(() => getDefaultPreparedBy());
 
-  // Alt Pencereler (Kayıtlı Cariler, Kayıtlı Ürünler, Barkod Okuyucu, Canlı A4 Önizleme)
+  // Alt Pencereler (Kayıtlı Cariler, Kayıtlı Ürünler, Canlı A4 Önizleme)
   const [isCustPickerOpen, setIsCustPickerOpen] = useState(false);
   const [custSearch, setCustSearch] = useState('');
   const [isProdPickerOpen, setIsProdPickerOpen] = useState(false);
-  const [isBarcodeScannerOpen, setIsBarcodeScannerOpen] = useState(false);
   const [prodSearch, setProdSearch] = useState('');
   const [pickerQtyDrafts, setPickerQtyDrafts] = useState<Record<string, string>>({});
   const [previewQuote, setPreviewQuote] = useState<QuoteRecord | null>(null);
@@ -227,7 +235,32 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     }
   };
 
+  const mapOrderItemToQuoteItem = (ci: OrderItem, useVat = true): QuoteItem => {
+    const vatRate = ci.vatRate ?? 20;
+    const vatMult = useVat ? 1 + vatRate / 100 : 1;
+    const baseIncl = Number((ci.unitPrice || 0).toFixed(2));
+    const baseExcl = Number((baseIncl / vatMult).toFixed(4));
+    return {
+      id: `qi-${ci.productId}-${Math.random().toString(36).slice(2, 6)}`,
+      productId: ci.productId,
+      productCode: ci.productCode || '',
+      productName: ci.productName || '',
+      description: ci.category || '',
+      image: ci.image,
+      quantity: ci.quantity || 1,
+      unit: ci.unit || 'Adet',
+      unitPriceExclVat: baseExcl,
+      unitPriceInclVat: baseIncl,
+      discountPercent: ci.discountPercent || 0,
+      vatRate,
+      lineSubtotalExclVat: 0,
+      lineVatAmount: 0,
+      lineTotalInclVat: 0,
+    };
+  };
+
   const loadQuoteIntoEditor = (q: QuoteRecord) => {
+    hasUnsavedCartDraftRef.current = false;
     setEditingQuoteId(q.id);
     setCreatedAtIso(q.createdAt || new Date().toISOString());
     setCustomerId(q.customerId || '');
@@ -253,13 +286,16 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     );
     setExtraNote(q.extraNote || '');
     setPreparedBy(q.preparedBy ?? '');
-    setEditorStep(1);
+    setShowItemsPanel(true);
     setActiveModalTab('editor');
     preloadQuoteImages(companyLogo, q.items);
     setTimeout(scrollEditorToTop, 30);
   };
 
-  const resetForNewQuote = async (cust?: Customer | null) => {
+  const resetForNewQuote = async (
+    cust?: Customer | null,
+    initialCartItems?: OrderItem[]
+  ) => {
     setEditingQuoteId(undefined);
     setCreatedAtIso('');
     if (cust) {
@@ -282,14 +318,19 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     setValidityDate(addDaysIso(7));
     setCurrency('TRY');
     setShowVat(true);
-    setItems([]);
+    const mapped =
+      initialCartItems && initialCartItems.length > 0
+        ? initialCartItems.map((ci) => mapOrderItemToQuoteItem(ci, true))
+        : [];
+    setItems(mapped);
+    preloadQuoteImages(companyLogo, mapped);
     setPriceDrafts({});
     setPickerQtyDrafts({});
     setProdSearch('');
     setClauses(quoteService.getClauseTemplates(companyCode));
     setExtraNote('');
     setPreparedBy(getDefaultPreparedBy());
-    setEditorStep(1);
+    setShowItemsPanel(false);
     setTimeout(scrollEditorToTop, 30);
   };
 
@@ -307,11 +348,49 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
 
     if (initialEditQuote) {
       loadQuoteIntoEditor(initialEditQuote);
+      return;
+    }
+
+    if (initialTab === 'saved') {
+      if (customer) applyCustomerFields(customer);
+      return;
+    }
+
+    const activeCartItems = fromCart
+      ? cart.filter((i) => i.selected !== false && !i.isGift)
+      : [];
+
+    if (fromCart && hasUnsavedCartDraftRef.current) {
+      // Kullanıcı "Ürünlere Dön" deyip yeni ürün ekleyerek tekrar "Devam Et" dediyse form bilgilerini ve özel fiyatları koru
+      if (customer && !customerName.trim()) {
+        applyCustomerFields(customer);
+      }
+      setItems((prev) => {
+        const manualLines = prev.filter((p) => !p.productId);
+        const prevByProdId = new Map(
+          prev.filter((p) => Boolean(p.productId)).map((p) => [String(p.productId), p])
+        );
+        const syncedFromCart = activeCartItems.map((ci) => {
+          const existing = prevByProdId.get(ci.productId);
+          if (existing) {
+            return {
+              ...existing,
+              quantity: ci.quantity,
+            };
+          }
+          return mapOrderItemToQuoteItem(ci, showVat);
+        });
+        const merged = [...syncedFromCart, ...manualLines];
+        preloadQuoteImages(companyLogo, merged);
+        return merged;
+      });
+      setTimeout(scrollEditorToTop, 30);
     } else {
-      resetForNewQuote(customer || null);
+      hasUnsavedCartDraftRef.current = Boolean(fromCart);
+      resetForNewQuote(customer || null, activeCartItems);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, customer?.id, initialEditQuote?.id, initialEditQuote?.quoteNo]);
+  }, [isOpen, initialTab, customer?.id, initialEditQuote?.id, initialEditQuote?.quoteNo]);
 
   const calc = useMemo(() => recalculateQuoteItems(items, showVat), [items, showVat]);
 
@@ -427,7 +506,22 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   };
 
   const updateItemField = (itemId: string, patch: Partial<QuoteItem>) => {
-    setItems((prev) => prev.map((it) => (it.id === itemId ? { ...it, ...patch } : it)));
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId) return it;
+        const nextItem = { ...it, ...patch };
+        if (
+          fromCart &&
+          !editingQuoteId &&
+          nextItem.productId &&
+          typeof patch.quantity === 'number' &&
+          patch.quantity > 0
+        ) {
+          updateCartItemQuantity(nextItem.productId, patch.quantity);
+        }
+        return nextItem;
+      })
+    );
   };
 
   const handleExclPriceChange = (item: QuoteItem, rawVal: string) => {
@@ -492,7 +586,13 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
   };
 
   const removeQuoteItemById = (itemId: string) => {
-    setItems((prev) => prev.filter((x) => x.id !== itemId));
+    setItems((prev) => {
+      const target = prev.find((x) => x.id === itemId);
+      if (fromCart && !editingQuoteId && target?.productId) {
+        removeFromCart(target.productId);
+      }
+      return prev.filter((x) => x.id !== itemId);
+    });
   };
 
   const clearPickerQtyDraft = (prodId: string) => {
@@ -659,25 +759,23 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
 
   const namedItemsCount = items.filter((it) => it.productName.trim().length > 0).length;
 
-  const goToStep = (targetStep: 1 | 2) => {
-    if (targetStep === 2 && namedItemsCount === 0) {
-      showToast('Devam etmek için lütfen önce en az 1 ürün seçin veya ürün adı yazın.');
-      return;
+  const handleReturnToCatalog = () => {
+    if (onBackToCatalog) {
+      onBackToCatalog();
+    } else {
+      onClose();
     }
-    setEditorStep(targetStep);
-    setTimeout(scrollEditorToTop, 20);
   };
 
   const validateBeforeSave = (): boolean => {
     const hasNamedItem = items.some((it) => it.productName.trim().length > 0);
     if (!hasNamedItem) {
-      setEditorStep(1);
+      setShowItemsPanel(true);
       setTimeout(scrollEditorToTop, 20);
-      showToast('Lütfen önce en az 1 ürün veya hizmet kalemi seçin.');
+      showToast('Lütfen en az 1 ürün veya hizmet kalemi ekleyin.');
       return false;
     }
     if (!customerName.trim()) {
-      setEditorStep(2);
       setTimeout(scrollEditorToTop, 20);
       showToast('Lütfen Cari / Müşteri Ünvanı seçin veya yazın.');
       return false;
@@ -687,12 +785,17 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
 
   const handleSaveQuoteOnly = async (): Promise<QuoteRecord | null> => {
     if (!validateBeforeSave()) return null;
+    const wasNewCartQuote = Boolean(fromCart && !editingQuoteId);
     setIsSaving(true);
     try {
       const record = buildCurrentQuoteRecord();
       const saved = await quoteService.saveQuote(record, serverConfig);
       setEditingQuoteId(saved.id);
       setCreatedAtIso(saved.createdAt);
+      if (wasNewCartQuote) {
+        hasUnsavedCartDraftRef.current = false;
+        onCompletedFromCart?.();
+      }
       await preloadQuoteImages(companyLogo, saved.items);
       showToast(
         saved.syncStatus === 'synced'
@@ -759,7 +862,10 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                   {editingQuoteId && (
                     <button
                       type="button"
-                      onClick={() => resetForNewQuote(customer || null)}
+                      onClick={() => {
+                        hasUnsavedCartDraftRef.current = false;
+                        handleReturnToCatalog();
+                      }}
                       className="px-2.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-300 text-[11px] font-bold hover:bg-sky-200 transition shrink-0"
                     >
                       + Yeni Teklif Aç
@@ -819,81 +925,6 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
             </button>
           </div>
         </div>
-
-        {/* 2 ADIMLI İLERLEME ÇUBUĞU (1. ÜRÜN SEÇİMİ -> 2. MÜŞTERİ, TEKLİF & BELGE ALTI) */}
-        {activeModalTab === 'editor' && (
-          <div className="shrink-0 bg-slate-50/90 dark:bg-slate-900/75 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2">
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => goToStep(1)}
-                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition min-w-0 ${
-                  editorStep === 1
-                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                    : 'bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 ${
-                      editorStep === 1
-                        ? 'bg-white text-emerald-700'
-                        : namedItemsCount > 0
-                          ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {editorStep === 2 && namedItemsCount > 0 ? '✓' : '1'}
-                  </span>
-                  <span className="text-xs font-extrabold truncate">Ürün Seçimi</span>
-                </div>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
-                    editorStep === 1
-                      ? 'bg-white/20 text-white'
-                      : namedItemsCount > 0
-                        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {namedItemsCount} Kalem
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => goToStep(2)}
-                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition min-w-0 ${
-                  editorStep === 2
-                    ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
-                    : 'bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 ${
-                      editorStep === 2
-                        ? 'bg-white text-sky-700'
-                        : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    2
-                  </span>
-                  <span className="text-xs font-extrabold truncate">
-                    Müşteri & Teklif Detayı
-                  </span>
-                </div>
-                {customerName.trim() && (
-                  <CheckCircle2
-                    className={`w-4 h-4 shrink-0 ${
-                      editorStep === 2 ? 'text-white' : 'text-sky-500'
-                    }`}
-                  />
-                )}
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* BİLDİRİM BANNER */}
         {toastMsg && (
@@ -1066,243 +1097,73 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                 ))
               )}
             </div>
-          ) : editorStep === 1 ? (
-            /* ADIM 1: ÖNCE ÜRÜN / HİZMET SEÇİMİ VE KALEM DÜZENLEME */
+          ) : (
+            /* ÜRÜNLER SAYFASINDAN SEÇİM SONRASI DOĞRUDAN AÇILAN TEKLİF TAMAMLAMA ADIMLARI */
             <>
-              {/* 1A: KAYITLI ÜRÜNLERDEN HIZLI SEÇ & BARKOD OKUT */}
-              <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-2xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Package className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight min-w-0">
-                      KAYITLI ÜRÜNLERDEN SEÇ ({allProducts.length})
-                    </h3>
+              {/* SEÇİLEN ÜRÜNLER ÖZETİ & ÜRÜNLER SAYFASINA GERİ DÖNÜŞ / FİYAT DÜZENLEME BAR */}
+              <div className="w-full max-w-full overflow-hidden rounded-2xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <Package className="w-4 h-4" />
                   </div>
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-extrabold text-emerald-900 dark:text-emerald-200 truncate">
+                      {namedItemsCount} Kalem Ürün Seçildi
+                      {designMode === 'priced'
+                        ? ` • ${formatQuoteMoney(
+                            showVat ? calc.grandTotal : calc.subtotal,
+                            currency
+                          )}`
+                        : ' • Fiyatsız Liste'}
+                    </div>
+                    <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 truncate">
+                      Müşteri, teklif bilgileri ve belge altı koşullarını tamamlayıp kaydedebilir veya PDF oluşturabilirsiniz.
+                    </p>
+                  </div>
+                </div>
 
-                  <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap max-w-full">
-                    <button
-                      type="button"
-                      onClick={() => setIsBarcodeScannerOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
-                    >
-                      <ScanBarcode className="w-3.5 h-3.5 shrink-0" />
-                      <span>Barkod Okut</span>
-                    </button>
+                <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setShowItemsPanel((prev) => !prev)}
+                    className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold hover:bg-emerald-100/60 transition active:scale-95"
+                  >
+                    <span>
+                      {showItemsPanel
+                        ? 'Kalemleri Gizle'
+                        : `Kalem Fiyat / İskonto Düzenle (${calc.items.length})`}
+                    </span>
+                    {showItemsPanel ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
 
+                  {editingQuoteId ? (
                     <button
                       type="button"
                       onClick={() => setIsProdPickerOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition active:scale-95"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Tam Ekran Liste</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setItems((prev) => [...prev, createEmptyQuoteItem(prev.length + 1)])
-                      }
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-xs font-bold transition active:scale-95"
+                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition active:scale-95"
                     >
                       <Plus className="w-3.5 h-3.5 shrink-0" />
-                      <span>Manuel Satır Ekle</span>
+                      <span>Katalogdan Ekle</span>
                     </button>
-                  </div>
-                </div>
-
-                {/* Hızlı Arama / Barkod Kutusu */}
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    enterKeyHint="search"
-                    data-no-autoscroll="true"
-                    value={prodSearch}
-                    onChange={(e) => setProdSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && prodSearch.trim().length >= 3) {
-                        const exact = findProductByScannedBarcode(
-                          allProducts,
-                          prodSearch.trim()
-                        );
-                        if (exact) {
-                          e.preventDefault();
-                          soundNotification.playBarcodeBeep();
-                          handleAddCatalogProduct(exact);
-                          setProdSearch('');
-                        }
-                      }
-                    }}
-                    placeholder="Ürün adı, stok kodu veya barkod okutun/arayın..."
-                    className="w-full min-w-0 max-w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                  {prodSearch && (
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => setProdSearch('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      onClick={handleReturnToCatalog}
+                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold shadow-xs transition active:scale-95"
                     >
-                      <X className="w-4 h-4" />
+                      <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ürün Ekle / Çıkar</span>
                     </button>
                   )}
                 </div>
+              </div>
 
-                {/* Hızlı Seçilebilir Katalog Listesi */}
-                {allProducts.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                    Kayıtlı katalog ürünü bulunamadı. Sağ üstteki <strong>Manuel Satır Ekle</strong> butonuyla özel kalem ekleyebilirsiniz.
-                  </div>
-                ) : filteredProducts.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                    Aramanızla eşleşen ürün bulunamadı.
-                  </div>
-                ) : (
-                  <div className="max-h-[34dvh] sm:max-h-64 overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredProducts.slice(0, 40).map((p) => {
-                      const pImg = p.image
-                        ? p.image.startsWith('data:')
-                          ? p.image
-                          : resolveMediaAssetUrl(p.image) || p.image
-                        : undefined;
-                      const pPrice = calculateCustomerPrice(p, selectedCustObj);
-                      const existingItem = findQuoteItemForProduct(p);
-                      const qtyDraft = pickerQtyDrafts[p.id];
-
-                      return (
-                        <div
-                          key={p.id}
-                          className={`px-3 py-2.5 flex items-center justify-between gap-2.5 transition ${
-                            existingItem
-                              ? 'bg-emerald-50/70 dark:bg-emerald-500/10'
-                              : 'hover:bg-emerald-50/40 dark:hover:bg-emerald-500/5'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <div className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden shrink-0">
-                              {pImg ? (
-                                <img src={pImg} alt={p.name} className="w-full h-full object-contain" />
-                              ) : (
-                                <Package className="w-4 h-4 text-slate-300" />
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                                {p.name}
-                              </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                {p.code} • KDV %{p.vatRate ?? 20} • {p.unit || 'Adet'}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                            <div className="text-right">
-                              <span className="text-xs sm:text-sm font-extrabold text-emerald-600 dark:text-emerald-400 block">
-                                {formatQuoteMoney(pPrice.customerPrice, 'TRY')}
-                              </span>
-                              <span className="text-[10px] text-slate-400">KDV Dahil</span>
-                            </div>
-
-                            {existingItem ? (
-                              <div className="inline-flex items-center rounded-xl border-2 border-emerald-500 dark:border-emerald-500/70 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    clearPickerQtyDraft(p.id);
-                                    if (existingItem.quantity <= 1) {
-                                      removeQuoteItemById(existingItem.id);
-                                    } else {
-                                      updateItemField(existingItem.id, {
-                                        quantity: Number((existingItem.quantity - 1).toFixed(4)),
-                                      });
-                                    }
-                                  }}
-                                  className="w-7 h-8 sm:w-8 flex items-center justify-center bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-extrabold transition active:scale-95"
-                                  title={existingItem.quantity <= 1 ? 'Tekliften Çıkar' : 'Azalt (-)'}
-                                >
-                                  {existingItem.quantity <= 1 ? (
-                                    <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                                  ) : (
-                                    <Minus className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  data-no-autoscroll="true"
-                                  value={
-                                    qtyDraft !== undefined
-                                      ? qtyDraft
-                                      : String(existingItem.quantity)
-                                  }
-                                  onFocus={(e) => e.currentTarget.select()}
-                                  onChange={(e) => {
-                                    const raw = e.target.value.replace(/[^0-9.,]/g, '');
-                                    setPickerQtyDrafts((prev) => ({ ...prev, [p.id]: raw }));
-                                    const parsed = parseFloat(raw.replace(',', '.'));
-                                    if (Number.isFinite(parsed) && parsed > 0) {
-                                      updateItemField(existingItem.id, {
-                                        quantity: Number(parsed.toFixed(4)),
-                                      });
-                                    }
-                                  }}
-                                  onBlur={() => {
-                                    const raw = pickerQtyDrafts[p.id];
-                                    clearPickerQtyDraft(p.id);
-                                    if (raw !== undefined) {
-                                      const parsed = parseFloat(raw.replace(',', '.'));
-                                      if (raw.trim() === '0' || (Number.isFinite(parsed) && parsed <= 0)) {
-                                        removeQuoteItemById(existingItem.id);
-                                      } else if (Number.isFinite(parsed) && parsed > 0) {
-                                        updateItemField(existingItem.id, {
-                                          quantity: Number(parsed.toFixed(4)),
-                                        });
-                                      }
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.currentTarget.blur();
-                                    }
-                                  }}
-                                  className="w-11 sm:w-14 h-8 text-center text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white bg-transparent focus:outline-none focus:bg-emerald-50/50 dark:focus:bg-emerald-500/10"
-                                  aria-label="Miktar"
-                                />
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    clearPickerQtyDraft(p.id);
-                                    updateItemField(existingItem.id, {
-                                      quantity: Number((existingItem.quantity + 1).toFixed(4)),
-                                    });
-                                  }}
-                                  className="w-7 h-8 sm:w-8 flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold transition active:scale-95"
-                                  title="Artır (+)"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleAddCatalogProduct(p)}
-                                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition active:scale-95"
-                              >
-                                + Ekle
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-
-              {/* 1B: SEÇİLEN TEKLİF KALEMLERİ VE FİYAT / GÖRSEL DÜZENLEME */}
+              {/* AÇILIR / KAPANIR SEÇİLEN TEKLİF KALEMLERİ VE FİYAT / İSKONTO / GÖRSEL DÜZENLEME */}
+              {showItemsPanel && (
               <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-6 shadow-2xs space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1340,13 +1201,22 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
 
                     <button
                       type="button"
+                      onClick={() => setIsProdPickerOpen(true)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-xs font-bold transition active:scale-95"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Katalogdan Ekle</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() =>
                         setItems((prev) => [...prev, createEmptyQuoteItem(prev.length + 1)])
                       }
                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition active:scale-95"
                     >
                       <Plus className="w-3.5 h-3.5 shrink-0" />
-                      <span>Yeni Satır Ekle</span>
+                      <span>Manuel Satır Ekle</span>
                     </button>
                   </div>
                 </div>
@@ -1782,41 +1652,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                   </div>
                 )}
               </section>
-            </>
-          ) : (
-            /* ADIM 2: 1. MÜŞTERİ / CARİ SEÇİMİ -> 2. TEKLİF BİLGİLERİ & TASARIM -> 3. BELGE ALTI YAZI SEÇİMİ */
-            <>
-              {/* Seçilen Ürünler Özeti & Adım 1'e Hızlı Geri Dönüş Kartı */}
-              <div className="w-full max-w-full overflow-hidden rounded-2xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                    <Package className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-sm font-extrabold text-emerald-900 dark:text-emerald-200 truncate">
-                      {namedItemsCount} Kalem Ürün Seçildi
-                      {designMode === 'priced'
-                        ? ` • ${formatQuoteMoney(
-                            showVat ? calc.grandTotal : calc.subtotal,
-                            currency
-                          )}`
-                        : ' • Fiyatsız Liste'}
-                    </div>
-                    <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 truncate">
-                      Şimdi müşteri, teklif bilgileri ve belge altı koşullarını tamamlayıp kaydedebilirsiniz.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => goToStep(1)}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold hover:bg-emerald-100/60 transition active:scale-95"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                  <span>Ürünleri Düzenle</span>
-                </button>
-              </div>
+              )}
 
               {/* 1. MÜŞTERİ / CARİ SEÇİMİ */}
               <section className="w-full max-w-full overflow-hidden bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-6 shadow-2xs space-y-4">
@@ -2191,90 +2027,69 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
           )}
         </div>
 
-        {/* ALT AKSİYON ÇUBUĞU: ADIM 1 ("DEVAM ET") -> ADIM 2 ("KAYDET / PDF OLUŞTUR") */}
+        {/* ALT AKSİYON ÇUBUĞU: ÜRÜNLERE GERİ DÖN / YAZDIR / TEKLİFİ KAYDET / PDF OLUŞTUR */}
         {activeModalTab === 'editor' && (
           <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 sm:px-6 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.875rem)] sm:py-3.5 flex items-center justify-between gap-2 sm:gap-2.5">
-            {editorStep === 1 ? (
-              <>
-                <div className="min-w-0 flex-1">
-                  <span className="block text-[11px] font-bold text-slate-400 truncate">
-                    {namedItemsCount > 0
-                      ? `${namedItemsCount} Kalem Ürün Seçildi`
-                      : 'Önce teklif kalemlerini seçiniz'}
-                  </span>
-                  <span className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate block">
-                    {namedItemsCount > 0
-                      ? designMode === 'priced'
-                        ? formatQuoteMoney(
-                            showVat ? calc.grandTotal : calc.subtotal,
-                            currency
-                          )
-                        : '📋 Fiyatsız Liste'
-                      : '0 Kalem'}
-                  </span>
-                </div>
-
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {editingQuoteId ? (
                 <button
                   type="button"
-                  onClick={() => goToStep(2)}
-                  className="shrink-0 inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-3 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-sky-600/20 transition active:scale-95"
+                  onClick={() => setIsProdPickerOpen(true)}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
+                  title="Katalogdan Ürün Ekle"
                 >
-                  <span>Devam Et</span>
-                  <ArrowRight className="w-4 h-4 shrink-0" />
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Ürün Ekle</span>
                 </button>
-              </>
-            ) : (
-              <>
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => goToStep(1)}
-                    className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
-                    title="Ürün Seçimine Geri Dön"
-                  >
-                    <ArrowLeft className="w-4 h-4 shrink-0" />
-                    <span>Ürünler</span>
-                  </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleReturnToCatalog}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
+                  title="Ürün Seçimine (Ürünler Sayfasına) Geri Dön"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>Ürünler</span>
+                </button>
+              )}
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const rec = buildCurrentQuoteRecord();
-                      printQuoteDocument(rec, companyIssuer, companyLogo, rec.designMode);
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 p-2.5 sm:px-3.5 sm:py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
-                    title="Yazdır"
-                  >
-                    <Printer className="w-4 h-4 shrink-0" />
-                    <span className="hidden sm:inline">Yazdır</span>
-                  </button>
-                </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const rec = buildCurrentQuoteRecord();
+                  printQuoteDocument(rec, companyIssuer, companyLogo, rec.designMode);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 p-2.5 sm:px-3.5 sm:py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
+                title="Yazdır"
+              >
+                <Printer className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Yazdır</span>
+              </button>
+            </div>
 
-                <div className="flex items-center justify-end gap-2 sm:gap-2.5 flex-1 sm:flex-initial min-w-0">
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={handleSaveQuoteOnly}
-                    className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-extrabold transition active:scale-95 disabled:opacity-60"
-                  >
-                    <Check className="w-4 h-4 shrink-0" />
-                    <span className="truncate">
-                      {editingQuoteId ? 'Değişiklikleri Kaydet' : 'Teklifi Kaydet'}
-                    </span>
-                  </button>
+            <div className="flex items-center justify-end gap-2 sm:gap-2.5 flex-1 sm:flex-initial min-w-0">
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleSaveQuoteOnly}
+                className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-extrabold transition active:scale-95 disabled:opacity-60"
+              >
+                <Check className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {editingQuoteId ? 'Değişiklikleri Kaydet' : 'Teklifi Kaydet'}
+                </span>
+              </button>
 
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={handleCreateAndShowPdf}
-                    className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 transition active:scale-95 disabled:opacity-60"
-                  >
-                    <FileCheck2 className="w-4 h-4 shrink-0" />
-                    <span className="truncate">PDF Oluştur</span>
-                  </button>
-                </div>
-              </>
-            )}
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleCreateAndShowPdf}
+                className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 transition active:scale-95 disabled:opacity-60"
+              >
+                <FileCheck2 className="w-4 h-4 shrink-0" />
+                <span className="truncate">PDF Oluştur</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -2524,23 +2339,6 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
           </div>
         </div>
       )}
-
-      {/* KAMERA / EL TERMİNALİ BARKOD OKUYUCU MODALI (SADECE TEKLİFE EKLER) */}
-      <BarcodeScannerModal
-        isOpen={isBarcodeScannerOpen}
-        onClose={() => setIsBarcodeScannerOpen(false)}
-        selectOnly
-        onScan={(scannedCode, matchedProduct) => {
-          const found =
-            matchedProduct || findProductByScannedBarcode(allProducts, scannedCode);
-          if (found) {
-            handleAddCatalogProduct(found);
-            showToast(`"${found.name}" teklife eklendi.`);
-          } else {
-            showToast(`Barkod bulunamadı: ${scannedCode}`);
-          }
-        }}
-      />
 
       {/* CEP BANKACILIĞI HAZIR A4 PDF EKRANI (PAYLAŞ & İNDİR) */}
       <QuotePreviewModal
