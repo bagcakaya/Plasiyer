@@ -28,6 +28,7 @@ import {
   FileCheck2,
   Copy,
   Trash2,
+  Eye,
 } from 'lucide-react';
 import { InvoiceOrderModal } from '../components/InvoiceOrderModal';
 import { DocumentEditModal } from '../components/DocumentEditModal';
@@ -895,6 +896,19 @@ export const OrdersQueuePage: React.FC = () => {
                 {/* Cep Bankacılığı Mantığı: PDF Oluştur -> Hazır PDF Ekranı + Paylaş / İndir */}
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        preloadQuoteImages(companyLogo, q.items);
+                        setPreviewQuoteMode(q.designMode || 'priced');
+                        setPreviewQuoteRecord(q);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Önizle</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {

@@ -27,6 +27,7 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
+  Eye,
 } from 'lucide-react';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
@@ -809,6 +810,20 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
     return true;
   };
 
+  const handleOpenLivePreview = () => {
+    const hasNamedItem = items.some((it) => it.productName.trim().length > 0);
+    if (!hasNamedItem) {
+      setShowItemsPanel(true);
+      setTimeout(scrollEditorToTop, 20);
+      showToast('Önizleme için lütfen en az 1 ürün veya hizmet kalemi ekleyin.');
+      return;
+    }
+    const draftRecord = buildCurrentQuoteRecord();
+    preloadQuoteImages(companyLogo, draftRecord.items);
+    setPreviewMode(draftRecord.designMode);
+    setPreviewQuote(draftRecord);
+  };
+
   const handleSaveQuoteOnly = async (): Promise<QuoteRecord | null> => {
     if (!validateBeforeSave()) return null;
     const wasNewCartQuote = Boolean(fromCart && !editingQuoteId);
@@ -1053,6 +1068,19 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                     {/* CEP BANKACILIĞI MANTIĞI: PDF OLUŞTUR -> HAZIR PDF EKRANI + PAYLAŞ / İNDİR */}
                     <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            preloadQuoteImages(companyLogo, q.items);
+                            setPreviewMode(q.designMode || 'priced');
+                            setPreviewQuote(q);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs transition active:scale-95"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Önizle</span>
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => {
@@ -2053,10 +2081,10 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
           )}
         </div>
 
-        {/* ALT AKSİYON ÇUBUĞU: ÜRÜNLERE GERİ DÖN / YAZDIR / TEKLİFİ KAYDET / PDF OLUŞTUR */}
+        {/* ALT AKSİYON ÇUBUĞU: ÜRÜNLER / ÖNİZLE / YAZDIR / TEKLİFİ KAYDET / PDF OLUŞTUR */}
         {activeModalTab === 'editor' && (
-          <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 sm:px-6 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.875rem)] sm:py-3.5 flex items-center justify-between gap-2 sm:gap-2.5">
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 sm:px-6 pt-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+0.875rem)] sm:py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-2.5">
+            <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-2 shrink-0">
               {editingQuoteId ? (
                 <button
                   type="button"
@@ -2065,7 +2093,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                   title="Katalogdan Ürün Ekle"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
-                  <span>Ürün Ekle</span>
+                  <span className="truncate">Ürün Ekle</span>
                 </button>
               ) : (
                 <button
@@ -2075,9 +2103,19 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                   title="Ürün Seçimine (Ürünler Sayfasına) Geri Dön"
                 >
                   <ArrowLeft className="w-4 h-4 shrink-0" />
-                  <span>Ürünler</span>
+                  <span className="truncate">Ürünler</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={handleOpenLivePreview}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-extrabold shadow-xs transition active:scale-95"
+                title="Kaydetmeden Önce A4 Teklif Önizlemesini Aç"
+              >
+                <Eye className="w-4 h-4 shrink-0" />
+                <span className="truncate">Önizle</span>
+              </button>
 
               <button
                 type="button"
@@ -2085,20 +2123,20 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                   const rec = buildCurrentQuoteRecord();
                   printQuoteDocument(rec, companyIssuer, companyLogo, rec.designMode);
                 }}
-                className="inline-flex items-center justify-center gap-1.5 p-2.5 sm:px-3.5 sm:py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition active:scale-95"
                 title="Yazdır"
               >
                 <Printer className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">Yazdır</span>
+                <span className="truncate">Yazdır</span>
               </button>
             </div>
 
-            <div className="flex items-center justify-end gap-2 sm:gap-2.5 flex-1 sm:flex-initial min-w-0">
+            <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2 sm:gap-2.5 min-w-0">
               <button
                 type="button"
                 disabled={isSaving}
                 onClick={handleSaveQuoteOnly}
-                className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-extrabold transition active:scale-95 disabled:opacity-60"
+                className="min-w-0 inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-extrabold transition active:scale-95 disabled:opacity-60"
               >
                 <Check className="w-4 h-4 shrink-0" />
                 <span className="truncate">
@@ -2110,7 +2148,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                 type="button"
                 disabled={isSaving}
                 onClick={handleCreateAndShowPdf}
-                className="flex-1 sm:flex-initial min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 transition active:scale-95 disabled:opacity-60"
+                className="min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 transition active:scale-95 disabled:opacity-60"
               >
                 <FileCheck2 className="w-4 h-4 shrink-0" />
                 <span className="truncate">PDF Oluştur</span>
@@ -2376,7 +2414,9 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
         onUploadCompanyLogo={handleUploadCompanyLogo}
         onEdit={(q) => {
           setPreviewQuote(null);
-          loadQuoteIntoEditor(q);
+          if (activeModalTab !== 'editor') {
+            loadQuoteIntoEditor(q);
+          }
         }}
         onClose={() => setPreviewQuote(null)}
       />
