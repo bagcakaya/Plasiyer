@@ -230,6 +230,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           }`}
         >
           <img
+            key={imageUrl}
             src={imageUrl}
             alt={product.name}
             onError={(e) =>

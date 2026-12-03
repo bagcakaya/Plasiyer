@@ -103,105 +103,151 @@ async function fetchRelayEndpoint(forceRefresh = false) {
   return null;
 }
 
+const FALLBACK_OFFICE_RELAY_URL = (process.env.OFFICE_RELAY_URL || 'http://81.213.219.69:4000').replace(/\/+$/, '');
 let lastDeadRelay = { url: '', failedAt: 0 };
+
+async function postSignedRelayRequest(targetBaseUrl, action, normalizedCfg, query, timeoutMs) {
+  const timestamp = Date.now();
+  const signature = signRelayPayload({
+    timestamp,
+    action,
+    sqlConfig: normalizedCfg,
+    query,
+  });
+  if (!signature) return { ok: false, status: 0, data: null };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`${targetBaseUrl}/api/internal/sql-relay`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Relay-Timestamp': String(timestamp),
+        'X-Relay-Signature': signature,
+      },
+      body: JSON.stringify({
+        action,
+        sqlConfig: normalizedCfg,
+        query,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      return { ok: false, status: resp.status, data: null };
+    }
+    const data = await resp.json().catch(() => null);
+    return { ok: Boolean(data), status: resp.status, data };
+  } catch {
+    clearTimeout(timer);
+    return { ok: false, status: 0, data: null };
+  }
+}
 
 async function callRemoteRelay(action, sqlConfig, query = '') {
   if (!process.env.VERCEL || !process.env.BLOB_READ_WRITE_TOKEN) {
     return null;
   }
 
+  const normalizedCfg = {
+    sqlHost: sqlConfig.server || sqlConfig.sqlHost || '',
+    sqlPort: String(sqlConfig.port || sqlConfig.sqlPort || '1433'),
+    sqlDatabase: sqlConfig.database || sqlConfig.sqlDatabase || '',
+    sqlUser: sqlConfig.user ?? sqlConfig.sqlUser ?? '',
+    sqlPassword: sqlConfig.password ?? sqlConfig.sqlPassword ?? '',
+  };
+  const timeoutMs = action === 'erpImage' ? 9000 : 5000;
+  const isLocalLanHost = !normalizedCfg.sqlHost.includes('.') && normalizedCfg.sqlHost.length > 0;
+
+  // Eğer SQL adresi yerel ağ makine adıysa (örn: OFIS) önce doğrudan sabit ofis sunucusunu dene
+  if (isLocalLanHost && FALLBACK_OFFICE_RELAY_URL) {
+    const directOffice = await postSignedRelayRequest(
+      FALLBACK_OFFICE_RELAY_URL,
+      action,
+      normalizedCfg,
+      query,
+      timeoutMs
+    );
+    if (directOffice.ok && directOffice.data && !directOffice.data.sqlError) {
+      return directOffice.data;
+    }
+  }
+
   let prevTriedUrl = '';
+  let lastLanResolutionError = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const relayUrl = await fetchRelayEndpoint(attempt > 0);
-    if (!relayUrl) return null;
+    if (!relayUrl) break;
 
     if (attempt > 0 && relayUrl === prevTriedUrl) {
-      return null;
+      break;
     }
     if (
       action !== 'erpImage' &&
       lastDeadRelay.url === relayUrl &&
       Date.now() - lastDeadRelay.failedAt < 4000
     ) {
-      return null;
+      break;
     }
     prevTriedUrl = relayUrl;
 
-    const timestamp = Date.now();
-    const normalizedCfg = {
-      sqlHost: sqlConfig.server || sqlConfig.sqlHost || '',
-      sqlPort: String(sqlConfig.port || sqlConfig.sqlPort || '1433'),
-      sqlDatabase: sqlConfig.database || sqlConfig.sqlDatabase || '',
-      sqlUser: sqlConfig.user ?? sqlConfig.sqlUser ?? '',
-      sqlPassword: sqlConfig.password ?? sqlConfig.sqlPassword ?? '',
-    };
-    const signature = signRelayPayload({
-      timestamp,
+    const { ok, status, data } = await postSignedRelayRequest(
+      relayUrl,
       action,
-      sqlConfig: normalizedCfg,
+      normalizedCfg,
       query,
-    });
-    if (!signature) return null;
+      timeoutMs
+    );
 
-    const timeoutMs = action === 'erpImage' ? 9000 : 5000;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    try {
-      const resp = await fetch(`${relayUrl}/api/internal/sql-relay`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Relay-Timestamp': String(timestamp),
-          'X-Relay-Signature': signature,
-        },
-        body: JSON.stringify({
-          action,
-          sqlConfig: normalizedCfg,
-          query,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-
-      // Tünel adresi kapandıysa (530 / 404) önbelleği sıfırlayıp güncel tünel URL'sini dene
-      if (resp.status === 530 || resp.status === 404) {
-        if (action !== 'erpImage') {
-          lastDeadRelay = { url: relayUrl, failedAt: Date.now() };
-        }
-        cachedEndpoint = null;
-        continue;
-      }
-      if (resp.status === 502 || resp.status === 504 || resp.status === 429) {
-        if (action === 'erpImage' && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 250 + Math.floor(Math.random() * 350)));
-          prevTriedUrl = '';
-          continue;
-        }
-        continue;
-      }
-
-      const data = await resp.json().catch(() => null);
-      if (!data) {
-        continue;
-      }
-
-      if (lastDeadRelay.url === relayUrl) {
-        lastDeadRelay = { url: '', failedAt: 0 };
-      }
-      return data;
-    } catch {
-      clearTimeout(timer);
+    if (status === 530 || status === 404) {
       if (action !== 'erpImage') {
         lastDeadRelay = { url: relayUrl, failedAt: Date.now() };
-      } else if (attempt === 0) {
+      }
+      cachedEndpoint = null;
+      continue;
+    }
+    if (status === 502 || status === 504 || status === 429 || !ok) {
+      if (action === 'erpImage' && attempt === 0) {
         await new Promise((r) => setTimeout(r, 250 + Math.floor(Math.random() * 350)));
         prevTriedUrl = '';
+        continue;
       }
+      if (status === 0 && action !== 'erpImage') {
+        lastDeadRelay = { url: relayUrl, failedAt: Date.now() };
+      }
+      continue;
+    }
+
+    if (
+      data?.sqlError &&
+      /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|TCP bağlantısı kurulamadı/i.test(String(data.message || ''))
+    ) {
+      lastLanResolutionError = data;
+      break;
+    }
+
+    if (lastDeadRelay.url === relayUrl) {
+      lastDeadRelay = { url: '', failedAt: 0 };
+    }
+    return data;
+  }
+
+  // Aktif Cloudflare tüneli kapalıysa veya hedef SQL sunucusunun yerel ağında değilse sabit ofis sunucusunu yedek köprü olarak dene
+  if (!isLocalLanHost && FALLBACK_OFFICE_RELAY_URL) {
+    const fallbackOffice = await postSignedRelayRequest(
+      FALLBACK_OFFICE_RELAY_URL,
+      action,
+      normalizedCfg,
+      query,
+      timeoutMs
+    );
+    if (fallbackOffice.ok && fallbackOffice.data) {
+      return fallbackOffice.data;
     }
   }
 
-  return null;
+  return lastLanResolutionError;
 }
 
 function findCloudflaredBinary() {
@@ -268,16 +314,17 @@ export const sqlCloudRelay = {
     return null;
   },
 
-  async remoteGetProductImage(cfg, { idOrCode, code = '', idx = '', w = 240 }) {
+  async remoteGetProductImage(cfg, { idOrCode, code = '', idx = '', w = 240, v = '' }) {
     const res = await callRemoteRelay(
       'erpImage',
       cfg || {},
-      JSON.stringify({ idOrCode, code, idx, w })
+      JSON.stringify({ idOrCode, code, idx, w, v })
     );
     if (!res || !res.success || !res.image) return null;
     const img = res.image;
     return {
-      idx: img.idx || '',
+      idx: img.idx !== undefined && img.idx !== null ? String(img.idx) : '',
+      ver: img.ver || v || '',
       stokId: img.stokId || String(idOrCode || ''),
       productCode: img.productCode || code || '',
       ext: img.ext || 'jpg',

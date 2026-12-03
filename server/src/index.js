@@ -747,8 +747,9 @@ app.post('/api/internal/sql-relay', async (req, res) => {
         erpQueries.getProductErpImage(
           params.idOrCode,
           params.code || '',
-          params.idx || '',
-          Number(params.w) || 240
+          params.idx ?? '',
+          Number(params.w) || 240,
+          params.v || ''
         )
       );
       if (!img) {
@@ -768,6 +769,7 @@ app.post('/api/internal/sql-relay', async (req, res) => {
         success: true,
         image: {
           idx: img.idx,
+          ver: img.ver || params.v || '',
           stokId: img.stokId,
           productCode: img.productCode,
           ext: img.ext || 'jpg',
@@ -1270,9 +1272,10 @@ app.get('/api/products', async (req, res) => {
   }
   const start = Date.now();
   const activeCfg = sqlContext.getStore();
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   try {
     const products = await withFastCloudTimeout(
-      () => erpQueries.getProducts(),
+      () => erpQueries.getProducts(forceRefresh),
       7500
     );
     if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
@@ -1297,7 +1300,8 @@ app.get('/api/products', async (req, res) => {
 app.get('/api/products/erp-image/:idOrCode', async (req, res) => {
   const { idOrCode } = req.params;
   const code = String(req.query.code || '').trim();
-  const idx = String(req.query.idx || '').trim();
+  const idx = String(req.query.idx ?? '').trim();
+  const ver = String(req.query.v || '').trim();
   const reqWidth = Number(req.query.w) || 240;
   const dbQuery = String(req.query.db || '').trim().toUpperCase();
 
@@ -1352,10 +1356,10 @@ app.get('/api/products/erp-image/:idOrCode', async (req, res) => {
   };
 
   const runFetch = async () => {
-    // 1. Bulut (Vercel) ortamında önce hızlı Bulut Aynasını ve Tek-Atım Sıkıştırılmış Tünel Köprüsünü kullan
+    // 1. Bulut (Vercel) ortamında önce hızlı Bulut Aynasını (IDX + versiyon eşleşmesiyle) ve Tek-Atım Tünel Köprüsünü kullan
     if (process.env.VERCEL && sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
       try {
-        const fastMirrored = await sqlCloudMirror.getProductImage(activeCfg, idOrCode, code);
+        const fastMirrored = await sqlCloudMirror.getProductImage(activeCfg, idOrCode, code, idx, ver);
         if (fastMirrored?.buffer) {
           return sendImageBuffer(fastMirrored);
         }
@@ -1369,6 +1373,7 @@ app.get('/api/products/erp-image/:idOrCode', async (req, res) => {
           code,
           idx,
           w: reqWidth,
+          v: ver,
         });
         if (relayedImg?.buffer) {
           sqlCloudMirror
@@ -1386,7 +1391,7 @@ app.get('/api/products/erp-image/:idOrCode', async (req, res) => {
 
     // 2. Canlı SQL Bellek Önbelleği (0ms) veya PK_RESIM Clustered Index Seek + Mobil Sıkıştırma (~25ms, ~6-10 KB)
     try {
-      const img = await erpQueries.getProductErpImage(idOrCode, code, idx, reqWidth);
+      const img = await erpQueries.getProductErpImage(idOrCode, code, idx, reqWidth, ver);
       if (img?.buffer) {
         if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
           sqlCloudMirror
@@ -1405,7 +1410,7 @@ app.get('/api/products/erp-image/:idOrCode', async (req, res) => {
     // 3. Yedek Bulut Aynası kontrolü
     if (!process.env.VERCEL && sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
       try {
-        const mirroredImg = await sqlCloudMirror.getProductImage(activeCfg, idOrCode, code);
+        const mirroredImg = await sqlCloudMirror.getProductImage(activeCfg, idOrCode, code, idx, ver);
         if (mirroredImg?.buffer) {
           return sendImageBuffer(mirroredImg);
         }
@@ -1456,12 +1461,14 @@ app.post('/api/products/:idOrCode/image', async (req, res) => {
     const { idOrCode } = req.params;
     const { image, code } = req.body;
     const targetCode = code || idOrCode;
+    const activeCfg = sqlContext.getStore();
+    const activeDbName = activeCfg?.sqlDatabase || activeCfg?.database || '';
 
     if (!image) {
       return res.status(400).json({ error: 'Görsel verisi (base64) zorunludur' });
     }
 
-    const saveResult = await imageService.saveProductImage(targetCode, image);
+    const saveResult = await imageService.saveProductImage(targetCode, image, activeDbName);
     erpQueries.invalidateProductCache();
 
     broadcastNotification({
@@ -1490,8 +1497,10 @@ app.delete('/api/products/:idOrCode/image', async (req, res) => {
     const { idOrCode } = req.params;
     const { code } = req.query;
     const targetCode = code || idOrCode;
+    const activeCfg = sqlContext.getStore();
+    const activeDbName = activeCfg?.sqlDatabase || activeCfg?.database || '';
 
-    imageService.deleteProductImage(targetCode);
+    imageService.deleteProductImage(targetCode, activeDbName);
     erpQueries.invalidateProductCache();
 
     broadcastNotification({
@@ -2762,25 +2771,28 @@ async function syncRegisteredRemoteSqlMirrors(includeCatalog = true) {
               `☁️✅ [${p.code}] Bulut SQL Aynası Güncellendi: ${custs.length} cari, ${prods.length} stok`
             );
 
-            // İlk sayfadaki ürün görsellerini SQL havuzunu yormadan arka planda bulut aynasına hazırla
-            const priorityProducts = prods
-              .filter((pr) => pr.stockQuantity > 0 && pr.image?.includes('erp-image'))
-              .slice(0, 30);
+            // Stokta olan ve stoksuz tüm ürünlerin ERP12 görsellerini SQL havuzunu yormadan arka planda bulut aynasına hazırla
+            const withErpImage = prods.filter((pr) => pr.image?.includes('erp-image'));
+            const inStockImages = withErpImage.filter((pr) => pr.stockQuantity > 0);
+            const outOfStockImages = withErpImage.filter((pr) => pr.stockQuantity <= 0);
+            const priorityProducts = [...inStockImages, ...outOfStockImages].slice(0, 120);
             (async () => {
               for (const pr of priorityProducts) {
                 try {
                   const imgStr = String(pr.image || '');
                   const idxMatch = imgStr.match(/[?&]idx=(\d+)/);
                   const parsedIdx = idxMatch ? idxMatch[1] : '';
+                  const verMatch = imgStr.match(/[?&]v=([^&]+)/);
+                  const parsedVer = verMatch ? decodeURIComponent(verMatch[1]) : '';
                   const idMatch = imgStr.match(/\/erp-image\/([^?&]+)/);
                   const targetStokId = idMatch ? decodeURIComponent(idMatch[1]) : pr.id;
                   const img = await sqlContext.run(cfg, () =>
-                    erpQueries.getProductErpImage(targetStokId, pr.code, parsedIdx, 240)
+                    erpQueries.getProductErpImage(targetStokId, pr.code, parsedIdx, 240, parsedVer)
                   );
                   if (img?.buffer) {
                     await sqlCloudMirror.saveProductImage(cfg, targetStokId, img, pr.code);
                   }
-                  await new Promise((r) => setTimeout(r, 120));
+                  await new Promise((r) => setTimeout(r, 90));
                 } catch {
                   // ignore single image warm warning
                 }

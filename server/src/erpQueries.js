@@ -16,6 +16,7 @@ const memCache = {
   productImages: new Map(),  // `${dbKey}::${idOrCode}` -> { data, expiresAt }
   siblingDbs: new Map(),     // `${dbKey}` -> { data: string[], expiresAt }
   siblingImgMeta: new Map(), // `${hostPort}::${sibDb}` -> { byCode, byName, byId, expiresAt }
+  resimCaps: new Map(),      // `${dbKey}::${dbPrefix}` -> { hasTable, hasLink, hasSira, hasTarih, expiresAt }
 };
 
 function parseOptionalCoordinate(rawVal, minVal, maxVal) {
@@ -136,13 +137,58 @@ async function discoverSiblingErpDatabases() {
   return siblingNames;
 }
 
-async function getSiblingImageMeta(sibDb = '') {
+async function getResimTableCapabilities(dbPrefix = '') {
+  const hostKey = getActiveHostKey();
+  const dbKey = getActiveDbKey();
+  const cacheKey = `${hostKey}::${dbKey}::${String(dbPrefix || '').toUpperCase()}`;
+  const now = Date.now();
+  const cached = memCache.resimCaps.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached;
+  }
+
+  const targetObj = `${dbPrefix}RESIM`.replace(/'/g, "''");
+  let hasTable = false;
+  let hasLink = false;
+  let hasSira = false;
+  let hasTarih = false;
+
+  try {
+    const rows = await executeJsonQuery(`
+      SELECT
+        CASE WHEN OBJECT_ID('${targetObj}', 'U') IS NOT NULL THEN 1 ELSE 0 END AS hasTable,
+        CASE WHEN COL_LENGTH('${targetObj}', 'LINK') IS NOT NULL THEN 1 ELSE 0 END AS hasLink,
+        CASE WHEN COL_LENGTH('${targetObj}', 'SIRA') IS NOT NULL THEN 1 ELSE 0 END AS hasSira,
+        CASE WHEN COL_LENGTH('${targetObj}', 'TARIH') IS NOT NULL THEN 1 ELSE 0 END AS hasTarih
+    `);
+    if (Array.isArray(rows) && rows[0]) {
+      hasTable = Boolean(rows[0].hasTable);
+      hasLink = Boolean(rows[0].hasLink);
+      hasSira = Boolean(rows[0].hasSira);
+      hasTarih = Boolean(rows[0].hasTarih);
+    }
+  } catch {
+    // ignore metadata check error
+  }
+
+  const caps = {
+    hasTable,
+    hasLink,
+    hasSira,
+    hasTarih,
+    expiresAt: now + 30 * 60 * 1000,
+  };
+  memCache.resimCaps.set(cacheKey, caps);
+  return caps;
+}
+
+async function getSiblingImageMeta(sibDb = '', forceRefresh = false) {
   const hostKey = getActiveHostKey();
   const activeCfg = getActiveSqlConfig();
   const targetDb = String(sibDb || activeCfg?.database || '').trim();
   const cacheKey = `${hostKey}::${(targetDb || 'ACTIVE').toUpperCase()}`;
   const now = Date.now();
-  const cached = memCache.siblingImgMeta.get(cacheKey);
+  const cached = !forceRefresh ? memCache.siblingImgMeta.get(cacheKey) : null;
   if (cached && cached.expiresAt > now) {
     return cached;
   }
@@ -151,37 +197,52 @@ async function getSiblingImageMeta(sibDb = '') {
   const byName = new Map();
   const byId = new Map();
   const dbPrefix = targetDb ? `[${targetDb}].dbo.` : '';
+  const caps = await getResimTableCapabilities(dbPrefix);
 
-  try {
-    // ÖNEMLİ: R.RESIM (LOB/747MB) kolonuna WHERE içinde dokunulmaz; sadece metadata okunur (~130ms)
-    const rows = await executeJsonQuery(`
-      SELECT
-        S.ID AS stokId,
-        LTRIM(RTRIM(ISNULL(S.KOD, ''))) AS code,
-        LTRIM(RTRIM(ISNULL(S.AD, ''))) AS name,
-        MIN(R.IDX) AS resimIdx,
-        MAX(CASE WHEN R.LINK IS NOT NULL AND LTRIM(RTRIM(R.LINK)) <> '' THEN LTRIM(RTRIM(R.LINK)) ELSE NULL END) AS resimLink
-      FROM ${dbPrefix}STOK S WITH(NOLOCK)
-      JOIN ${dbPrefix}RESIM R WITH(NOLOCK) ON R.ID = S.ID
-      GROUP BY S.ID, S.KOD, S.AD
-    `);
+  if (caps.hasTable) {
+    const idxExpr = caps.hasSira
+      ? `COALESCE(MAX(CASE WHEN ISNULL(R.SIRA, 0) <= 1 THEN R.IDX ELSE NULL END), MAX(R.IDX))`
+      : `MAX(R.IDX)`;
+    const verExpr = caps.hasTarih
+      ? `CAST(MAX(R.IDX) AS varchar(25)) + '_' + CAST(MAX(ISNULL(DATEDIFF(SECOND, '2020-01-01', R.TARIH), 0)) AS varchar(25))`
+      : `CAST(MAX(R.IDX) AS varchar(25))`;
+    const linkExpr = caps.hasLink
+      ? `MAX(CASE WHEN R.LINK IS NOT NULL AND LTRIM(RTRIM(R.LINK)) <> '' THEN LTRIM(RTRIM(R.LINK)) ELSE NULL END)`
+      : `CAST(NULL AS nvarchar(10))`;
 
-    for (const r of Array.isArray(rows) ? rows : []) {
-      const entry = {
-        stokId: String(r.stokId || ''),
-        resimIdx: r.resimIdx,
-        resimLink: r.resimLink || null,
-        sourceDb: targetDb,
-      };
-      const cUpper = String(r.code || '').trim().toUpperCase();
-      const nUpper = String(r.name || '').trim().toUpperCase();
-      const sId = String(r.stokId || '').trim();
-      if (cUpper && !byCode.has(cUpper)) byCode.set(cUpper, entry);
-      if (nUpper && !byName.has(nUpper)) byName.set(nUpper, entry);
-      if (sId && !byId.has(sId)) byId.set(sId, entry);
+    try {
+      // ÖNEMLİ: R.RESIM (LOB/747MB) kolonuna WHERE içinde dokunulmaz; sadece metadata okunur (~130ms)
+      const rows = await executeJsonQuery(`
+        SELECT
+          S.ID AS stokId,
+          LTRIM(RTRIM(ISNULL(S.KOD, ''))) AS code,
+          LTRIM(RTRIM(ISNULL(S.AD, ''))) AS name,
+          ${idxExpr} AS resimIdx,
+          ${verExpr} AS resimVer,
+          ${linkExpr} AS resimLink
+        FROM ${dbPrefix}STOK S WITH(NOLOCK)
+        JOIN ${dbPrefix}RESIM R WITH(NOLOCK) ON R.ID = S.ID
+        GROUP BY S.ID, S.KOD, S.AD
+      `);
+
+      for (const r of Array.isArray(rows) ? rows : []) {
+        const entry = {
+          stokId: String(r.stokId || ''),
+          resimIdx: r.resimIdx,
+          resimVer: r.resimVer || (r.resimIdx !== null && r.resimIdx !== undefined ? String(r.resimIdx) : ''),
+          resimLink: r.resimLink || null,
+          sourceDb: targetDb,
+        };
+        const cUpper = String(r.code || '').trim().toUpperCase();
+        const nUpper = String(r.name || '').trim().toUpperCase();
+        const sId = String(r.stokId || '').trim();
+        if (cUpper && !byCode.has(cUpper)) byCode.set(cUpper, entry);
+        if (nUpper && !byName.has(nUpper)) byName.set(nUpper, entry);
+        if (sId && !byId.has(sId)) byId.set(sId, entry);
+      }
+    } catch {
+      // ignore sibling DB access error
     }
-  } catch {
-    // ignore sibling DB access error
   }
 
   const meta = { byCode, byName, byId, sourceDb: targetDb, expiresAt: now + 10 * 60 * 1000 };
@@ -246,6 +307,8 @@ export const erpQueries = {
 
   invalidateProductCache() {
     memCache.products.clear();
+    memCache.productImages.clear();
+    memCache.siblingImgMeta.clear();
   },
 
   // 0. AKTİF VERİTABANINDAKİ DÜZENLEYEN FİRMA BİLGİLERİ (FIRMASABITLERI / RAP_FIRMASABITLERI)
@@ -662,14 +725,47 @@ export const erpQueries = {
     return routes;
   },
 
-  // 2. STOK KARTLARI, BARKODLAR, FİYATLAR VE MEVCUTLAR (TÜM ERP12 VERİTABANLARI İLE UYUMLU)
-  async getProducts() {
+  // 2. STOK KARTLARI, BARKODLAR, FİYATLAR VE MEVCUTLAR (TÜM ERP12 VERİTABANLARI VE RESIM ŞEMALARI İLE TAM UYUMLU)
+  async getProducts(forceRefresh = false) {
     const dbKey = getActiveDbKey();
     const now = Date.now();
-    const cached = memCache.products.get(dbKey);
+    const cached = !forceRefresh ? memCache.products.get(dbKey) : null;
     if (cached && cached.expiresAt > now) {
       return cached.data;
     }
+
+    const resimCaps = await getResimTableCapabilities('');
+    const resimIdxExpr = resimCaps.hasSira
+      ? 'COALESCE(MAX(CASE WHEN ISNULL(SIRA, 0) <= 1 THEN IDX ELSE NULL END), MAX(IDX))'
+      : 'MAX(IDX)';
+    const resimVerExpr = resimCaps.hasTarih
+      ? "CAST(MAX(IDX) AS varchar(25)) + '_' + CAST(MAX(ISNULL(DATEDIFF(SECOND, '2020-01-01', TARIH), 0)) AS varchar(25))"
+      : 'CAST(MAX(IDX) AS varchar(25))';
+    const resimLinkExpr = resimCaps.hasLink
+      ? "MAX(CASE WHEN LINK IS NOT NULL AND LTRIM(RTRIM(LINK)) <> '' THEN LTRIM(RTRIM(LINK)) ELSE NULL END)"
+      : 'CAST(NULL AS nvarchar(10))';
+
+    const resimSelectCols = resimCaps.hasTable
+      ? `,
+        IMG.resimIdx AS resimIdx,
+        IMG.resimVer AS resimVer,
+        IMG.resimLink AS erpImageLink`
+      : `,
+        CAST(NULL AS bigint) AS resimIdx,
+        CAST(NULL AS varchar(60)) AS resimVer,
+        CAST(NULL AS nvarchar(10)) AS erpImageLink`;
+
+    const resimJoinSql = resimCaps.hasTable
+      ? `LEFT JOIN (
+        SELECT
+          ID,
+          ${resimIdxExpr} AS resimIdx,
+          ${resimVerExpr} AS resimVer,
+          ${resimLinkExpr} AS resimLink
+        FROM RESIM WITH(NOLOCK)
+        GROUP BY ID
+      ) IMG ON IMG.ID = S.ID`
+      : '';
 
     const query = `
       DECLARE @p1 bigint;
@@ -705,9 +801,7 @@ export const erpQueries = {
         COALESCE(F.FIYAT, F_ANY.FIYAT, 0) AS price1,
         COALESCE(F2.FIYAT, F.FIYAT, F_ANY.FIYAT, 0) AS price2,
         COALESCE(F3.FIYAT, F.FIYAT, F_ANY.FIYAT, 0) AS price3,
-        ISNULL(M.MIKTAR, 0) AS stockQuantity,
-        IMG.resimIdx AS resimIdx,
-        IMG.resimLink AS erpImageLink
+        ISNULL(M.MIKTAR, 0) AS stockQuantity${resimSelectCols}
       FROM STOK S WITH(NOLOCK)
       LEFT JOIN STOK_GRUP G WITH(NOLOCK) ON G.ID = S.STOK_GRUP
       LEFT JOIN STOK_GRUP GP WITH(NOLOCK) ON GP.ID = G.USTID AND G.USTID IS NOT NULL AND G.USTID > 0 AND G.USTID <> G.ID
@@ -732,14 +826,7 @@ export const erpQueries = {
       LEFT JOIN (
         SELECT STOK, SUM(MIKTAR) AS MIKTAR FROM STOK_MIKTAR WITH(NOLOCK) GROUP BY STOK
       ) M ON M.STOK = S.ID
-      LEFT JOIN (
-        SELECT
-          ID,
-          MIN(IDX) AS resimIdx,
-          MAX(CASE WHEN LINK IS NOT NULL AND LTRIM(RTRIM(LINK)) <> '' THEN LTRIM(RTRIM(LINK)) ELSE NULL END) AS resimLink
-        FROM RESIM WITH(NOLOCK)
-        GROUP BY ID
-      ) IMG ON IMG.ID = S.ID
+      ${resimJoinSql}
       WHERE S.AKTIF = 1
         AND ISNULL(G.AD, '') NOT LIKE '%MASRAF%'
       ORDER BY S.AD ASC
@@ -748,8 +835,8 @@ export const erpQueries = {
     let rows;
     try {
       rows = await executeJsonQuery(query);
-    } catch (err) {
-      const fallbackWithoutResimQuery = `
+    } catch {
+      const fallbackSimpleHierarchyQuery = `
         DECLARE @p1 bigint;
         SELECT TOP 1 @p1 = ID FROM STOK_FIYAT_AD WITH(NOLOCK) WHERE ID = 1016;
         IF @p1 IS NULL SELECT TOP 1 @p1 = ID FROM STOK_FIYAT_AD WITH(NOLOCK) ORDER BY ID ASC;
@@ -773,7 +860,7 @@ export const erpQueries = {
           COALESCE(F.FIYAT, F_ANY.FIYAT, 0) AS price1,
           COALESCE(F2.FIYAT, F.FIYAT, F_ANY.FIYAT, 0) AS price2,
           COALESCE(F3.FIYAT, F.FIYAT, F_ANY.FIYAT, 0) AS price3,
-          ISNULL(M.MIKTAR, 0) AS stockQuantity
+          ISNULL(M.MIKTAR, 0) AS stockQuantity${resimSelectCols}
         FROM STOK S WITH(NOLOCK)
         LEFT JOIN STOK_GRUP G WITH(NOLOCK) ON G.ID = S.STOK_GRUP
         LEFT JOIN STOK_VERGI V WITH(NOLOCK) ON V.ID = S.STOK_VERGI
@@ -796,12 +883,13 @@ export const erpQueries = {
         LEFT JOIN (
           SELECT STOK, SUM(MIKTAR) AS MIKTAR FROM STOK_MIKTAR WITH(NOLOCK) GROUP BY STOK
         ) M ON M.STOK = S.ID
+        ${resimJoinSql}
         WHERE S.AKTIF = 1
           AND ISNULL(G.AD, '') NOT LIKE '%MASRAF%'
         ORDER BY S.AD ASC
       `;
       try {
-        rows = await executeJsonQuery(fallbackWithoutResimQuery);
+        rows = await executeJsonQuery(fallbackSimpleHierarchyQuery);
       } catch {
         const fallbackProdQuery = `
           SELECT TOP 10000
@@ -815,9 +903,10 @@ export const erpQueries = {
             0 AS price1,
             0 AS price2,
             0 AS price3,
-            0 AS stockQuantity
+            0 AS stockQuantity${resimSelectCols}
           FROM STOK S WITH(NOLOCK)
           LEFT JOIN STOK_GRUP G WITH(NOLOCK) ON G.ID = S.STOK_GRUP
+          ${resimJoinSql}
           WHERE S.AKTIF = 1
             AND ISNULL(G.AD, '') NOT LIKE '%MASRAF%'
           ORDER BY S.AD ASC
@@ -829,12 +918,18 @@ export const erpQueries = {
     const activeSqlCfg = getActiveSqlConfig();
     const sqlToken = encodeSqlConfigToken(activeSqlCfg);
     const activeDbName = activeSqlCfg?.database || '';
+    const activeDbClean = String(activeDbName || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '_');
     const dbQuerySuffix = [
       activeDbName ? `db=${encodeURIComponent(activeDbName)}` : '',
       sqlToken ? `t=${encodeURIComponent(sqlToken)}` : '',
     ]
       .filter(Boolean)
       .join('&');
+
+    const hasResimVal = (val) => val !== null && val !== undefined && String(val).trim() !== '';
 
     // Aktif veritabanındaki resim indeks haritasını da anında belleğe kaydet (0ms)
     const hostKey = getActiveHostKey();
@@ -843,11 +938,12 @@ export const erpQueries = {
     const activeById = new Map();
     let activeResimCount = 0;
     for (const r of rows) {
-      if (r.resimIdx || r.erpImageLink) {
+      if (hasResimVal(r.resimIdx) || r.erpImageLink) {
         activeResimCount++;
         const entry = {
           stokId: String(r.id || ''),
           resimIdx: r.resimIdx,
+          resimVer: r.resimVer || (hasResimVal(r.resimIdx) ? String(r.resimIdx) : ''),
           resimLink: r.erpImageLink || null,
           sourceDb: activeDbName,
         };
@@ -859,7 +955,7 @@ export const erpQueries = {
         if (sId && !activeById.has(sId)) activeById.set(sId, entry);
       }
     }
-    if (activeResimCount > 0) {
+    if (activeResimCount > 0 || forceRefresh) {
       memCache.siblingImgMeta.set(`${hostKey}::${(activeDbName || 'ACTIVE').toUpperCase()}`, {
         byCode: activeByCode,
         byName: activeByName,
@@ -870,12 +966,12 @@ export const erpQueries = {
     }
 
     // Aktif veritabanında resmi olmayan ürünler için aynı sunucudaki kardeş ERP12 veritabanlarını (örn: GUNEYLERB2B <-> GUNEYLERB3B) paralel kontrol et
-    const hasMissingResim = rows.some((r) => !r.resimIdx && !r.erpImageLink);
+    const hasMissingResim = rows.some((r) => !hasResimVal(r.resimIdx) && !r.erpImageLink);
     const siblingMetas = [];
     if (hasMissingResim) {
       const siblingDbs = await discoverSiblingErpDatabases();
       const loadedMetas = await Promise.all(
-        siblingDbs.map((sibDb) => getSiblingImageMeta(sibDb))
+        siblingDbs.map((sibDb) => getSiblingImageMeta(sibDb, forceRefresh))
       );
       for (const meta of loadedMetas) {
         if (meta.byCode.size > 0 || meta.byId.size > 0) {
@@ -975,10 +1071,11 @@ export const erpQueries = {
       const cleanCodeKey = code.replace(/[^a-zA-Z0-9_-]/g, '_');
 
       let resolvedResimIdx = row.resimIdx;
+      let resolvedResimVer = row.resimVer;
       let resolvedResimLink = row.erpImageLink;
       let resolvedTargetId = id;
 
-      if (!resolvedResimIdx && !resolvedResimLink && siblingMetas.length > 0) {
+      if (!hasResimVal(resolvedResimIdx) && !resolvedResimLink && siblingMetas.length > 0) {
         for (const meta of siblingMetas) {
           const matched =
             (codeUpper && meta.byCode.get(codeUpper)) ||
@@ -986,6 +1083,7 @@ export const erpQueries = {
             (nameUpper && meta.byName.get(nameUpper));
           if (matched) {
             resolvedResimIdx = matched.resimIdx;
+            resolvedResimVer = matched.resimVer;
             resolvedResimLink = matched.resimLink;
             if (matched.stokId) resolvedTargetId = matched.stokId;
             break;
@@ -996,10 +1094,12 @@ export const erpQueries = {
       let erpResimUrl;
       if (resolvedResimLink && /^https?:\/\//i.test(String(resolvedResimLink).trim())) {
         erpResimUrl = String(resolvedResimLink).trim();
-      } else if (resolvedResimIdx) {
+      } else if (hasResimVal(resolvedResimIdx)) {
+        const verParam = String(resolvedResimVer || resolvedResimIdx).trim();
         const qs = [
           `code=${encodeURIComponent(code)}`,
           `idx=${encodeURIComponent(String(resolvedResimIdx))}`,
+          verParam ? `v=${encodeURIComponent(verParam)}` : '',
           dbQuerySuffix,
         ]
           .filter(Boolean)
@@ -1007,13 +1107,26 @@ export const erpQueries = {
         erpResimUrl = `/api/products/erp-image/${encodeURIComponent(resolvedTargetId)}?${qs}`;
       }
 
+      const dbScopedCustomImage = activeDbClean
+        ? imageMap[`${activeDbClean}__${code}`] ||
+          imageMap[`${activeDbClean}__${codeUpper}`] ||
+          imageMap[`${activeDbClean}__${cleanCodeKey}`] ||
+          imageMap[`${activeDbClean}__${id}`]
+        : undefined;
+
+      const legacyCustomImage =
+        !activeSqlCfg?.isCustomHeader
+          ? imageMap[code] ||
+            imageMap[codeUpper] ||
+            imageMap[cleanCodeKey] ||
+            imageMap[id] ||
+            imageMap[barcode]
+          : undefined;
+
       const matchedImage =
-        imageMap[code] ||
-        imageMap[codeUpper] ||
-        imageMap[cleanCodeKey] ||
-        imageMap[id] ||
-        imageMap[barcode] ||
+        dbScopedCustomImage ||
         erpResimUrl ||
+        legacyCustomImage ||
         undefined;
 
       const locationStocks = locStocksByStokId.get(id);
@@ -1046,26 +1159,28 @@ export const erpQueries = {
       };
     });
 
-    // 60 saniye süreyle bellekte sakla
-    memCache.products.set(dbKey, { data: result, expiresAt: Date.now() + 60000 });
+    // 8 saniye süreyle bellekte sakla (refresh=1 geldiğinde anında bypass edilir)
+    memCache.products.set(dbKey, { data: result, expiresAt: Date.now() + 8000 });
     return result;
   },
 
-  // 2.0.1 ERP12 RESIM TABLOSUNDAN ÜRÜN GÖRSELİ (PK_RESIM / R.IDX CLUSTERED INDEX SEEK + MOBİL KÜÇÜLTME İLE ~6-10 KB ANINDA OKUMA)
-  async getProductErpImage(idOrCode, productCode = '', resimIdx = '', maxWidth = 240) {
+  // 2.0.1 ERP12 RESIM TABLOSUNDAN ÜRÜN GÖRSELİ (PK_RESIM / R.IDX CLUSTERED INDEX SEEK + TÜM ŞEMALARLA UYUMLU + MOBİL KÜÇÜLTME)
+  async getProductErpImage(idOrCode, productCode = '', resimIdx = '', maxWidth = 240, resimVer = '') {
     const dbKey = getActiveDbKey();
-    const hostKey = getActiveHostKey();
     const safeId = String(idOrCode || '').trim().replace(/'/g, "''");
     const safeCode = String(productCode || '').trim().replace(/'/g, "''");
-    const rawIdxNum = Number(resimIdx);
-    const hasValidIdx = Number.isInteger(rawIdxNum) && rawIdxNum > 0;
+    const rawIdxStr = String(resimIdx ?? '').trim();
+    const rawIdxNum = rawIdxStr !== '' ? Number(rawIdxStr) : NaN;
+    const hasValidIdx = Number.isInteger(rawIdxNum) && rawIdxNum >= 0;
+    const safeVer = String(resimVer || '').trim().replace(/[^a-zA-Z0-9_.-]/g, '');
+    const verTag = safeVer || 'latest';
     const sizeBucket = Number(maxWidth) > 320 ? 'lg' : 'sm';
     if (!safeId && !safeCode && !hasValidIdx) return null;
 
-    const cacheKey = `${dbKey}::${safeId}::${safeCode}::${hasValidIdx ? rawIdxNum : ''}::${sizeBucket}`;
-    const idxCacheKey = hasValidIdx ? `${hostKey}::IDX::${rawIdxNum}::${sizeBucket}` : null;
-    const codeCacheKey = safeCode ? `${hostKey}::CODE::${safeCode.toUpperCase()}::${sizeBucket}` : null;
-    const idCacheKey = safeId ? `${hostKey}::ID::${safeId}::${sizeBucket}` : null;
+    const cacheKey = `${dbKey}::${safeId}::${safeCode}::${hasValidIdx ? rawIdxNum : ''}::${verTag}::${sizeBucket}`;
+    const idxCacheKey = hasValidIdx ? `${dbKey}::IDX::${rawIdxNum}::${verTag}::${sizeBucket}` : null;
+    const codeCacheKey = !safeVer && safeCode ? `${dbKey}::CODE::${safeCode.toUpperCase()}::${sizeBucket}` : null;
+    const idCacheKey = !safeVer && safeId ? `${dbKey}::ID::${safeId}::${sizeBucket}` : null;
     const now = Date.now();
 
     const cached =
@@ -1077,8 +1192,10 @@ export const erpQueries = {
       return cached.data;
     }
 
-    // PK_RESIM (R.IDX) üzerinden doğrudan Clustered Index Seek (~25ms, 747MB tablo taramasını tamamen önler)
-    const buildFastByIdxSql = (targetIdx, dbPrefix = '', verifyStokId = '') => `
+    const activeCaps = await getResimTableCapabilities('');
+
+    // PK_RESIM (R.IDX) üzerinden doğrudan Clustered Index Seek (~25ms, LINK kolonu olmasa da %100 uyumlu)
+    const buildFastByIdxSql = (targetIdx, dbPrefix = '', verifyStokId = '', hasLink = false) => `
       SELECT TOP 1
         X.idx,
         X.stokId,
@@ -1090,7 +1207,7 @@ export const erpQueries = {
           R.IDX AS idx,
           R.ID AS stokId,
           LOWER(LTRIM(RTRIM(ISNULL(R.UZANTI, 'jpg')))) AS ext,
-          LTRIM(RTRIM(ISNULL(R.LINK, ''))) AS link,
+          ${hasLink ? "LTRIM(RTRIM(ISNULL(R.LINK, '')))" : "''"} AS link,
           CAST(R.RESIM AS varbinary(max)) AS binData
         FROM ${dbPrefix}RESIM R WITH(NOLOCK)
         WHERE R.IDX = ${Number(targetIdx)}
@@ -1098,20 +1215,51 @@ export const erpQueries = {
       ) X
     `;
 
+    // R.ID (STOK.ID) üzerinden doğrudan yedek okuma (IDX değişmiş veya silinip yeniden eklenmişse de anında bulur)
+    const buildFastByStokIdSql = (stokId, dbPrefix = '', caps = { hasLink: false, hasSira: false }) => `
+      SELECT TOP 1
+        X.idx,
+        X.stokId,
+        X.ext,
+        X.link,
+        CAST('' AS xml).value('xs:base64Binary(sql:column("X.binData"))', 'varchar(max)') AS base64Data
+      FROM (
+        SELECT TOP 1
+          R.IDX AS idx,
+          R.ID AS stokId,
+          LOWER(LTRIM(RTRIM(ISNULL(R.UZANTI, 'jpg')))) AS ext,
+          ${caps.hasLink ? "LTRIM(RTRIM(ISNULL(R.LINK, '')))" : "''"} AS link,
+          CAST(R.RESIM AS varbinary(max)) AS binData
+        FROM ${dbPrefix}RESIM R WITH(NOLOCK)
+        WHERE R.ID = ${Number(stokId)}
+          AND (R.RESIM IS NOT NULL ${caps.hasLink ? "OR LTRIM(RTRIM(ISNULL(R.LINK, ''))) <> ''" : ''})
+        ORDER BY ${caps.hasSira ? 'CASE WHEN ISNULL(R.SIRA, 0) <= 1 THEN 0 ELSE 1 END ASC, ' : ''}R.IDX DESC
+      ) X
+    `;
+
     let rows = [];
     let resolvedCode = safeCode;
 
     // 1. ADIM: URL'de doğrudan idx (PK_RESIM) geldiyse anında Clustered Index Seek ile çek (~25ms)
-    if (hasValidIdx) {
+    if (hasValidIdx && activeCaps.hasTable) {
       try {
-        rows = await executeJsonQuery(buildFastByIdxSql(rawIdxNum, '', safeId));
+        rows = await executeJsonQuery(buildFastByIdxSql(rawIdxNum, '', safeId, activeCaps.hasLink));
       } catch {
         rows = [];
       }
     }
 
-    // 2. ADIM: idx gelmediyse veya aktif DB'de bulunamadıysa bellek içi hızlı indeks haritasından (getSiblingImageMeta) R.IDX'i 0ms'de bul
-    if (!Array.isArray(rows) || rows.length === 0) {
+    // 1.B ADIM: idx verilmediyse veya ERP12'de görsel silinip yeni IDX ile eklendiyse doğrudan R.ID (STOK.ID) ile çek
+    if ((!Array.isArray(rows) || rows.length === 0) && /^\d+$/.test(safeId) && activeCaps.hasTable) {
+      try {
+        rows = await executeJsonQuery(buildFastByStokIdSql(safeId, '', activeCaps));
+      } catch {
+        rows = [];
+      }
+    }
+
+    // 2. ADIM: Hâlâ bulunamadıysa bellek içi hızlı indeks haritasından (getSiblingImageMeta) R.IDX'i 0ms'de bul
+    if ((!Array.isArray(rows) || rows.length === 0) && activeCaps.hasTable) {
       const codeUpper = safeCode.toUpperCase();
       const idUpper = safeId.toUpperCase();
       const activeMeta = await getSiblingImageMeta('');
@@ -1120,31 +1268,39 @@ export const erpQueries = {
         (safeId && activeMeta.byId.get(safeId)) ||
         (idUpper && activeMeta.byCode.get(idUpper));
 
-      if (matchedActive?.resimIdx) {
+      if (matchedActive && matchedActive.resimIdx !== null && matchedActive.resimIdx !== undefined && String(matchedActive.resimIdx) !== '') {
         try {
-          rows = await executeJsonQuery(buildFastByIdxSql(matchedActive.resimIdx, ''));
+          rows = await executeJsonQuery(buildFastByIdxSql(matchedActive.resimIdx, '', '', activeCaps.hasLink));
         } catch {
           rows = [];
         }
       }
     }
 
-    // 3. ADIM: Kardeş ERP12 veritabanlarında (örn: GUNEYLERB2B <-> GUNEYLERB3B) R.IDX üzerinden hızlı çek
+    // 3. ADIM: Kardeş ERP12 veritabanlarında (örn: GUNEYLERB2B <-> GUNEYLERB3B) her veritabanının kendi şemasına göre hızlı çek
     if (!Array.isArray(rows) || rows.length === 0) {
       const codeUpper = safeCode.toUpperCase();
       const idUpper = safeId.toUpperCase();
       const siblingDbs = await discoverSiblingErpDatabases();
       for (const sibDb of siblingDbs) {
         try {
+          const sibPrefix = `[${sibDb}].dbo.`;
+          const sibCaps = await getResimTableCapabilities(sibPrefix);
+          if (!sibCaps.hasTable) continue;
           const sibMeta = await getSiblingImageMeta(sibDb);
           const matchedSib =
             (codeUpper && sibMeta.byCode.get(codeUpper)) ||
             (safeId && sibMeta.byId.get(safeId)) ||
             (idUpper && sibMeta.byCode.get(idUpper));
-          const targetSibIdx = matchedSib?.resimIdx || (hasValidIdx ? rawIdxNum : null);
-          if (targetSibIdx) {
+          const targetSibIdx =
+            matchedSib && matchedSib.resimIdx !== null && matchedSib.resimIdx !== undefined && String(matchedSib.resimIdx) !== ''
+              ? matchedSib.resimIdx
+              : hasValidIdx
+              ? rawIdxNum
+              : null;
+          if (targetSibIdx !== null) {
             const sibRows = await executeJsonQuery(
-              buildFastByIdxSql(targetSibIdx, `[${sibDb}].dbo.`)
+              buildFastByIdxSql(targetSibIdx, sibPrefix, '', sibCaps.hasLink)
             );
             if (Array.isArray(sibRows) && sibRows.length > 0) {
               rows = sibRows;
@@ -1180,11 +1336,19 @@ export const erpQueries = {
       return null;
     }
 
+    const resolvedIdxStr =
+      row.idx !== null && row.idx !== undefined && String(row.idx) !== ''
+        ? String(row.idx)
+        : hasValidIdx
+        ? String(rawIdxNum)
+        : '';
+
     const result = {
-      idx: String(row.idx || (hasValidIdx ? rawIdxNum : '')),
+      idx: resolvedIdxStr,
+      ver: safeVer || resolvedIdxStr,
       stokId: String(row.stokId || safeId),
       productCode: resolvedCode,
-      ext: 'jpg',
+      ext: contentType === 'image/png' ? 'png' : 'jpg',
       contentType,
       buffer,
       link: link || null,
@@ -1201,10 +1365,10 @@ export const erpQueries = {
     };
     memCache.productImages.set(cacheKey, cacheEntry);
     if (idxCacheKey) memCache.productImages.set(idxCacheKey, cacheEntry);
-    if (result.idx) memCache.productImages.set(`${hostKey}::IDX::${result.idx}::${sizeBucket}`, cacheEntry);
+    if (result.idx) memCache.productImages.set(`${dbKey}::IDX::${result.idx}::${verTag}::${sizeBucket}`, cacheEntry);
     if (codeCacheKey) memCache.productImages.set(codeCacheKey, cacheEntry);
-    if (resolvedCode) {
-      memCache.productImages.set(`${hostKey}::CODE::${resolvedCode.toUpperCase()}::${sizeBucket}`, cacheEntry);
+    if (!safeVer && resolvedCode) {
+      memCache.productImages.set(`${dbKey}::CODE::${resolvedCode.toUpperCase()}::${sizeBucket}`, cacheEntry);
     }
     if (idCacheKey) memCache.productImages.set(idCacheKey, cacheEntry);
 

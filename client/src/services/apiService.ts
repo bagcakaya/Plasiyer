@@ -557,7 +557,7 @@ export const apiService = {
   },
 
   // ERP12'den Stok Kataloğu ve anlık miktarları çek
-  async fetchProducts(config: ServerConfig): Promise<Product[]> {
+  async fetchProducts(config: ServerConfig, forceRefresh = false): Promise<Product[]> {
     if (isDemoMode(config)) {
       const local = await db.products.toArray();
       return local.length > 0 ? local : initialProducts;
@@ -566,28 +566,26 @@ export const apiService = {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 25000);
     const companyCode = getEffectiveCompanyCode(config);
-    const querySuffix = `/products?company=${encodeURIComponent(companyCode)}`;
+    const querySuffix = `/products?company=${encodeURIComponent(companyCode)}${
+      forceRefresh ? '&refresh=1' : ''
+    }`;
     const reqHeaders = { ...buildSqlHeaders(config) };
+    const fetchOpts: RequestInit = {
+      headers: reqHeaders,
+      signal: controller.signal,
+      ...(forceRefresh ? { cache: 'no-store' } : {}),
+    };
 
     try {
       const baseUrl = await resolveApiBaseUrlAsync(config);
-      let response = await fetch(`${baseUrl}${querySuffix}`, {
-        headers: reqHeaders,
-        signal: controller.signal,
-      }).catch(() => null);
+      let response = await fetch(`${baseUrl}${querySuffix}`, fetchOpts).catch(() => null);
 
       if ((!response || !response.ok) && baseUrl !== '/api') {
-        response = await fetch(`/api${querySuffix}`, {
-          headers: reqHeaders,
-          signal: controller.signal,
-        }).catch(() => null);
+        response = await fetch(`/api${querySuffix}`, fetchOpts).catch(() => null);
       } else if (!response) {
         // Mobil 4.5G anlık paket kaybında 1 kez hızlı tekrar dene
         await new Promise((r) => setTimeout(r, 350));
-        response = await fetch(`/api${querySuffix}`, {
-          headers: reqHeaders,
-          signal: controller.signal,
-        });
+        response = await fetch(`/api${querySuffix}`, fetchOpts);
       }
 
       clearTimeout(timeoutId);

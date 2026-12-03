@@ -774,6 +774,7 @@ export const CatalogPage: React.FC = () => {
                   }`}
                 >
                   <img 
+                    key={imgUrl}
                     src={imgUrl} 
                     alt={product.name} 
                     onError={(e) =>
@@ -1067,6 +1068,7 @@ export const CatalogPage: React.FC = () => {
                     }`}
                   >
                     <img 
+                      key={imgUrl}
                       src={imgUrl} 
                       alt={product.name} 
                       onError={(e) =>

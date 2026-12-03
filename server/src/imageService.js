@@ -156,7 +156,7 @@ export const imageService = {
    * Plasiyerden veya sistemden gelen ürün görselini kaydeder.
    * Hem server/uploads/products içine hem de C:\ERP12\URUN_RESIM içine yazar.
    */
-  async saveProductImage(productCode, base64Data) {
+  async saveProductImage(productCode, base64Data, dbName = '') {
     if (!productCode || !base64Data) {
       throw new Error('Ürün kodu ve görsel verisi gereklidir.');
     }
@@ -196,7 +196,12 @@ export const imageService = {
     }
 
     const cleanCode = String(productCode).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-    const fileName = `${cleanCode}${ext}`;
+    const cleanDb = String(dbName || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '_');
+    const scopedBaseName = cleanDb ? `${cleanDb}__${cleanCode}` : cleanCode;
+    const fileName = `${scopedBaseName}${ext}`;
     const uploadFilePath = path.join(UPLOADS_DIR, fileName);
 
     // 1. uploads klasörüne yaz
@@ -208,9 +213,9 @@ export const imageService = {
         if (!fs.existsSync(ERP12_DIR)) {
           fs.mkdirSync(ERP12_DIR, { recursive: true });
         }
-        const erpFilePath = path.join(ERP12_DIR, fileName);
+        const erpFilePath = path.join(ERP12_DIR, `${cleanCode}${ext}`);
         fs.writeFileSync(erpFilePath, buffer);
-        console.log(`📸 [ERP12 Fotoğraf Senkron] ${fileName} -> ${ERP12_DIR} klasörüne kaydedildi.`);
+        console.log(`📸 [ERP12 Fotoğraf Senkron] ${cleanCode}${ext} -> ${ERP12_DIR} klasörüne kaydedildi.`);
       }
     } catch (erpErr) {
       console.warn('ERP12 klasörüne yazma uyarısı (İzin veya yol):', erpErr.message);
@@ -219,10 +224,13 @@ export const imageService = {
     // 3. Kayıt defterini güncelle
     const registry = readRegistry();
     const publicUrl = `/uploads/products/${fileName}?v=${Date.now()}`;
-    registry[cleanCode] = publicUrl;
+    registry[scopedBaseName] = publicUrl;
+    if (!cleanDb) {
+      registry[cleanCode] = publicUrl;
+    }
     writeRegistry(registry);
 
-    console.log(`✅ [Fotoğraf Kaydedildi] Ürün: ${cleanCode} -> ${publicUrl}`);
+    console.log(`✅ [Fotoğraf Kaydedildi] Ürün: ${scopedBaseName} -> ${publicUrl}`);
     return {
       success: true,
       imageUrl: publicUrl,
@@ -233,23 +241,36 @@ export const imageService = {
   /**
    * Ürün görselini kaldırır
    */
-  deleteProductImage(productCode) {
+  deleteProductImage(productCode, dbName = '') {
     if (!productCode) return false;
     const cleanCode = String(productCode).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const cleanDb = String(dbName || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '_');
+    const candidateBases = cleanDb ? [`${cleanDb}__${cleanCode}`, cleanCode] : [cleanCode];
     const extensions = ['.jpg', '.jpeg', '.png', '.webp'];
 
-    for (const ext of extensions) {
-      const filePath = path.join(UPLOADS_DIR, `${cleanCode}${ext}`);
-      if (fs.existsSync(filePath)) {
-        try {
-          fs.unlinkSync(filePath);
-        } catch {}
+    for (const base of candidateBases) {
+      for (const ext of extensions) {
+        const filePath = path.join(UPLOADS_DIR, `${base}${ext}`);
+        if (fs.existsSync(filePath)) {
+          try {
+            fs.unlinkSync(filePath);
+          } catch {}
+        }
       }
     }
 
     const registry = readRegistry();
-    if (registry[cleanCode]) {
-      delete registry[cleanCode];
+    let changed = false;
+    for (const base of candidateBases) {
+      if (registry[base]) {
+        delete registry[base];
+        changed = true;
+      }
+    }
+    if (changed) {
       writeRegistry(registry);
     }
 

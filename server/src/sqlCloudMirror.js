@@ -274,6 +274,12 @@ export const sqlCloudMirror = {
   async saveProductImage(cfg, stokId, imgObj, productCode = '') {
     const key = makeMirrorKey(cfg);
     const sharedKey = makeSharedHostKey(cfg);
+    const { database } = parseCleanDbParts(cfg);
+    const sourceDbPrefix = String(database || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[_-]?(20\d{2}|B\d+B|V\d+|\d+)$/i, '')
+      .trim();
     const cleanId = String(stokId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
     const cleanCode = String(productCode || imgObj?.productCode || '')
       .trim()
@@ -284,27 +290,35 @@ export const sqlCloudMirror = {
     const payload = {
       authHash: makeAuthHash(cfg),
       hostAuthHash: makeHostAuthHash(cfg),
+      sourceDbPrefix,
       syncedAt: new Date().toISOString(),
       contentType: imgObj.contentType || 'image/jpeg',
       ext: imgObj.ext || 'jpg',
-      idx: imgObj.idx || '',
+      idx: imgObj.idx !== undefined && imgObj.idx !== null ? String(imgObj.idx) : '',
+      ver: imgObj.ver || '',
       productCode: String(productCode || imgObj?.productCode || '').trim(),
       base64: imgObj.buffer.toString('base64'),
     };
 
     const tasks = [putMirrorJson(key, `erp-images/${cleanId}.json`, payload)];
-    if (sharedKey) {
-      tasks.push(putMirrorJson(sharedKey, `erp-images/id_${cleanId}.json`, payload));
+    if (sharedKey && sourceDbPrefix.length >= 3) {
+      tasks.push(putMirrorJson(sharedKey, `erp-images/${sourceDbPrefix}_id_${cleanId}.json`, payload));
       if (cleanCode) {
-        tasks.push(putMirrorJson(sharedKey, `erp-images/code_${cleanCode}.json`, payload));
+        tasks.push(putMirrorJson(sharedKey, `erp-images/${sourceDbPrefix}_code_${cleanCode}.json`, payload));
       }
     }
     await Promise.allSettled(tasks);
   },
 
-  async getProductImage(cfg, stokId, productCode = '') {
+  async getProductImage(cfg, stokId, productCode = '', expectedIdx = '', expectedVer = '') {
     const key = makeMirrorKey(cfg);
     const sharedKey = makeSharedHostKey(cfg);
+    const { database } = parseCleanDbParts(cfg);
+    const activeDbPrefix = String(database || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[_-]?(20\d{2}|B\d+B|V\d+|\d+)$/i, '')
+      .trim();
     const cleanId = String(stokId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
     const cleanCode = String(productCode || '')
       .trim()
@@ -314,41 +328,62 @@ export const sqlCloudMirror = {
 
     const expectedAuthHash = makeAuthHash(cfg);
     const expectedHostHash = makeHostAuthHash(cfg);
+    const cleanExpectedIdx = String(expectedIdx ?? '').trim();
+    const cleanExpectedVer = String(expectedVer ?? '').trim();
 
-    const isValidImgData = (data, allowedAuthHash) => {
+    const isValidImgData = (data, allowedAuthHash, requirePrefixMatch = false) => {
       if (!data || !data.base64) return false;
-      if (data.hostAuthHash && data.hostAuthHash === expectedHostHash) return true;
+      let authOk = false;
       if (data.authHash && (data.authHash === expectedAuthHash || data.authHash === allowedAuthHash)) {
-        return true;
+        authOk = true;
+      } else if (data.hostAuthHash && data.hostAuthHash === expectedHostHash) {
+        if (!requirePrefixMatch || (data.sourceDbPrefix && data.sourceDbPrefix === activeDbPrefix)) {
+          authOk = true;
+        }
       }
-      return false;
+      if (!authOk) return false;
+
+      if (cleanExpectedVer && data.ver && String(data.ver) !== cleanExpectedVer) {
+        return false;
+      }
+      if (
+        cleanExpectedIdx !== '' &&
+        data.idx !== undefined &&
+        data.idx !== null &&
+        String(data.idx) !== '' &&
+        String(data.idx) !== cleanExpectedIdx
+      ) {
+        return false;
+      }
+      return true;
     };
 
     const toImgResult = (data) => ({
       contentType: data.contentType || 'image/jpeg',
       ext: data.ext || 'jpg',
-      idx: data.idx || '',
+      idx: data.idx !== undefined && data.idx !== null ? String(data.idx) : '',
+      ver: data.ver || '',
       buffer: Buffer.from(data.base64, 'base64'),
     });
 
-    // 1. Aktif veritabanı ve ortak sunucu havuzundan paralel tek-atım hızlı sorgu (~40ms)
+    // 1. Aktif veritabanı ve aynı firmanın kardeş veritabanı havuzundan paralel tek-atım hızlı sorgu (~40ms)
     const [primaryData, byCodeData, byIdData] = await Promise.all([
       key && cleanId ? getMirrorJson(key, `erp-images/${cleanId}.json`) : Promise.resolve(null),
-      sharedKey && cleanCode
-        ? getMirrorJson(sharedKey, `erp-images/code_${cleanCode}.json`)
+      sharedKey && activeDbPrefix.length >= 3 && cleanCode
+        ? getMirrorJson(sharedKey, `erp-images/${activeDbPrefix}_code_${cleanCode}.json`)
         : Promise.resolve(null),
-      sharedKey && cleanId
-        ? getMirrorJson(sharedKey, `erp-images/id_${cleanId}.json`)
+      sharedKey && activeDbPrefix.length >= 3 && cleanId
+        ? getMirrorJson(sharedKey, `erp-images/${activeDbPrefix}_id_${cleanId}.json`)
         : Promise.resolve(null),
     ]);
 
-    if (isValidImgData(primaryData, expectedAuthHash)) {
+    if (isValidImgData(primaryData, expectedAuthHash, false)) {
       return toImgResult(primaryData);
     }
-    if (isValidImgData(byCodeData, expectedAuthHash)) {
+    if (isValidImgData(byCodeData, expectedAuthHash, true)) {
       return toImgResult(byCodeData);
     }
-    if (isValidImgData(byIdData, expectedAuthHash)) {
+    if (isValidImgData(byIdData, expectedAuthHash, true)) {
       return toImgResult(byIdData);
     }
 

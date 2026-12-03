@@ -33,10 +33,10 @@ export const syncService = {
         };
       }
 
-      // Canlı API'den verileri çek (Gzip ve SQL bağlantı havuzuyla son derece hızlı)
+      // Canlı API'den verileri çek (refresh=1 ile yeni eklenen ERP12 RESIM kayıtları anında alınır)
       const [customers, products, companyInfo, remoteOrders] = await Promise.all([
         apiService.fetchCustomers(config, salesRepCode),
-        apiService.fetchProducts(config),
+        apiService.fetchProducts(config, true),
         apiService.fetchCompanyInfo(config).catch(() => null),
         apiService.fetchOrders(config).catch(() => []),
         apiService.fetchErpRoutes(config, true).catch(() => []),
@@ -65,38 +65,48 @@ export const syncService = {
         }
 
         if (Array.isArray(products)) {
-          const existingProducts = await db.products.toArray();
+          const activeSyncCompany = (config.companyCode || '').trim().toUpperCase();
+          let prevSyncCompany = '';
+          try {
+            prevSyncCompany = (localStorage.getItem('plasiyer_last_synced_company') || '')
+              .trim()
+              .toUpperCase();
+          } catch {
+            // ignore storage read error
+          }
+          const isSameCompany = Boolean(activeSyncCompany && prevSyncCompany === activeSyncCompany);
+
           const localImageMap = new Map<string, string>();
-          for (const p of existingProducts) {
-            if (p.image) {
-              const cKey = (p.code || '').trim().toUpperCase();
-              const bKey = (p.barcode || '').trim().toUpperCase();
-              const nKey = (p.name || '').trim().toUpperCase();
-              if (cKey) localImageMap.set(`CODE:${cKey}`, p.image);
-              if (bKey) localImageMap.set(`BARCODE:${bKey}`, p.image);
-              if (nKey) localImageMap.set(`NAME:${nKey}`, p.image);
-              if (p.id) localImageMap.set(`ID:${p.id}`, p.image);
+          if (isSameCompany) {
+            const existingProducts = await db.products.toArray();
+            for (const p of existingProducts) {
+              // Sadece çevrimdışı (offline) kamera ile çekilmiş yerel base64 fotoğrafları koru;
+              // sunucu / ERP12 görselleri her zaman canlı API yanıtından (p.image) güncel gelsin
+              if (
+                p.image &&
+                p.image.startsWith('data:image/') &&
+                !p.image.startsWith('data:image/svg')
+              ) {
+                const cKey = (p.code || '').trim().toUpperCase();
+                const bKey = (p.barcode || '').trim().toUpperCase();
+                if (cKey) localImageMap.set(`CODE:${cKey}`, p.image);
+                if (bKey) localImageMap.set(`BARCODE:${bKey}`, p.image);
+                if (p.id) localImageMap.set(`ID:${p.id}`, p.image);
+              }
             }
           }
 
           const mergedProducts = products.map((p) => {
             const cKey = (p.code || '').trim().toUpperCase();
             const bKey = (p.barcode || '').trim().toUpperCase();
-            const nKey = (p.name || '').trim().toUpperCase();
-            const localImg =
+            const localOfflinePhoto =
               (cKey ? localImageMap.get(`CODE:${cKey}`) : undefined) ||
               (bKey ? localImageMap.get(`BARCODE:${bKey}`) : undefined) ||
-              (nKey ? localImageMap.get(`NAME:${nKey}`) : undefined) ||
               localImageMap.get(`ID:${p.id}`);
-
-            const isCustomLocalPhoto =
-              localImg &&
-              ((localImg.startsWith('data:image/') && !localImg.startsWith('data:image/svg')) ||
-                localImg.startsWith('/uploads/'));
 
             return {
               ...p,
-              image: (isCustomLocalPhoto ? localImg : p.image || localImg) || undefined,
+              image: p.image || localOfflinePhoto || undefined,
             };
           });
 
@@ -108,6 +118,13 @@ export const syncService = {
           }
           if (mergedProducts.length > 0) {
             await db.products.bulkPut(mergedProducts);
+          }
+          try {
+            if (activeSyncCompany) {
+              localStorage.setItem('plasiyer_last_synced_company', activeSyncCompany);
+            }
+          } catch {
+            // ignore storage write error
           }
         }
       });
