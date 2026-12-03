@@ -1,8 +1,11 @@
 import type {
   AuthUser,
+  CompanyLoginLogsResponse,
   CompanyProfile,
   FirmAccountRole,
   PlasiyerAccount,
+  PlasiyerLoginLogEntry,
+  PlasiyerLoginRepSummary,
   SalesRep,
   ServerConfig,
 } from '../types';
@@ -15,6 +18,69 @@ const REP_STORAGE_KEY = 'plasiyer_rep';
 const AUTH_USER_KEY = 'plasiyer_auth_user';
 const AUTH_TOKEN_KEY = 'plasiyer_auth_token';
 const ADMIN_SESSION_CRED_KEY = 'plasiyer_admin_session_cred';
+const PENDING_LOGIN_LOGS_KEY = 'plasiyer_pending_login_logs_v1';
+const LOCAL_LOGIN_LOGS_PREFIX = 'plasiyer_login_logs_cache_';
+
+function getClientDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Web Tarayıcı';
+  const ua = navigator.userAgent || '';
+  if (
+    /Zebra|TC21|TC26|TC52|MC33|Urovo|DT40|DT50|Honeywell|EDA5|CT40|CT60|Newland|NLS-|MT65|MT90|Sunmi|L2s|L2K|CipherLab|Chainway|M3Mobile|PointMobile|Handheld/i.test(
+      ua
+    ) ||
+    (/;\s*wv\)/i.test(ua) && /Android\s*(7|8|9|10|11)/i.test(ua))
+  ) {
+    return 'El Terminali';
+  }
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Android/i.test(ua)) return 'Android Cihaz';
+  if (/Windows/i.test(ua)) return 'Windows Bilgisayar';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac Bilgisayar';
+  return 'Web Tarayıcı';
+}
+
+function formatLocalLogParts(isoStr: string): {
+  iso: string;
+  isoDate: string;
+  dateTR: string;
+  timeTR: string;
+} {
+  const d = new Date(isoStr);
+  const valid = Number.isNaN(d.getTime()) ? new Date() : d;
+  try {
+    const isoDate = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Istanbul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(valid);
+    const [yyyy, mm, dd] = isoDate.split('-');
+    const timeTR = new Intl.DateTimeFormat('tr-TR', {
+      timeZone: 'Europe/Istanbul',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(valid);
+    return {
+      iso: valid.toISOString(),
+      isoDate,
+      dateTR: `${dd}.${mm}.${yyyy}`,
+      timeTR,
+    };
+  } catch {
+    const iso = valid.toISOString();
+    const isoDate = iso.slice(0, 10);
+    const [yyyy, mm, dd] = isoDate.split('-');
+    return {
+      iso,
+      isoDate,
+      dateTR: `${dd}.${mm}.${yyyy}`,
+      timeTR: iso.slice(11, 19),
+    };
+  }
+}
 
 export const ADMIN_COMPANY_CODE = 'POLATLAR';
 export const ADMIN_USERNAME = 'admin';
@@ -1094,6 +1160,7 @@ export const plasiyerAuthService = {
     companyCode: string;
     repCode: string;
     password: string;
+    skipLoginLog?: boolean;
   }): Promise<{
     success: boolean;
     isAdmin?: boolean;
@@ -1192,6 +1259,8 @@ export const plasiyerAuthService = {
             companyCode: cCode,
             repCode: rCode,
             password: pwd,
+            skipLoginLog: Boolean(params.skipLoginLog),
+            deviceLabel: getClientDeviceLabel(),
           }),
         });
 
@@ -1308,6 +1377,8 @@ export const plasiyerAuthService = {
             companyCode: cCode,
             repCode: rCode,
             password: pwd,
+            skipLoginLog: Boolean(params.skipLoginLog),
+            deviceLabel: getClientDeviceLabel(),
           }),
         });
         if (res.ok) {
@@ -1397,6 +1468,10 @@ export const plasiyerAuthService = {
         success: false,
         error: 'Giriş şifresi hatalı! Lütfen şifrenizi kontrol ediniz.',
       };
+    }
+
+    if (!params.skipLoginLog) {
+      this.queueOfflineLoginLog(repAccount);
     }
 
     return {
@@ -1603,5 +1678,327 @@ export const plasiyerAuthService = {
         error: 'Sunucuya bağlanılamadı. Lütfen internet bağlantınızı kontrol ediniz.',
       };
     }
+  },
+
+  queueOfflineLoginLog(account: PlasiyerAccount): void {
+    if (typeof window === 'undefined') return;
+    const cCode = (account.companyCode || '').trim().toUpperCase();
+    const rCode = (account.repCode || '').trim().toUpperCase();
+    if (!cCode || !rCode || cCode === ADMIN_COMPANY_CODE) return;
+
+    const parts = formatLocalLogParts(new Date().toISOString());
+    const fullName = formatFullName(account.firstName, account.lastName) || rCode;
+    const entry: PlasiyerLoginLogEntry = {
+      id: `offlog-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      companyCode: cCode,
+      repCode: rCode,
+      fullName,
+      accountRole: account.accountRole === 'manager' ? 'manager' : 'plasiyer',
+      loggedAt: parts.iso,
+      isoDate: parts.isoDate,
+      dateTR: parts.dateTR,
+      timeTR: parts.timeTR,
+      deviceLabel: getClientDeviceLabel(),
+    };
+
+    try {
+      const pendingRaw = localStorage.getItem(PENDING_LOGIN_LOGS_KEY);
+      const pending: PlasiyerLoginLogEntry[] = pendingRaw ? JSON.parse(pendingRaw) : [];
+      pending.unshift(entry);
+      localStorage.setItem(PENDING_LOGIN_LOGS_KEY, JSON.stringify(pending.slice(0, 500)));
+    } catch {
+      // ignore storage quota
+    }
+
+    try {
+      const cacheKey = `${LOCAL_LOGIN_LOGS_PREFIX}${cCode}`;
+      const cacheRaw = localStorage.getItem(cacheKey);
+      const cached: PlasiyerLoginLogEntry[] = cacheRaw ? JSON.parse(cacheRaw) : [];
+      localStorage.setItem(cacheKey, JSON.stringify([entry, ...cached].slice(0, 1000)));
+    } catch {
+      // ignore
+    }
+  },
+
+  async flushPendingLoginLogs(companyCode?: string): Promise<void> {
+    if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return;
+    }
+    try {
+      const pendingRaw = localStorage.getItem(PENDING_LOGIN_LOGS_KEY);
+      if (!pendingRaw) return;
+      const pending: PlasiyerLoginLogEntry[] = JSON.parse(pendingRaw);
+      if (!Array.isArray(pending) || pending.length === 0) return;
+
+      const targetCompany = (companyCode || '').trim().toUpperCase();
+      const toSend = targetCompany
+        ? pending.filter((e) => e.companyCode?.toUpperCase() === targetCompany)
+        : pending;
+      if (toSend.length === 0) return;
+
+      const firmToUse = targetCompany || toSend[0].companyCode;
+      const res = await this.fetchRegistryApi('/login-logs', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...this.buildRegistryAuthHeaders(firmToUse),
+        },
+        body: JSON.stringify({
+          companyCode: firmToUse,
+          entries: toSend,
+        }),
+      });
+      if (res.ok) {
+        const sentIds = new Set(toSend.map((x) => x.id));
+        const remaining = pending.filter((x) => !sentIds.has(x.id));
+        if (remaining.length > 0) {
+          localStorage.setItem(PENDING_LOGIN_LOGS_KEY, JSON.stringify(remaining));
+        } else {
+          localStorage.removeItem(PENDING_LOGIN_LOGS_KEY);
+        }
+      }
+    } catch {
+      // ignore offline error
+    }
+  },
+
+  buildLocalSummaryFromEntries(
+    companyCode: string,
+    entries: PlasiyerLoginLogEntry[]
+  ): CompanyLoginLogsResponse {
+    const todayIso = formatLocalLogParts(new Date().toISOString()).isoDate;
+    const sorted = [...entries].sort((a, b) =>
+      a.loggedAt < b.loggedAt ? 1 : a.loggedAt > b.loggedAt ? -1 : 0
+    );
+    const asc = [...sorted].reverse();
+    const seqMap = new Map<string, number>();
+    const countByRep = new Map<string, number>();
+    for (const item of asc) {
+      const next = (countByRep.get(item.repCode) || 0) + 1;
+      countByRep.set(item.repCode, next);
+      seqMap.set(item.id, next);
+    }
+    const enriched = sorted.map((it) => ({
+      ...it,
+      loginSequence: seqMap.get(it.id) || 1,
+    }));
+
+    const sumMap = new Map<string, PlasiyerLoginRepSummary>();
+    for (const item of enriched) {
+      let s = sumMap.get(item.repCode);
+      if (!s) {
+        s = {
+          repCode: item.repCode,
+          fullName: item.fullName,
+          accountRole: item.accountRole,
+          totalLogins: 0,
+          todayLogins: 0,
+          lastLoginAt: item.loggedAt,
+          lastDateTR: item.dateTR,
+          lastTimeTR: item.timeTR,
+          lastDeviceLabel: item.deviceLabel,
+          firstLoginAt: item.loggedAt,
+        };
+        sumMap.set(item.repCode, s);
+      }
+      s.totalLogins += 1;
+      if (item.isoDate === todayIso) s.todayLogins += 1;
+      if (item.loggedAt > s.lastLoginAt) {
+        s.lastLoginAt = item.loggedAt;
+        s.lastDateTR = item.dateTR;
+        s.lastTimeTR = item.timeTR;
+        s.lastDeviceLabel = item.deviceLabel;
+      }
+      if (item.loggedAt < s.firstLoginAt) {
+        s.firstLoginAt = item.loggedAt;
+      }
+    }
+
+    const summary = Array.from(sumMap.values()).sort((a, b) =>
+      b.totalLogins !== a.totalLogins
+        ? b.totalLogins - a.totalLogins
+        : a.lastLoginAt < b.lastLoginAt
+          ? 1
+          : -1
+    );
+
+    return {
+      success: true,
+      companyCode,
+      totalCount: enriched.length,
+      todayCount: enriched.filter((e) => e.isoDate === todayIso).length,
+      entries: enriched,
+      summary,
+    };
+  },
+
+  async fetchCompanyLoginLogs(companyCode: string): Promise<CompanyLoginLogsResponse> {
+    const cleanCompany = (companyCode || '').trim().toUpperCase();
+    if (!cleanCompany || cleanCompany === ADMIN_COMPANY_CODE) {
+      return {
+        success: true,
+        companyCode: cleanCompany,
+        totalCount: 0,
+        todayCount: 0,
+        entries: [],
+        summary: [],
+      };
+    }
+
+    const cacheKey = `${LOCAL_LOGIN_LOGS_PREFIX}${cleanCompany}`;
+
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      await this.flushPendingLoginLogs(cleanCompany);
+      try {
+        const res = await this.fetchRegistryApi(
+          `/login-logs?companyCode=${encodeURIComponent(cleanCompany)}`,
+          {
+            headers: {
+              ...this.buildRegistryAuthHeaders(cleanCompany),
+            },
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.success) {
+          const entries: PlasiyerLoginLogEntry[] = Array.isArray(data.entries) ? data.entries : [];
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem(cacheKey, JSON.stringify(entries.slice(0, 1000)));
+            } catch {
+              // ignore
+            }
+          }
+          return {
+            success: true,
+            companyCode: cleanCompany,
+            totalCount: Number(data.totalCount ?? entries.length),
+            todayCount: Number(data.todayCount ?? 0),
+            entries,
+            summary: Array.isArray(data.summary) ? data.summary : [],
+          };
+        }
+        if (res.status === 403 || res.status === 401) {
+          return {
+            success: false,
+            companyCode: cleanCompany,
+            totalCount: 0,
+            todayCount: 0,
+            entries: [],
+            summary: [],
+            error: data?.error || 'Bu ekranı görüntüleme yetkiniz bulunmuyor.',
+          };
+        }
+      } catch {
+        // Çevrimdışıysa yerel önbellekten devam et
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(cacheKey);
+        const cached: PlasiyerLoginLogEntry[] = raw ? JSON.parse(raw) : [];
+        return this.buildLocalSummaryFromEntries(cleanCompany, cached);
+      } catch {
+        // ignore
+      }
+    }
+
+    return {
+      success: true,
+      companyCode: cleanCompany,
+      totalCount: 0,
+      todayCount: 0,
+      entries: [],
+      summary: [],
+    };
+  },
+
+  async clearCompanyLoginLogs(
+    companyCode: string,
+    repCode?: string
+  ): Promise<CompanyLoginLogsResponse> {
+    const cleanCompany = (companyCode || '').trim().toUpperCase();
+    const cleanRep = (repCode || '').trim().toUpperCase();
+    const cacheKey = `${LOCAL_LOGIN_LOGS_PREFIX}${cleanCompany}`;
+
+    const clearLocalSubset = () => {
+      if (typeof window === 'undefined') return [];
+      try {
+        if (!cleanRep) {
+          localStorage.removeItem(cacheKey);
+          const pendingRaw = localStorage.getItem(PENDING_LOGIN_LOGS_KEY);
+          if (pendingRaw) {
+            const pending: PlasiyerLoginLogEntry[] = JSON.parse(pendingRaw);
+            const rem = pending.filter((x) => x.companyCode?.toUpperCase() !== cleanCompany);
+            if (rem.length > 0) localStorage.setItem(PENDING_LOGIN_LOGS_KEY, JSON.stringify(rem));
+            else localStorage.removeItem(PENDING_LOGIN_LOGS_KEY);
+          }
+          return [];
+        }
+        const raw = localStorage.getItem(cacheKey);
+        const cached: PlasiyerLoginLogEntry[] = raw ? JSON.parse(raw) : [];
+        const filtered = cached.filter((x) => x.repCode?.toUpperCase() !== cleanRep);
+        localStorage.setItem(cacheKey, JSON.stringify(filtered));
+        return filtered;
+      } catch {
+        return [];
+      }
+    };
+
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      try {
+        const qs = `companyCode=${encodeURIComponent(cleanCompany)}${
+          cleanRep ? `&repCode=${encodeURIComponent(cleanRep)}` : ''
+        }`;
+        const res = await this.fetchRegistryApi(`/login-logs?${qs}`, {
+          method: 'DELETE',
+          headers: {
+            ...this.buildRegistryAuthHeaders(cleanCompany),
+          },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.success) {
+          clearLocalSubset();
+          const entries: PlasiyerLoginLogEntry[] = Array.isArray(data.entries) ? data.entries : [];
+          if (typeof window !== 'undefined' && entries.length > 0) {
+            try {
+              localStorage.setItem(cacheKey, JSON.stringify(entries.slice(0, 1000)));
+            } catch {
+              // ignore
+            }
+          }
+          return {
+            success: true,
+            companyCode: cleanCompany,
+            totalCount: Number(data.totalCount ?? entries.length),
+            todayCount: Number(data.todayCount ?? 0),
+            entries,
+            summary: Array.isArray(data.summary) ? data.summary : [],
+          };
+        }
+        return {
+          success: false,
+          companyCode: cleanCompany,
+          totalCount: 0,
+          todayCount: 0,
+          entries: [],
+          summary: [],
+          error: data?.error || 'Loglar temizlenemedi.',
+        };
+      } catch {
+        return {
+          success: false,
+          companyCode: cleanCompany,
+          totalCount: 0,
+          todayCount: 0,
+          entries: [],
+          summary: [],
+          error: 'Logları temizlemek için internet bağlantısı gereklidir.',
+        };
+      }
+    }
+
+    const remaining = clearLocalSubset();
+    return this.buildLocalSummaryFromEntries(cleanCompany, remaining);
   },
 };

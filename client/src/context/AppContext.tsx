@@ -1579,6 +1579,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
+      plasiyerAuthService.flushPendingLoginLogs().catch(() => {});
       if (autoSyncEnabled && !isDemoMode(serverConfig)) {
         syncService.pushPendingOrdersToERP(serverConfig);
         syncService.pushPendingCollectionsToERP(serverConfig);

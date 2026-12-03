@@ -34,12 +34,14 @@ import {
   MapPin,
   Package,
   FileCheck,
-  Lock
+  Lock,
+  Clock,
 } from 'lucide-react';
 import type { PlasiyerAccount, ServerConfig } from '../types';
 import { CustomerStatementModal } from '../components/CustomerStatementModal';
 import { CompanyProfileModal } from '../components/CompanyProfileModal';
 import { PlasiyerScopeModal } from '../components/PlasiyerScopeModal';
+import { PlasiyerLoginLogsPanel } from '../components/PlasiyerLoginLogsPanel';
 import {
   formatFullName,
   plasiyerAuthService,
@@ -69,6 +71,7 @@ export const SettingsPage: React.FC = () => {
   const [isStatementModalOpen, setIsStatementModalOpen] = useState(false);
   const [isCompanyModalOpen, setIsCompanyModalOpen] = useState(false);
   const [scopeTargetAccount, setScopeTargetAccount] = useState<PlasiyerAccount | null>(null);
+  const [managerSubTab, setManagerSubTab] = useState<'manage' | 'logs'>('manage');
 
   const [apiUrl, setApiUrl] = useState(serverConfig.apiUrl);
   const [companyCode, setCompanyCode] = useState(serverConfig.companyCode || '01');
@@ -637,6 +640,7 @@ export const SettingsPage: React.FC = () => {
             companyCode: activeFirmCode,
             repCode: activeManagerCode,
             password: cur,
+            skipLoginLog: true,
           });
           if (!checkAuth.success) {
             setMgrPwdNotice({
@@ -676,6 +680,7 @@ export const SettingsPage: React.FC = () => {
             companyCode: activeFirmCode,
             repCode: activeManagerCode,
             password: next,
+            skipLoginLog: true,
           }).catch(() => {});
         }
 
@@ -743,7 +748,43 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Yönetici Kendi Şifresini Değiştirme Kartı */}
+        {/* Yönetici Alt Ekran Sekmeleri: Hesap & Plasiyer Yönetimi | Loglar */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-2xl border border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setManagerSubTab('manage')}
+            className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl font-extrabold text-xs transition ${
+              managerSubTab === 'manage'
+                ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <UserPlus className="w-4 h-4 shrink-0" />
+            <span className="truncate">Hesap &amp; Plasiyer Yönetimi</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setManagerSubTab('logs')}
+            className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl font-extrabold text-xs transition ${
+              managerSubTab === 'logs'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Clock className="w-4 h-4 shrink-0" />
+            <span className="truncate">Loglar</span>
+          </button>
+        </div>
+
+        {managerSubTab === 'logs' ? (
+          <PlasiyerLoginLogsPanel
+            companyCode={activeFirmCode}
+            companyTitle={serverConfig.companyTitle || activeFirmCode}
+          />
+        ) : (
+          <>
+            {/* Yönetici Kendi Şifresini Değiştirme Kartı */}
         <div
           id="manager-password-card"
           className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-amber-500/30 dark:border-amber-500/25 shadow-xs space-y-3.5"
@@ -1243,6 +1284,8 @@ export const SettingsPage: React.FC = () => {
             </div>
           )}
         </div>
+          </>
+        )}
 
         {!isPwaInstalled && (
           <button
@@ -1313,6 +1356,47 @@ export const SettingsPage: React.FC = () => {
         </div>
       )}
 
+      {/* Yetkili Kurum Ayarlar Alt Sekmeleri: Genel Ayarlar | Loglar */}
+      <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-200/80 dark:bg-slate-800/80 rounded-2xl border border-slate-200 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => setManagerSubTab('manage')}
+          className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl font-extrabold text-xs transition ${
+            managerSubTab === 'manage'
+              ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <Server className="w-4 h-4 shrink-0" />
+          <span className="truncate">Sistem &amp; Plasiyer Ayarları</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setManagerSubTab('logs')}
+          className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl font-extrabold text-xs transition ${
+            managerSubTab === 'logs'
+              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <Clock className="w-4 h-4 shrink-0" />
+          <span className="truncate">Loglar</span>
+        </button>
+      </div>
+
+      {managerSubTab === 'logs' ? (
+        <PlasiyerLoginLogsPanel
+          companyCode={(serverConfig.companyCode || activeFirmCode).toUpperCase()}
+          companyTitle={
+            serverConfig.companyTitle ||
+            companyIssuer.brandName ||
+            companyIssuer.legalName ||
+            serverConfig.companyCode
+          }
+        />
+      ) : (
+        <>
       {/* Görünüm / Tema Ayarı */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -2250,6 +2334,8 @@ export const SettingsPage: React.FC = () => {
         serverConfig={serverConfig}
         onSaved={(updated) => setPlasiyerAccounts(updated)}
       />
+        </>
+      )}
     </div>
   );
 };

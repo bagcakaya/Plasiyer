@@ -15,6 +15,8 @@ if (!process.env.BLOB_READ_WRITE_TOKEN) {
 
 const REGISTRY_BLOB_PATH = 'registry/master-v1.json';
 const LOCAL_FALLBACK_FILE = path.resolve(__dirname, '../data/master-registry.json');
+const LOCAL_LOGIN_LOGS_DIR = path.resolve(__dirname, '../data/login-logs');
+const MAX_LOGIN_LOGS_PER_COMPANY = 2500;
 
 export const ADMIN_COMPANY_CODE = 'POLATLAR';
 export const ADMIN_USERNAME = 'admin';
@@ -302,6 +304,247 @@ function runSerialized(fn) {
   const next = writeQueue.then(fn, fn);
   writeQueue = next.catch(() => {});
   return next;
+}
+
+const companyLogQueues = new Map();
+function runCompanyLogSerialized(companyKey, fn) {
+  const prev = companyLogQueues.get(companyKey) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  companyLogQueues.set(
+    companyKey,
+    next.catch(() => {})
+  );
+  return next;
+}
+
+function sanitizeCompanyLogKey(companyCode) {
+  return String(companyCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '');
+}
+
+function detectLoginDeviceLabel(userAgent = '', explicitLabel = '') {
+  const cleanExplicit = String(explicitLabel || '').trim();
+  if (cleanExplicit) return cleanExplicit.slice(0, 64);
+
+  const ua = String(userAgent || '');
+  if (!ua) return 'Bilinmeyen Cihaz';
+
+  if (
+    /Zebra|TC21|TC26|TC52|MC33|Urovo|DT40|DT50|Honeywell|EDA5|CT40|CT60|Newland|NLS-|MT65|MT90|Sunmi|L2s|L2K|CipherLab|Chainway|M3Mobile|PointMobile|Handheld/i.test(
+      ua
+    ) ||
+    (/;\s*wv\)/i.test(ua) && /Android\s*(7|8|9|10|11)/i.test(ua))
+  ) {
+    return 'El Terminali';
+  }
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Android/i.test(ua)) return 'Android Cihaz';
+  if (/Windows/i.test(ua)) return 'Windows Bilgisayar';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac Bilgisayar';
+  return 'Web Tarayıcı';
+}
+
+function formatIstanbulParts(isoString) {
+  const d = new Date(isoString);
+  const validDate = Number.isNaN(d.getTime()) ? new Date() : d;
+  try {
+    const isoDate = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Istanbul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(validDate);
+    const [yyyy, mm, dd] = isoDate.split('-');
+    const dateTR = yyyy && mm && dd ? `${dd}.${mm}.${yyyy}` : isoDate;
+    const timeTR = new Intl.DateTimeFormat('tr-TR', {
+      timeZone: 'Europe/Istanbul',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(validDate);
+    return { isoDate, dateTR, timeTR, iso: validDate.toISOString() };
+  } catch {
+    const iso = validDate.toISOString();
+    const isoDate = iso.slice(0, 10);
+    const [yyyy, mm, dd] = isoDate.split('-');
+    return {
+      iso,
+      isoDate,
+      dateTR: `${dd}.${mm}.${yyyy}`,
+      timeTR: iso.slice(11, 19),
+    };
+  }
+}
+
+async function readCompanyLoginLogsRaw(companyKey) {
+  if (!companyKey) return [];
+  const blobPath = `login-logs/${companyKey}.json`;
+  const localFile = path.join(LOCAL_LOGIN_LOGS_DIR, `${companyKey}.json`);
+
+  if (process.env.BLOB_READ_WRITE_TOKEN) {
+    try {
+      const res = await get(blobPath, {
+        access: 'private',
+        useCache: false,
+      });
+      if (res && res.statusCode === 200 && res.stream) {
+        const txt = await new Response(res.stream).text();
+        const parsed = JSON.parse(txt);
+        return Array.isArray(parsed?.entries) ? parsed.entries : [];
+      }
+      return [];
+    } catch (err) {
+      if (
+        err?.name === 'BlobNotFoundError' ||
+        String(err?.message || '').toLowerCase().includes('not found')
+      ) {
+        return [];
+      }
+      console.warn(`⚠️ Giriş logu okuma uyarısı (${companyKey}):`, err.message);
+      return [];
+    }
+  }
+
+  try {
+    const raw = await fs.readFile(localFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.entries) ? parsed.entries : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeCompanyLoginLogsRaw(companyKey, entries) {
+  const payload = {
+    version: 1,
+    companyCode: companyKey,
+    updatedAt: new Date().toISOString(),
+    entries: Array.isArray(entries) ? entries : [],
+  };
+  const body = JSON.stringify(payload, null, 2);
+
+  if (process.env.BLOB_READ_WRITE_TOKEN) {
+    await put(`login-logs/${companyKey}.json`, body, {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 0,
+      contentType: 'application/json',
+    });
+    return payload;
+  }
+
+  await fs.mkdir(LOCAL_LOGIN_LOGS_DIR, { recursive: true });
+  await fs.writeFile(path.join(LOCAL_LOGIN_LOGS_DIR, `${companyKey}.json`), body, 'utf8');
+  return payload;
+}
+
+function buildLoginLogsPayload(companyKey, rawEntries, companyAccounts = []) {
+  const accountMap = new Map();
+  for (const acc of companyAccounts) {
+    const rCode = String(acc?.repCode || '').trim().toUpperCase();
+    if (!rCode) continue;
+    const fullName = [acc?.firstName, acc?.lastName]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join(' ');
+    accountMap.set(rCode, {
+      fullName,
+      accountRole: acc?.accountRole === 'manager' ? 'manager' : 'plasiyer',
+    });
+  }
+
+  const todayIso = getTurkeyTodayIso();
+  const normalizedEntries = (Array.isArray(rawEntries) ? rawEntries : [])
+    .filter((e) => e && e.repCode)
+    .map((e) => {
+      const repCode = String(e.repCode || '').trim().toUpperCase();
+      const known = accountMap.get(repCode);
+      const parts = formatIstanbulParts(e.loggedAt || new Date().toISOString());
+      const storedName = String(e.fullName || '').trim();
+      const fullName = storedName || known?.fullName || repCode;
+      const accountRole =
+        e.accountRole === 'manager' || known?.accountRole === 'manager' ? 'manager' : 'plasiyer';
+      return {
+        id: String(e.id || `${repCode}-${parts.iso}`),
+        companyCode: companyKey,
+        repCode,
+        fullName,
+        accountRole,
+        loggedAt: parts.iso,
+        isoDate: parts.isoDate,
+        dateTR: parts.dateTR,
+        timeTR: parts.timeTR,
+        deviceLabel: String(e.deviceLabel || 'Web Tarayıcı'),
+      };
+    })
+    .sort((a, b) => (a.loggedAt < b.loggedAt ? 1 : a.loggedAt > b.loggedAt ? -1 : 0));
+
+  const summaryMap = new Map();
+  // Kronolojik sıradan da günlük/toplam sıra numarası hesaplayalım
+  const ascEntries = [...normalizedEntries].reverse();
+  const runningCountByRep = new Map();
+  const loginSeqById = new Map();
+
+  for (const item of ascEntries) {
+    const nextSeq = (runningCountByRep.get(item.repCode) || 0) + 1;
+    runningCountByRep.set(item.repCode, nextSeq);
+    loginSeqById.set(item.id, nextSeq);
+  }
+
+  const enrichedEntries = normalizedEntries.map((item) => ({
+    ...item,
+    loginSequence: loginSeqById.get(item.id) || 1,
+  }));
+
+  for (const item of enrichedEntries) {
+    let sum = summaryMap.get(item.repCode);
+    if (!sum) {
+      sum = {
+        repCode: item.repCode,
+        fullName: item.fullName,
+        accountRole: item.accountRole,
+        totalLogins: 0,
+        todayLogins: 0,
+        lastLoginAt: item.loggedAt,
+        lastDateTR: item.dateTR,
+        lastTimeTR: item.timeTR,
+        lastDeviceLabel: item.deviceLabel,
+        firstLoginAt: item.loggedAt,
+      };
+      summaryMap.set(item.repCode, sum);
+    }
+    sum.totalLogins += 1;
+    if (item.isoDate === todayIso) {
+      sum.todayLogins += 1;
+    }
+    if (item.loggedAt > sum.lastLoginAt) {
+      sum.lastLoginAt = item.loggedAt;
+      sum.lastDateTR = item.dateTR;
+      sum.lastTimeTR = item.timeTR;
+      sum.lastDeviceLabel = item.deviceLabel;
+    }
+    if (item.loggedAt < sum.firstLoginAt) {
+      sum.firstLoginAt = item.loggedAt;
+    }
+  }
+
+  const summary = Array.from(summaryMap.values()).sort((a, b) => {
+    if (b.totalLogins !== a.totalLogins) return b.totalLogins - a.totalLogins;
+    return a.lastLoginAt < b.lastLoginAt ? 1 : -1;
+  });
+
+  return {
+    companyCode: companyKey,
+    totalCount: enrichedEntries.length,
+    todayCount: enrichedEntries.filter((e) => e.isoDate === todayIso).length,
+    entries: enrichedEntries,
+    summary,
+  };
 }
 
 export function verifyAdminAuthHeader(req) {
@@ -928,6 +1171,108 @@ export const cloudRegistry = {
         success: true,
         authToken,
       };
+    });
+  },
+
+  async recordLoginLog({
+    id,
+    companyCode,
+    repCode,
+    firstName,
+    lastName,
+    fullName,
+    accountRole,
+    loggedAt,
+    userAgent,
+    deviceLabel,
+  }) {
+    const companyKey = sanitizeCompanyLogKey(companyCode);
+    const rCode = String(repCode || '').trim().toUpperCase();
+    if (!companyKey || !rCode || companyKey === ADMIN_COMPANY_CODE) {
+      return null;
+    }
+
+    const parts = formatIstanbulParts(loggedAt || new Date().toISOString());
+    const resolvedFullName =
+      String(fullName || '').trim() ||
+      [firstName, lastName]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .join(' ') ||
+      rCode;
+    const entryId =
+      String(id || '').trim() ||
+      `log-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const device = detectLoginDeviceLabel(userAgent, deviceLabel);
+
+    return runCompanyLogSerialized(companyKey, async () => {
+      const existing = await readCompanyLoginLogsRaw(companyKey);
+      if (existing.some((e) => e && String(e.id) === entryId)) {
+        return existing[0] || null;
+      }
+
+      // Çift tıklama / ardışık çift doğrulama durumunda 2 saniye içindeki mükerrer kaydı önle
+      const tsMs = new Date(parts.iso).getTime();
+      const duplicateRecent = existing.find((e) => {
+        if (!e || String(e.repCode || '').toUpperCase() !== rCode) return false;
+        const prevMs = new Date(e.loggedAt || 0).getTime();
+        return Number.isFinite(prevMs) && Math.abs(tsMs - prevMs) < 2000;
+      });
+      if (duplicateRecent) {
+        return duplicateRecent;
+      }
+
+      const newEntry = {
+        id: entryId,
+        companyCode: companyKey,
+        repCode: rCode,
+        fullName: resolvedFullName,
+        accountRole: accountRole === 'manager' ? 'manager' : 'plasiyer',
+        loggedAt: parts.iso,
+        deviceLabel: device,
+      };
+
+      const nextEntries = [newEntry, ...existing]
+        .sort((a, b) => (a.loggedAt < b.loggedAt ? 1 : a.loggedAt > b.loggedAt ? -1 : 0))
+        .slice(0, MAX_LOGIN_LOGS_PER_COMPANY);
+
+      await writeCompanyLoginLogsRaw(companyKey, nextEntries);
+      return newEntry;
+    });
+  },
+
+  async getCompanyLoginLogs(companyCode) {
+    const companyKey = sanitizeCompanyLogKey(companyCode);
+    if (!companyKey || companyKey === ADMIN_COMPANY_CODE) {
+      return { companyCode: companyKey, totalCount: 0, todayCount: 0, entries: [], summary: [] };
+    }
+    const [rawEntries, store] = await Promise.all([
+      readCompanyLoginLogsRaw(companyKey),
+      readRawStore().catch(() => createEmptyStore()),
+    ]);
+    const firmAccounts = (store.accounts || []).filter((a) => a.companyCode === companyKey);
+    return buildLoginLogsPayload(companyKey, rawEntries, firmAccounts);
+  },
+
+  async clearCompanyLoginLogs(companyCode, repCode = '') {
+    const companyKey = sanitizeCompanyLogKey(companyCode);
+    const cleanRep = String(repCode || '').trim().toUpperCase();
+    if (!companyKey || companyKey === ADMIN_COMPANY_CODE) {
+      return { companyCode: companyKey, totalCount: 0, todayCount: 0, entries: [], summary: [] };
+    }
+
+    return runCompanyLogSerialized(companyKey, async () => {
+      let nextEntries = [];
+      if (cleanRep) {
+        const existing = await readCompanyLoginLogsRaw(companyKey);
+        nextEntries = existing.filter(
+          (e) => String(e?.repCode || '').trim().toUpperCase() !== cleanRep
+        );
+      }
+      await writeCompanyLoginLogsRaw(companyKey, nextEntries);
+      const store = await readRawStore().catch(() => createEmptyStore());
+      const firmAccounts = (store.accounts || []).filter((a) => a.companyCode === companyKey);
+      return buildLoginLogsPayload(companyKey, nextEntries, firmAccounts);
     });
   },
 };

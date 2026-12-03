@@ -2067,6 +2067,19 @@ app.post('/api/plasiyers/login', async (req, res) => {
     const result = await erpQueries.authenticatePlasiyer({ companyCode, repCode, password });
     if (result?.authenticated && result?.account) {
       clearAuthFailures(req, rateKey);
+      if (!req.body?.skipLoginLog) {
+        await cloudRegistry
+          .recordLoginLog({
+            companyCode: result.account.companyCode || companyCode,
+            repCode: result.account.repCode || repCode,
+            firstName: result.account.firstName,
+            lastName: result.account.lastName,
+            accountRole: result.account.accountRole || 'plasiyer',
+            userAgent: req.headers['user-agent'] || '',
+            deviceLabel: req.body?.deviceLabel || '',
+          })
+          .catch(() => {});
+      }
       const authToken = issueSessionToken({
         role: 'plasiyer',
         companyCode,
@@ -2282,6 +2295,19 @@ app.post('/api/registry/authenticate', async (req, res) => {
 
     if (central.authenticated && central.account) {
       clearAuthFailures(req, rateKey);
+      if (!req.body?.skipLoginLog) {
+        await cloudRegistry
+          .recordLoginLog({
+            companyCode: central.account.companyCode || companyCode,
+            repCode: central.account.repCode || repCode,
+            firstName: central.account.firstName,
+            lastName: central.account.lastName,
+            accountRole: central.account.accountRole || 'plasiyer',
+            userAgent: req.headers['user-agent'] || '',
+            deviceLabel: req.body?.deviceLabel || '',
+          })
+          .catch(() => {});
+      }
       return res.json({
         success: true,
         found: true,
@@ -2309,6 +2335,19 @@ app.post('/api/registry/authenticate', async (req, res) => {
             password,
             accountRole: sqlAuth.account.accountRole,
           });
+          if (!req.body?.skipLoginLog) {
+            await cloudRegistry
+              .recordLoginLog({
+                companyCode: synced.account.companyCode || companyCode,
+                repCode: synced.account.repCode || repCode,
+                firstName: synced.account.firstName,
+                lastName: synced.account.lastName,
+                accountRole: synced.account.accountRole || 'plasiyer',
+                userAgent: req.headers['user-agent'] || '',
+                deviceLabel: req.body?.deviceLabel || '',
+              })
+              .catch(() => {});
+          }
           const authToken = issueSessionToken({
             role: 'plasiyer',
             companyCode: sqlAuth.account.companyCode || companyCode,
@@ -2357,6 +2396,83 @@ app.post('/api/registry/authenticate', async (req, res) => {
     });
   } catch (err) {
     res.json({ success: false, found: false, authenticated: false, warning: err.message });
+  }
+});
+
+// YÖNETİCİYE ÖZEL PLASİYER GİRİŞ LOGLARI (SAAT SAAT VE KAÇ KEZ GİRİŞ YAPILDIĞI + TEMİZLEME)
+app.get('/api/registry/login-logs', async (req, res) => {
+  try {
+    const requestedCompany = String(req.query.companyCode || '').trim().toUpperCase();
+    const auth = await verifyFirmOrAdminAuth(req, requestedCompany || undefined);
+    if (!auth.authorized || (!auth.isAdmin && !auth.isCompanyManager && auth.accountRole !== 'manager')) {
+      return res.status(403).json({
+        success: false,
+        error: 'Bu ekrana yalnızca Yönetici yetkisine sahip kullanıcılar erişebilir.',
+      });
+    }
+    const targetCompany = requestedCompany || auth.companyCode || '';
+    if (!targetCompany) {
+      return res.status(400).json({ success: false, error: 'Firma Kodu gereklidir.' });
+    }
+    const data = await cloudRegistry.getCompanyLoginLogs(targetCompany);
+    return res.json({ success: true, ...data });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/registry/login-logs', async (req, res) => {
+  try {
+    const { entries, companyCode } = req.body || {};
+    const targetCompany = String(companyCode || '').trim().toUpperCase();
+    const auth = await verifyFirmOrAdminAuth(req, targetCompany || undefined);
+    if (!auth.authorized) {
+      return res.status(401).json({ success: false, error: 'Yetkisiz istek.' });
+    }
+    const list = Array.isArray(entries) ? entries : [req.body];
+    for (const item of list) {
+      if (!item || !item.repCode) continue;
+      const itemCompany = auth.isAdmin
+        ? String(item.companyCode || targetCompany).trim().toUpperCase()
+        : auth.companyCode || targetCompany;
+      await cloudRegistry.recordLoginLog({
+        id: item.id,
+        companyCode: itemCompany,
+        repCode: item.repCode,
+        firstName: item.firstName,
+        lastName: item.lastName,
+        fullName: item.fullName,
+        accountRole: item.accountRole,
+        loggedAt: item.loggedAt,
+        userAgent: req.headers['user-agent'] || '',
+        deviceLabel: item.deviceLabel || '',
+      });
+    }
+    return res.json({ success: true });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/registry/login-logs', async (req, res) => {
+  try {
+    const requestedCompany = String(req.query.companyCode || '').trim().toUpperCase();
+    const targetRepCode = String(req.query.repCode || '').trim().toUpperCase();
+    const auth = await verifyFirmOrAdminAuth(req, requestedCompany || undefined);
+    if (!auth.authorized || (!auth.isAdmin && !auth.isCompanyManager && auth.accountRole !== 'manager')) {
+      return res.status(403).json({
+        success: false,
+        error: 'Logları yalnızca Yönetici yetkisine sahip kullanıcılar temizleyebilir.',
+      });
+    }
+    const targetCompany = requestedCompany || auth.companyCode || '';
+    if (!targetCompany) {
+      return res.status(400).json({ success: false, error: 'Firma Kodu gereklidir.' });
+    }
+    const cleared = await cloudRegistry.clearCompanyLoginLogs(targetCompany, targetRepCode);
+    return res.json({ success: true, ...cleared });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 

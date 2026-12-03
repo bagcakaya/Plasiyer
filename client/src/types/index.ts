@@ -829,6 +829,44 @@ export interface QuoteRecord {
   updatedAt: string;
 }
 
+// YÖNETİCİ AYARLARI: PLASİYER GİRİŞ LOGLARI
+export interface PlasiyerLoginLogEntry {
+  id: string;
+  companyCode: string;
+  repCode: string;
+  fullName: string;
+  accountRole: FirmAccountRole;
+  loggedAt: string; // ISO
+  isoDate: string; // YYYY-MM-DD (Europe/Istanbul)
+  dateTR: string; // DD.MM.YYYY
+  timeTR: string; // HH:mm:ss
+  deviceLabel?: string;
+  loginSequence?: number;
+}
+
+export interface PlasiyerLoginRepSummary {
+  repCode: string;
+  fullName: string;
+  accountRole: FirmAccountRole;
+  totalLogins: number;
+  todayLogins: number;
+  lastLoginAt: string;
+  lastDateTR: string;
+  lastTimeTR: string;
+  lastDeviceLabel?: string;
+  firstLoginAt: string;
+}
+
+export interface CompanyLoginLogsResponse {
+  success: boolean;
+  companyCode: string;
+  totalCount: number;
+  todayCount: number;
+  entries: PlasiyerLoginLogEntry[];
+  summary: PlasiyerLoginRepSummary[];
+  error?: string;
+}
+
 
 
 
