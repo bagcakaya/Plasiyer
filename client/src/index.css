@@ -35,7 +35,18 @@
     select,
     textarea {
       font-size: 16px !important;
+      max-width: 100%;
     }
+  }
+
+  /* iOS WebKit tarih/saat seçicilerinin kapsayıcı dışına taşmasını engelle */
+  input[type="date"],
+  input[type="time"],
+  input[type="datetime-local"] {
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
+    max-width: 100%;
   }
 
   /* Tam ekran modal açıkken alttaki sayfanın kaymasını ve sağ kenarda kaydırma çubuğu çıkmasını tamamen engelle */

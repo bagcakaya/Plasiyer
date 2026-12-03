@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   X,
@@ -128,8 +129,8 @@ export const QuotePreviewModal: React.FC<QuotePreviewModalProps> = ({
     printQuoteDocument(quote, issuer, companyLogo, viewMode);
   };
 
-  return (
-    <div className="fixed inset-0 z-[80] flex flex-col bg-slate-950/90 backdrop-blur-sm animate-fadeIn">
+  const previewNode = (
+    <div className="fixed inset-0 z-[90] w-full max-w-[100vw] h-[100dvh] flex flex-col bg-slate-950/90 backdrop-blur-sm overflow-hidden animate-fadeIn">
       <input
         ref={logoInputRef}
         type="file"
@@ -138,8 +139,8 @@ export const QuotePreviewModal: React.FC<QuotePreviewModalProps> = ({
         onChange={handleLogoFileChange}
       />
 
-      {/* ÜST SADE BAŞLIK ÇUBUĞU */}
-      <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2.5 shadow-sm">
+      {/* ÜST SADE BAŞLIK ÇUBUĞU (iPhone Dynamic Island / Saat Güvenli Alan Uyumlu) */}
+      <div className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 pt-[calc(env(safe-area-inset-top,0px)+0.625rem)] pb-2.5 sm:py-2.5 shadow-sm">
         <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -242,7 +243,7 @@ export const QuotePreviewModal: React.FC<QuotePreviewModalProps> = ({
       </div>
 
       {/* ORTA ALAN: HAZIR A4 PDF BELGESİ GÖRÜNTÜLEYİCİ (CEP BANKACILIĞI DEKONT EKRANI GİBİ) */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-6 bg-slate-200/95 dark:bg-slate-950">
+      <div className="flex-1 min-h-0 w-full max-w-full overflow-y-auto overflow-x-hidden p-3 sm:p-6 bg-slate-200/95 dark:bg-slate-950">
         <div className="max-w-[780px] mx-auto space-y-4">
           {isRendering && pageDataUrls.length === 0 ? (
             <div className="bg-white rounded-2xl p-12 text-center shadow-xl">
@@ -266,8 +267,8 @@ export const QuotePreviewModal: React.FC<QuotePreviewModalProps> = ({
         </div>
       </div>
 
-      {/* ALT BANKACILIK AKSİYON ÇUBUĞU: TEK "📤 PAYLAŞ" VE "⬇️ İNDİR" BUTONU */}
-      <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 py-3.5 shadow-[0_-8px_24px_rgba(0,0,0,0.12)]">
+      {/* ALT BANKACILIK AKSİYON ÇUBUĞU: TEK "📤 PAYLAŞ" VE "⬇️ İNDİR" BUTONU (iPhone Home Indicator Uyumlu) */}
+      <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.875rem)] sm:py-3.5 shadow-[0_-8px_24px_rgba(0,0,0,0.12)]">
         <div className="max-w-xl mx-auto grid grid-cols-2 gap-3">
           <button
             type="button"
@@ -290,4 +291,6 @@ export const QuotePreviewModal: React.FC<QuotePreviewModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(previewNode, document.body) : previewNode;
 };
