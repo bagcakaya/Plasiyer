@@ -90,24 +90,85 @@
 /* Tüm tarayıcılarda kaydırma çubuğunu gizleme yardımcı sınıfı */
 .no-scrollbar::-webkit-scrollbar {
   display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
 .no-scrollbar {
   -ms-overflow-style: none !important;
   scrollbar-width: none !important;
 }
 
-/* Custom scrollbars for clean mobile appearance */
+/* Belirgin, kolay tutulabilir kurumsal kaydırma çubuğu (Mobil & Masaüstü) */
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 7px;
+  height: 7px;
 }
-::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 4px;
-}
-.dark ::-webkit-scrollbar-thumb {
-  background: #334155;
-}
+
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: #e2e8f0;
+}
+
+.dark::-webkit-scrollbar-track,
+.dark ::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: #64748b;
+  border-radius: 9999px;
+  min-height: 36px;
+}
+
+.dark::-webkit-scrollbar-thumb,
+.dark ::-webkit-scrollbar-thumb {
+  background-color: #475569;
+}
+
+@media (min-width: 768px) {
+  ::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #e2e8f0;
+    border-left: 1px solid #cbd5e1;
+  }
+
+  .dark::-webkit-scrollbar-track,
+  .dark ::-webkit-scrollbar-track {
+    background: #0f172a;
+    border-left: 1px solid #1e293b;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: #64748b;
+    border: 2px solid #e2e8f0;
+    border-radius: 9999px;
+    min-height: 44px;
+  }
+
+  .dark::-webkit-scrollbar-thumb,
+  .dark ::-webkit-scrollbar-thumb {
+    background-color: #475569;
+    border: 2px solid #0f172a;
+  }
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: #475569;
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: #2563eb;
+}
+
+.dark::-webkit-scrollbar-thumb:hover,
+.dark ::-webkit-scrollbar-thumb:hover {
+  background-color: #64748b;
+}
+
+.dark::-webkit-scrollbar-thumb:active,
+.dark ::-webkit-scrollbar-thumb:active {
+  background-color: #3b82f6;
 }
