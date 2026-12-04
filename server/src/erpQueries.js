@@ -18,6 +18,8 @@ const memCache = {
   siblingDbs: new Map(),          // `${dbKey}` -> { data: string[], expiresAt }
   siblingImgMeta: new Map(),      // `${hostPort}::${sibDb}` -> { byCode, byName, byId, expiresAt }
   resimCaps: new Map(),           // `${dbKey}::${dbPrefix}` -> { hasTable, hasLink, hasSira, hasTarih, expiresAt }
+  tableSchemas: new Map(),        // `${hostKey}::${dbKey}` -> { tables, expiresAt }
+  mobilBelgeReady: new Map(),     // `${hostKey}::${dbKey}` -> expiresAt
 };
 
 function parseOptionalCoordinate(rawVal, minVal, maxVal) {
@@ -98,6 +100,160 @@ function getActiveHostKey() {
   const cfg = getActiveSqlConfig();
   if (!cfg) return 'DEFAULT_HOST';
   return `${cfg.server}:${cfg.port}`;
+}
+
+function fallbackSqlLiteralForType(typeName = '') {
+  const t = String(typeName || '').toLowerCase();
+  if (
+    t.includes('int') ||
+    t === 'bit' ||
+    t === 'decimal' ||
+    t === 'numeric' ||
+    t === 'float' ||
+    t === 'real' ||
+    t.includes('money')
+  ) {
+    return '0';
+  }
+  if (t.includes('date') || t.includes('time')) {
+    return 'GETDATE()';
+  }
+  if (t === 'uniqueidentifier') {
+    return 'NEWID()';
+  }
+  if (t.includes('binary') || t === 'image') {
+    return '0x';
+  }
+  return "N''";
+}
+
+async function getErpWriteSchemas() {
+  const hostKey = getActiveHostKey();
+  const dbKey = getActiveDbKey();
+  const cacheKey = `${hostKey}::${dbKey}`;
+  const now = Date.now();
+  const cached = memCache.tableSchemas.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.tables;
+  }
+
+  let rows = [];
+  try {
+    rows = await executeJsonQuery(`
+      SELECT
+        UPPER(t.name) AS tbl,
+        UPPER(c.name) AS col,
+        c.is_nullable AS isNullable,
+        c.is_identity AS isIdentity,
+        c.is_computed AS isComputed,
+        CASE WHEN dc.object_id IS NOT NULL THEN 1 ELSE 0 END AS hasDefault,
+        LOWER(ty.name) AS typeName
+      FROM sys.tables t WITH(NOLOCK)
+      INNER JOIN sys.columns c WITH(NOLOCK) ON c.object_id = t.object_id
+      INNER JOIN sys.types ty WITH(NOLOCK) ON ty.user_type_id = c.user_type_id
+      LEFT JOIN sys.default_constraints dc WITH(NOLOCK)
+        ON dc.parent_object_id = t.object_id AND dc.parent_column_id = c.column_id
+      WHERE UPPER(t.name) IN (
+        'FIS', 'FIS_DETAY', 'FIS_DETAY_BELGE_DETAY',
+        'SIPARIS', 'SIPARIS_DETAY',
+        'FINANS', 'FINANS_DETAY'
+      )
+    `);
+  } catch {
+    rows = [];
+  }
+
+  const tables = {};
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!tables[r.tbl]) tables[r.tbl] = {};
+    tables[r.tbl][r.col] = {
+      isNullable: Boolean(r.isNullable),
+      isIdentity: Boolean(r.isIdentity),
+      isComputed: Boolean(r.isComputed),
+      hasDefault: Boolean(r.hasDefault),
+      typeName: String(r.typeName || ''),
+    };
+  }
+
+  if (Object.keys(tables).length > 0) {
+    memCache.tableSchemas.set(cacheKey, {
+      tables,
+      expiresAt: now + 30 * 60 * 1000,
+    });
+  }
+  return tables;
+}
+
+function buildDynamicInsertValuesSql(tableName, tableSchemas, colValuePairs) {
+  const tKey = String(tableName || '').toUpperCase();
+  const schema = tableSchemas?.[tKey];
+  const hasSchema = schema && Object.keys(schema).length > 0;
+
+  const finalCols = [];
+  const finalVals = [];
+  const seen = new Set();
+
+  for (const [rawCol, sqlExpr] of colValuePairs) {
+    const col = String(rawCol || '').trim().toUpperCase();
+    if (!col || seen.has(col)) continue;
+    if (hasSchema) {
+      const meta = schema[col];
+      if (!meta || meta.isComputed || meta.isIdentity) continue;
+    }
+    seen.add(col);
+    finalCols.push(col);
+    finalVals.push(sqlExpr);
+  }
+
+  if (hasSchema) {
+    for (const [col, meta] of Object.entries(schema)) {
+      if (seen.has(col) || meta.isNullable || meta.hasDefault || meta.isIdentity || meta.isComputed) {
+        continue;
+      }
+      if (meta.typeName === 'timestamp' || meta.typeName === 'rowversion') continue;
+      seen.add(col);
+      finalCols.push(col);
+      finalVals.push(fallbackSqlLiteralForType(meta.typeName));
+    }
+  }
+
+  return `INSERT INTO ${tKey} (${finalCols.join(', ')}) VALUES (${finalVals.join(', ')})`;
+}
+
+function buildDynamicInsertSelectSql(tableName, tableSchemas, colSelectPairs, fromWhereSql) {
+  const tKey = String(tableName || '').toUpperCase();
+  const schema = tableSchemas?.[tKey];
+  const hasSchema = schema && Object.keys(schema).length > 0;
+
+  const finalCols = [];
+  const finalSelects = [];
+  const seen = new Set();
+
+  for (const [rawCol, selectExpr] of colSelectPairs) {
+    const col = String(rawCol || '').trim().toUpperCase();
+    if (!col || seen.has(col)) continue;
+    if (hasSchema) {
+      const meta = schema[col];
+      if (!meta || meta.isComputed || meta.isIdentity) continue;
+    }
+    seen.add(col);
+    finalCols.push(col);
+    finalSelects.push(selectExpr);
+  }
+
+  if (hasSchema) {
+    for (const [col, meta] of Object.entries(schema)) {
+      if (seen.has(col) || meta.isNullable || meta.hasDefault || meta.isIdentity || meta.isComputed) {
+        continue;
+      }
+      if (meta.typeName === 'timestamp' || meta.typeName === 'rowversion') continue;
+      seen.add(col);
+      finalCols.push(col);
+      finalSelects.push(fallbackSqlLiteralForType(meta.typeName));
+    }
+  }
+
+  return `INSERT INTO ${tKey} (${finalCols.join(', ')}) SELECT ${finalSelects.join(', ')} ${fromWhereSql}`;
 }
 
 async function discoverSiblingErpDatabases() {
@@ -312,6 +468,114 @@ export const erpQueries = {
     memCache.productImages.clear();
     memCache.siblingImgMeta.clear();
     memCache.customerAgreements.clear();
+  },
+
+  // 0.A MOBİL PLASİYER SİSTEMİNDEN YAZILAN BELGELERİN EVRENSEL SAHİPLİK KAYIT TABLOSU
+  // (ERP12 Masaüstü / B2B / e-Fatura belgelerinin Mobil Plasiyer'e karışmasını %100 engeller;
+  //  sadece Mobil Plasiyer üzerinden oluşturulan Fiş / Fatura / Sipariş / Teklif kayıtlarını izler)
+  async ensureMobilBelgeTable() {
+    const hostKey = getActiveHostKey();
+    const dbKey = getActiveDbKey();
+    const cacheKey = `${hostKey}::${dbKey}`;
+    const now = Date.now();
+    const readyUntil = memCache.mobilBelgeReady.get(cacheKey);
+    if (readyUntil && readyUntil > now) {
+      return;
+    }
+
+    await executeJsonQuery(`
+      IF OBJECT_ID('dbo.ERP12_MOBIL_BELGE', 'U') IS NULL
+      BEGIN
+        CREATE TABLE dbo.ERP12_MOBIL_BELGE (
+          ID int IDENTITY(1,1) PRIMARY KEY,
+          FIRMA_KODU nvarchar(50) NULL,
+          BELGE_TIPI nvarchar(20) NOT NULL,
+          ERP_TABLO nvarchar(30) NOT NULL,
+          ERP_ID bigint NOT NULL,
+          BELGENO nvarchar(60) NOT NULL,
+          TEMP_ID nvarchar(80) NULL,
+          PLASIYER_KODU nvarchar(50) NULL,
+          PLASIYER_ADI nvarchar(150) NULL,
+          OLUSTURMA_TARIHI datetime NOT NULL DEFAULT GETDATE()
+        );
+
+        CREATE INDEX IX_ERP12_MOBIL_BELGE_LOOKUP
+          ON dbo.ERP12_MOBIL_BELGE (ERP_TABLO, ERP_ID);
+
+        -- Tek seferlik başlangıç eşitlemesi: Yalnızca daha önce bu Mobil Plasiyer sistemi tarafından
+        -- ERP12'ye yazılmış gerçek sipariş ve fiş/faturaları koru; masaüstü/B2B ERP12 belgelerini alma.
+        IF OBJECT_ID('dbo.SIPARIS', 'U') IS NOT NULL
+        BEGIN
+          INSERT INTO dbo.ERP12_MOBIL_BELGE (FIRMA_KODU, BELGE_TIPI, ERP_TABLO, ERP_ID, BELGENO, TEMP_ID, PLASIYER_KODU, PLASIYER_ADI, OLUSTURMA_TARIHI)
+          SELECT
+            NULL,
+            N'order',
+            N'SIPARIS',
+            S.ID,
+            LEFT(LTRIM(RTRIM(ISNULL(S.BELGENO, CAST(S.ID AS nvarchar(30))))), 60),
+            LEFT(LTRIM(RTRIM(ISNULL(S.BELGENO, CAST(S.ID AS nvarchar(30))))), 80),
+            CASE WHEN ISNULL(S.CARI_PERSONEL, 0) = 0 THEN N'YONETICI' ELSE NULL END,
+            LEFT(LTRIM(RTRIM(ISNULL(S.ACIKLAMA, N''))), 150),
+            ISNULL(S.ISLEM_TARIHI, ISNULL(S.SIPARIS_TARIHI, GETDATE()))
+          FROM dbo.SIPARIS S WITH(NOLOCK)
+          WHERE ISNULL(S.AKTIF, 1) = 1
+            AND ISNULL(S.SIPARIS_TURU, 2) = 2
+            AND ISNULL(S.MOBIL_MI, 0) = 1
+            AND S.SIPARIS_TARIHI >= '2026-11-26'
+            AND LEN(LTRIM(RTRIM(ISNULL(S.BELGENO, '')))) = 15
+            AND LTRIM(RTRIM(S.BELGENO)) LIKE '202[0-9][0-1][0-9][0-3][0-9]-[0-2][0-9][0-5][0-9][0-5][0-9]'
+            AND LTRIM(RTRIM(ISNULL(S.ACIKLAMA, ''))) <> ''
+            AND UPPER(LTRIM(RTRIM(ISNULL(S.ACIKLAMA, '')))) NOT LIKE 'B2B%';
+        END;
+
+        IF OBJECT_ID('dbo.FIS', 'U') IS NOT NULL
+        BEGIN
+          INSERT INTO dbo.ERP12_MOBIL_BELGE (FIRMA_KODU, BELGE_TIPI, ERP_TABLO, ERP_ID, BELGENO, TEMP_ID, PLASIYER_KODU, PLASIYER_ADI, OLUSTURMA_TARIHI)
+          SELECT
+            NULL,
+            CASE WHEN F.FIS_TURU = 2 THEN N'invoice' ELSE N'receipt' END,
+            N'FIS',
+            F.ID,
+            LEFT(LTRIM(RTRIM(ISNULL(F.BELGENO, CAST(F.ID AS nvarchar(30))))), 60),
+            LEFT(LTRIM(RTRIM(ISNULL(F.BELGENO, CAST(F.ID AS nvarchar(30))))), 80),
+            CASE WHEN ISNULL(F.CARI_PERSONEL, 0) = 0 THEN N'YONETICI' ELSE NULL END,
+            LEFT(LTRIM(RTRIM(ISNULL(F.ACIKLAMA, N''))), 150),
+            ISNULL(F.ISLEM_TARIHI, ISNULL(F.FIS_TARIHI, GETDATE()))
+          FROM dbo.FIS F WITH(NOLOCK)
+          WHERE ISNULL(F.AKTIF, 1) = 1
+            AND F.FIS_TURU IN (2, 20)
+            AND ISNULL(F.MOBIL_MI, 0) = 0
+            AND F.ISLEM_TARIHI >= '2026-11-26'
+            AND LTRIM(RTRIM(ISNULL(F.ACIKLAMA, ''))) <> ''
+            AND UPPER(LTRIM(RTRIM(ISNULL(F.ACIKLAMA, '')))) NOT LIKE 'B2B%'
+            AND (
+              EXISTS (
+                SELECT 1 FROM dbo.SIPARIS S WITH(NOLOCK)
+                WHERE S.FIS = F.ID
+                  AND ISNULL(S.MOBIL_MI, 0) = 1
+                  AND S.SIPARIS_TARIHI >= '2026-11-26'
+                  AND LEN(LTRIM(RTRIM(ISNULL(S.BELGENO, '')))) = 15
+              )
+              OR (
+                (F.BELGENO LIKE 'STS FS-[0-9][0-9][0-9][0-9][0-9][0-9]' OR F.BELGENO LIKE 'STS FTRS-[0-9][0-9][0-9][0-9][0-9][0-9]')
+                AND OBJECT_ID('dbo.SEQUNCES_DEGISIKLIK', 'U') IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM dbo.SEQUNCES_DEGISIKLIK SD WITH(NOLOCK)
+                  WHERE SD.TABLO = 'FIS' AND SD.SEQUNCES = F.ID AND SD.ISLEM = 1
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM dbo.SEQUNCES_DEGISIKLIK SD2 WITH(NOLOCK)
+                  INNER JOIN dbo.FIS_DETAY FD2 WITH(NOLOCK) ON FD2.ID = SD2.SEQUNCES
+                  WHERE SD2.TABLO = 'FIS_DETAY' AND FD2.FIS = F.ID
+                )
+              )
+            );
+        END;
+      END;
+      SELECT 1 AS ok;
+    `);
+
+    memCache.mobilBelgeReady.set(cacheKey, now + 30 * 60 * 1000);
   },
 
   // 0. AKTİF VERİTABANINDAKİ DÜZENLEYEN FİRMA BİLGİLERİ (FIRMASABITLERI / RAP_FIRMASABITLERI)
@@ -1483,13 +1747,16 @@ export const erpQueries = {
   },
 
   // 3. MOBİLDEN GELEN SİPARİŞİ ERP12'YE YAZMA (RAP_SIPARIS_LISTESI & BELGE_DONUSUM & FIS_ICIN_SIPARIS_SEC %100 UYUMLU)
-  async createOrder({ order }) {
+  async createOrder({ companyCode, order }) {
+    await this.ensureMobilBelgeTable();
+    const writeSchemas = await getErpWriteSchemas();
     erpQueries.invalidateCustomerCache();
     erpQueries.invalidateProductCache();
     const now = new Date();
     const datePart = now.toISOString().slice(0, 10).replace(/-/g, '');
     const timePart = now.toTimeString().slice(0, 8).replace(/:/g, '');
     const docNo = `${datePart}-${timePart}`;
+    const safeCompanyCode = String(companyCode || '').trim().toUpperCase().replace(/'/g, "''");
 
     const safeNotes = (order.notes || '').trim().replace(/'/g, "''");
     const safeCustId = String(order.customerId || '').trim().replace(/'/g, "''");
@@ -1706,6 +1973,137 @@ export const erpQueries = {
           const seriPrefix = isInvoice ? 'STS FTRS-' : 'STS FS-';
           const fisBasimTipi = isInvoice ? 3 : 1;
           const fisAltTipi = 1;
+          const fisInsertSql = buildDynamicInsertValuesSql('FIS', writeSchemas, [
+            ['ID', '@fisId'],
+            ['FIS_TURU', `${fisTuru}`],
+            ['LOKASYON', '@lokId'],
+            ['KARSI_LOKASYON', 'NULL'],
+            ['CARI', '@cariId'],
+            ['CARI_ADRES', '@cariAdresId'],
+            ['GONDERIM_ADRESI', '@cariAdresId'],
+            ['PROJE', '@projeId'],
+            ['BELGENO', '@belgeNo'],
+            ['FIS_TARIHI', 'GETDATE()'],
+            ['ISLEM_TARIHI', 'GETDATE()'],
+            ['SEVK_TARIHI', 'GETDATE()'],
+            ['DOVIZ_AD', '@dovizId'],
+            ['DOVIZ_KUR', '1'],
+            ['CARI_PERSONEL', 'ISNULL(@cariPersonelId, 0)'],
+            ['SATIR_TOPLAM', `${subtotalNum}`],
+            ['SATIR_ISKONTO_TOPLAM', `${totalDiscountNum}`],
+            ['FIS_ISKONTO_ORAN', "''"],
+            ['FIS_ISKONTO_TOPLAM', '0'],
+            ['YUVARLAMA', '0'],
+            ['KDV_TOPLAM', `${totalVatNum}`],
+            ['OTV_TOPLAM', '0'],
+            ['TEFKIFAT_TOPLAM', '0'],
+            ['GENELTOPLAM', `${grandTotalNum}`],
+            ['DURUM', '1'],
+            ['VADE', 'CAST(GETDATE() AS DATE)'],
+            ['VADE_SECENEKLERI', '17'],
+            ['ACIKLAMA', '@aciklamaText'],
+            ['YAZAR_KASA_NO', '0'],
+            ['FIS_CARIYI_ETKILERMI', '1'],
+            ['CARI_DOVIZ_AD', '@dovizId'],
+            ['CARI_DOVIZ_KUR', '1'],
+            ['CARI_TAKIP_SEKLI', '1'],
+            ['AKTIF', '1'],
+            ['E_FATURA_GIDIS_KODU', "''"],
+            ['SEVKIYAT_YAPILSIN', '0'],
+            ['MOBIL_MI', '0'],
+            ['FIS_SEZON', '0'],
+            ['MARKET_KASA_TERAZI_MARKALARI', '300'],
+            ['FIS_BASIM_TIPI', `${fisBasimTipi}`],
+            ['KARGO_CARISI', '0'],
+            ['INTERNET_ODEME_SEKLI', '0'],
+            ['INTERNET_ODEME_ACIKLAMASI', "''"],
+            ['VIO_MUHENTYAPILDI', "' '"],
+            ['ONAY_BEKLIYOR', '0'],
+            ['BAGKUR_ORAN', '0'],
+            ['BAGKUR_TUTAR', '0'],
+            ['STOPAJ_ORAN', '0'],
+            ['STOPAJ_TUTAR', '0'],
+            ['BORSA_ORAN', '0'],
+            ['BORSA_TUTAR', '0'],
+            ['MERA_ORAN', '0'],
+            ['MERA_TUTAR', '0'],
+            ['TEVKIF', '0'],
+            ['FIS_OZEL_KOD_1', '0'],
+            ['FIS_OZEL_KOD_2', '0'],
+            ['FIS_OZEL_KOD_3', '0'],
+            ['FIS_OZEL_KOD_4', '0'],
+            ['FIS_OZEL_KOD_5', '0'],
+            ['BELGE_YETKILISI', '0'],
+            ['YAZILDI', '0'],
+            ['EMAIL_GONDERILDI', '0'],
+            ['NAKLIYE_ODEME_TIPI', '0'],
+            ['SEVK_SEKLI', '0'],
+            ['ARTTIRIM', '0'],
+            ['IHRACAT_GONDERIM_SEKLI', '0'],
+            ['IHRACAT_TESLIM_SEKLI', '0'],
+            ['VERGI_MUAFIYET_KODU', '0'],
+            ['E_FATURA_KABUL_DURUMU', '0'],
+            ['DOVIZ_KUR_SECIMI', '2'],
+            ['FIS_ODEME_TIPI_ISKONTOLARI', '1'],
+            ['FIS_STOK_HAREKETLERINI_ETKILER', '1'],
+            ['FIS_ALT_TIPI', `${fisAltTipi}`],
+            ['SEVK_PERSONEL_AD', "''"],
+            ['SEVK_PERSONEL_TCKN', "''"],
+            ['SEVK_ARAC_PLAKA', "''"],
+            ['SEVK_DORSE_PLAKA', "''"],
+            ['SGK_DOSYA_NO', "''"],
+            ['SGK_DONEM_BASLANGIC', 'CAST(GETDATE() AS DATE)'],
+            ['SGK_DONEM_BITIS', 'CAST(GETDATE() AS DATE)'],
+            ['MUHASEBELESTI', '0'],
+            ['PAREKENDE_KDV_KULLAN', '0'],
+            ['SATILDIGI_PAZAR_YERI', "''"],
+            ['ODEMEMNIN_YAPILDIGI_TARIH', 'CAST(GETDATE() AS DATE)'],
+            ['GONDERIM_TARIHI', 'CAST(GETDATE() AS DATE)'],
+            ['SEVK_NEDENI', '@sevkNedeniId'],
+            ['ASIL_SATICI_CARISI', '0'],
+            ['HAREKET_TARIHI', 'GETDATE()'],
+            ['SATIR_STOPAJ_TOPLAM', '0'],
+            ['ALIS_BELGE_NO', "''"],
+            ['ALIS_BELGE_NO_2', "''"],
+            ['ALIS_BELGE_NO_3', "''"],
+            ['ALIS_BELGE_NO_4', "''"],
+            ['ALIS_BELGE_NO_5', "''"],
+          ]);
+
+          const finansInsertSql = buildDynamicInsertValuesSql('FINANS', writeSchemas, [
+            ['ID', '@finId'],
+            ['PROJE', '@projeId'],
+            ['LOKASYON', '@lokId'],
+            ['KASA_AD', '@kasaId'],
+            ['BELGENO', '@belgeNo'],
+            ['TARIH', 'GETDATE()'],
+            ['ISLEM_TARIHI', 'GETDATE()'],
+            ['FIS', '@fisId'],
+            ['BAGLI_FINANS', 'NULL'],
+            ['MOBIL_MI', '0'],
+          ]);
+
+          const finansDetayInsertSql = buildDynamicInsertValuesSql('FINANS_DETAY', writeSchemas, [
+            ['ID', '@finDetId'],
+            ['FINANS', '@finId'],
+            ['FINANS_ISLEM_TURU', `${finIslemTuru}`],
+            ['DOVIZ_AD', '@dovizId'],
+            ['KUR', '1'],
+            ['KART_BORCLU', '@cariId'],
+            ['KART_ALACAKLI', '@fisId'],
+            ['TUTAR', `${grandTotalNum}`],
+            ['SECIM', '0'],
+            ['TAHSILID', '0'],
+            ['FIS', '@fisId'],
+            ['VADE_TARIHI', 'CAST(GETDATE() AS DATE)'],
+            ['FK_PERSONEL', 'ISNULL(@cariPersonelId, 0)'],
+            ['ACIKLAMA', 'LEFT(@aciklamaText, 250)'],
+            ['TAKSIT_SAYISI', '1'],
+            ['ISLEM_TARIHI', 'GETDATE()'],
+            ['YENIDEN_TAKSIT', '1'],
+            ['CARI_ADRES', '@cariAdresId'],
+          ]);
+
           return `
         DECLARE @kasaId bigint = NULL;
         IF @personelKasaId IS NOT NULL
@@ -1740,47 +2138,7 @@ export const erpQueries = {
         DECLARE @belgeNo nvarchar(50);
         SET @belgeNo = @seriPrefix + RIGHT(N'000000' + CAST(ISNULL(@maxSeriNum, 0) + 1 AS nvarchar(20)), 6);
 
-        INSERT INTO FIS (
-          ID, FIS_TURU, LOKASYON, KARSI_LOKASYON, CARI, CARI_ADRES, GONDERIM_ADRESI, PROJE,
-          BELGENO, FIS_TARIHI, ISLEM_TARIHI, SEVK_TARIHI, DOVIZ_AD, DOVIZ_KUR, CARI_PERSONEL,
-          SATIR_TOPLAM, SATIR_ISKONTO_TOPLAM, FIS_ISKONTO_ORAN, FIS_ISKONTO_TOPLAM,
-          YUVARLAMA, KDV_TOPLAM, OTV_TOPLAM, TEFKIFAT_TOPLAM, GENELTOPLAM,
-          DURUM, VADE, VADE_SECENEKLERI, ACIKLAMA, YAZAR_KASA_NO,
-          FIS_CARIYI_ETKILERMI, CARI_DOVIZ_AD, CARI_DOVIZ_KUR, CARI_TAKIP_SEKLI,
-          AKTIF, E_FATURA_GIDIS_KODU, SEVKIYAT_YAPILSIN, MOBIL_MI,
-          FIS_SEZON, MARKET_KASA_TERAZI_MARKALARI, FIS_BASIM_TIPI,
-          KARGO_CARISI, INTERNET_ODEME_SEKLI, INTERNET_ODEME_ACIKLAMASI,
-          VIO_MUHENTYAPILDI, ONAY_BEKLIYOR,
-          BAGKUR_ORAN, BAGKUR_TUTAR, STOPAJ_ORAN, STOPAJ_TUTAR, BORSA_ORAN, BORSA_TUTAR, MERA_ORAN, MERA_TUTAR,
-          TEVKIF, FIS_OZEL_KOD_1, FIS_OZEL_KOD_2, FIS_OZEL_KOD_3, FIS_OZEL_KOD_4, FIS_OZEL_KOD_5,
-          BELGE_YETKILISI, YAZILDI, EMAIL_GONDERILDI, NAKLIYE_ODEME_TIPI, SEVK_SEKLI, ARTTIRIM,
-          IHRACAT_GONDERIM_SEKLI, IHRACAT_TESLIM_SEKLI, VERGI_MUAFIYET_KODU, E_FATURA_KABUL_DURUMU,
-          DOVIZ_KUR_SECIMI, FIS_ODEME_TIPI_ISKONTOLARI, FIS_STOK_HAREKETLERINI_ETKILER, FIS_ALT_TIPI,
-          SEVK_PERSONEL_AD, SEVK_PERSONEL_TCKN, SEVK_ARAC_PLAKA, SEVK_DORSE_PLAKA,
-          SGK_DOSYA_NO, SGK_DONEM_BASLANGIC, SGK_DONEM_BITIS, MUHASEBELESTI, PAREKENDE_KDV_KULLAN, SATILDIGI_PAZAR_YERI,
-          ODEMEMNIN_YAPILDIGI_TARIH, GONDERIM_TARIHI, SEVK_NEDENI, ASIL_SATICI_CARISI, HAREKET_TARIHI, SATIR_STOPAJ_TOPLAM,
-          ALIS_BELGE_NO, ALIS_BELGE_NO_2, ALIS_BELGE_NO_3, ALIS_BELGE_NO_4, ALIS_BELGE_NO_5
-        ) VALUES (
-          @fisId, ${fisTuru}, @lokId, NULL, @cariId, @cariAdresId, @cariAdresId, @projeId,
-          @belgeNo, GETDATE(), GETDATE(), GETDATE(), @dovizId, 1, ISNULL(@cariPersonelId, 0),
-          ${subtotalNum}, ${totalDiscountNum}, '', 0,
-          0, ${totalVatNum}, 0, 0, ${grandTotalNum},
-          1, CAST(GETDATE() AS DATE), 17, @aciklamaText, 0,
-          1, @dovizId, 1, 1,
-          1, '', 0, 0,
-          0, 300, ${fisBasimTipi},
-          0, 0, '',
-          ' ', 0,
-          0, 0, 0, 0, 0, 0, 0, 0,
-          0, 0, 0, 0, 0, 0,
-          0, 0, 0, 0, 0, 0,
-          0, 0, 0, 0,
-          2, 1, 1, ${fisAltTipi},
-          '', '', '', '',
-          '', CAST(GETDATE() AS DATE), CAST(GETDATE() AS DATE), 0, 0, '',
-          CAST(GETDATE() AS DATE), CAST(GETDATE() AS DATE), @sevkNedeniId, 0, GETDATE(), 0,
-          '', '', '', '', ''
-        );
+        ${fisInsertSql};
         IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @fisId)
           INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@fisId, 'FIS', 0);
 
@@ -1789,6 +2147,94 @@ export const erpQueries = {
         SELECT @satirNo = ISNULL(MAX(TRY_CAST(SATIR AS bigint)), 52000) FROM FIS_DETAY WITH(NOLOCK);
 
         ${computedItems.map((r, idx) => {
+          const fisDetayInsertSql = buildDynamicInsertValuesSql('FIS_DETAY', writeSchemas, [
+            ['ID', '@detId'],
+            ['FIS', '@fisId'],
+            ['LOKASYON', '@lokId'],
+            ['STOK', `@stokId_${idx}`],
+            ['STOK_CINSI', `@stokCinsi_${idx}`],
+            ['STOK_BIRIM', `@birimId_${idx}`],
+            ['BARKOD', `@barkod_${idx}`],
+            ['KOLI_BARKODU', "''"],
+            ['DOVIZ_AD', '@dovizId'],
+            ['CARPAN', '1'],
+            ['KAB', '0'],
+            ['MIKTAR_FIS', `${r.qty}`],
+            ['MIKTAR_BEDELSIZ', '0'],
+            ['MIKTAR_GIRIS', '0'],
+            ['MIKTAR_CIKIS', `${r.qty}`],
+            ['ANLASMA_FIYAT', `${r.anlasmaFiyat}`],
+            ['FIYAT', `${r.fiyat}`],
+            ['DAHIL_FIYAT', `${r.dahilFiyat}`],
+            ['TUTAR', `${r.tutar}`],
+            ['DAHIL_TUTAR', `${r.dahilTutar}`],
+            ['ISKONTO', `'${r.iskonto === '0' ? '' : r.iskonto}'`],
+            ['ISKONTO_HESAP', `${r.discNum}`],
+            ['OTV_ORAN', '0'],
+            ['OTV_TUTAR', '0'],
+            ['KDV_TOPTAN', `${r.vatRate}`],
+            ['TEVKIF', '0'],
+            ['KUR', '1'],
+            ['PUAN', '0'],
+            ['FIYAT_FARKI', '0'],
+            ['SERINO_ZORUNLU', '0'],
+            ['FK_PERSONEL', 'ISNULL(@cariPersonelId, 0)'],
+            ['SATIR', '@satirNo'],
+            ['YEREL_KARSI_FIYAT', '0'],
+            ['BELGE_TARIHINDEKI_SON_ALIS_FIYATI', '0'],
+            ['HK_MIKTAR_FIS', "''"],
+            ['FATRALANDIRILMIS_IRSALIYEMI', '0'],
+            ['URETILENMI', '0'],
+            ['FK_VERGI_MUAFIYET_KODU', '0'],
+            ['TOPLAM_SATIR_ISKONTOSU', `${r.satirIskontoTutar}`],
+            ['TOPLAM_FIS_ISKONTOSU', '0'],
+            ['TOPLAM_OTV', '0'],
+            ['TOPLAM_KDV_MATRAHI', `${r.kdvMatrahi}`],
+            ['TOPLAM_KDV', `${r.kdvTutar}`],
+            ['TOPLAM_TEVKIF', '0'],
+            ['HESAPLANAN_FIYAT', `${r.fiyat}`],
+            ['PRIM', '0'],
+            ['FIS_DETAY_SATIR_TURU', '0'],
+            ['LISTE_FIYATI', `${r.fiyat}`],
+            ['RECETE_MALIYET_ORANI', '0'],
+            ['RECETE', '0'],
+            ['PARTINO', "''"],
+            ['PARTINO_ZORUNLU', '0'],
+            ['YEREL_FIYAT', `${r.fiyat}`],
+            ['FIS_TARIHI', 'GETDATE()'],
+            ['ISLENDI', '0'],
+            ['ACIKLAMA', "''"],
+            ['KOD', `'${r.sCode}'`],
+            ['JOKER', "''"],
+            ['BAGLI_SATIR', '0'],
+            ['FIS_TURU', `'${fisTuru}'`],
+            ['MASA', '0'],
+            ['AMBALAJ_BIRIM', `@birimId_${idx}`],
+            ['AMBALAJ_MIKTAR', `${r.qty}`],
+            ['AMBALAJ_CARPAN', '1'],
+            ['GTIPNO', "''"],
+            ['POS_PROMASYON', '0'],
+            ['POS_PROMASYON_TOPLAM', '0'],
+            ['FK_STOK_TEVKIF_LESTE', '0'],
+            ['LOKASYON_MALIYETI', '0'],
+            ['MALIYET_ELLE_GIRILDI', '0'],
+            ['ALT_BIRIM_MIKTARI', '0'],
+            ['UTS', "''"],
+            ['ANLASMA_DETAY_ID', `${r.anlasmaDetayId}`],
+            ['STOK_FIYAT_AD', '0'],
+            ['BURUT', '0'],
+            ['FIRE', '0'],
+            ['FIYAT_MANUEL_GIRILDI', '0'],
+            ['FK_IHRACAT_KAB_CINSI', '0'],
+            ['IHRACAT_KAB_NO', '0'],
+            ['IHRACAT_KAB_ADET', '0'],
+            ['SATICIKODU', "''"],
+            ['PARTI_NO_SON_KULLANMA_TARIHI', 'GETDATE()'],
+            ['BUNDLE_DETAY', '0'],
+            ['FK_GIDER_YERI', '0'],
+            ['KT_BUNDLE_FIYAT', '0'],
+            ['SATIR_STOPAJ_TUTAR', '0'],
+          ]);
           return `
             SET @detId = @detId + 1;
             SET @satirNo = @satirNo + 1;
@@ -1812,47 +2258,7 @@ export const erpQueries = {
 
             IF @stokId_${idx} IS NOT NULL
             BEGIN
-              INSERT INTO FIS_DETAY (
-                ID, FIS, LOKASYON, STOK, STOK_CINSI, STOK_BIRIM,
-                BARKOD, KOLI_BARKODU, DOVIZ_AD, CARPAN, KAB,
-                MIKTAR_FIS, MIKTAR_BEDELSIZ, MIKTAR_GIRIS, MIKTAR_CIKIS,
-                ANLASMA_FIYAT, FIYAT, DAHIL_FIYAT, TUTAR, DAHIL_TUTAR,
-                ISKONTO, ISKONTO_HESAP, OTV_ORAN, OTV_TUTAR, KDV_TOPTAN, TEVKIF,
-                KUR, PUAN, FIYAT_FARKI, SERINO_ZORUNLU, FK_PERSONEL, SATIR,
-                YEREL_KARSI_FIYAT, BELGE_TARIHINDEKI_SON_ALIS_FIYATI, HK_MIKTAR_FIS,
-                FATRALANDIRILMIS_IRSALIYEMI, URETILENMI, FK_VERGI_MUAFIYET_KODU,
-                TOPLAM_SATIR_ISKONTOSU, TOPLAM_FIS_ISKONTOSU, TOPLAM_OTV,
-                TOPLAM_KDV_MATRAHI, TOPLAM_KDV, TOPLAM_TEVKIF, HESAPLANAN_FIYAT,
-                PRIM, FIS_DETAY_SATIR_TURU, LISTE_FIYATI, RECETE_MALIYET_ORANI, RECETE,
-                PARTINO, PARTINO_ZORUNLU, YEREL_FIYAT, FIS_TARIHI, ISLENDI,
-                ACIKLAMA, KOD, JOKER, BAGLI_SATIR, FIS_TURU, MASA,
-                AMBALAJ_BIRIM, AMBALAJ_MIKTAR, AMBALAJ_CARPAN, GTIPNO,
-                POS_PROMASYON, POS_PROMASYON_TOPLAM, FK_STOK_TEVKIF_LESTE,
-                LOKASYON_MALIYETI, MALIYET_ELLE_GIRILDI, ALT_BIRIM_MIKTARI, UTS,
-                ANLASMA_DETAY_ID, STOK_FIYAT_AD, BURUT, FIRE, FIYAT_MANUEL_GIRILDI,
-                FK_IHRACAT_KAB_CINSI, IHRACAT_KAB_NO, IHRACAT_KAB_ADET, SATICIKODU,
-                PARTI_NO_SON_KULLANMA_TARIHI, BUNDLE_DETAY, FK_GIDER_YERI, KT_BUNDLE_FIYAT, SATIR_STOPAJ_TUTAR
-              ) VALUES (
-                @detId, @fisId, @lokId, @stokId_${idx}, @stokCinsi_${idx}, @birimId_${idx},
-                @barkod_${idx}, '', @dovizId, 1, 0,
-                ${r.qty}, 0, 0, ${r.qty},
-                ${r.anlasmaFiyat}, ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
-                '${r.iskonto === '0' ? '' : r.iskonto}', ${r.discNum}, 0, 0, ${r.vatRate}, 0,
-                1, 0, 0, 0, ISNULL(@cariPersonelId, 0), @satirNo,
-                0, 0, '',
-                0, 0, 0,
-                ${r.satirIskontoTutar}, 0, 0,
-                ${r.kdvMatrahi}, ${r.kdvTutar}, 0, ${r.fiyat},
-                0, 0, ${r.fiyat}, 0, 0,
-                '', 0, ${r.fiyat}, GETDATE(), 0,
-                '', '${r.sCode}', '', 0, '${fisTuru}', 0,
-                @birimId_${idx}, ${r.qty}, 1, '',
-                0, 0, 0,
-                0, 0, 0, '',
-                ${r.anlasmaDetayId}, 0, 0, 0, 0,
-                0, 0, 0, '',
-                GETDATE(), 0, 0, 0, 0
-              );
+              ${fisDetayInsertSql};
               IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @detId)
                 INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@detId, 'FIS_DETAY', 0);
             END;
@@ -1862,25 +2268,11 @@ export const erpQueries = {
         DECLARE @finId bigint = @detId + 1;
         DECLARE @finDetId bigint = @detId + 2;
 
-        INSERT INTO FINANS (
-          ID, PROJE, LOKASYON, KASA_AD, BELGENO, TARIH, ISLEM_TARIHI, FIS, BAGLI_FINANS, MOBIL_MI
-        ) VALUES (
-          @finId, @projeId, @lokId, @kasaId, @belgeNo, GETDATE(), GETDATE(), @fisId, NULL, 0
-        );
+        ${finansInsertSql};
         IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @finId)
           INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@finId, 'FINANS', 0);
 
-        INSERT INTO FINANS_DETAY (
-          ID, FINANS, FINANS_ISLEM_TURU, DOVIZ_AD, KUR,
-          KART_BORCLU, KART_ALACAKLI, TUTAR, SECIM, TAHSILID,
-          FIS, VADE_TARIHI, FK_PERSONEL, ACIKLAMA, TAKSIT_SAYISI,
-          ISLEM_TARIHI, YENIDEN_TAKSIT, CARI_ADRES
-        ) VALUES (
-          @finDetId, @finId, ${finIslemTuru}, @dovizId, 1,
-          @cariId, @fisId, ${grandTotalNum}, 0, 0,
-          @fisId, CAST(GETDATE() AS DATE), ISNULL(@cariPersonelId, 0), LEFT(@aciklamaText, 250), 1,
-          GETDATE(), 1, @cariAdresId
-        );
+        ${finansDetayInsertSql};
         IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @finDetId)
           INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@finDetId, 'FINANS_DETAY', 0);
 
@@ -1906,10 +2298,63 @@ export const erpQueries = {
           VALUES (@aktifKodPc, @finDetId, @aktifKullanici, 1, GETDATE(), 'FINANS_DETAY');
         END;
 
+        INSERT INTO dbo.ERP12_MOBIL_BELGE (
+          FIRMA_KODU, BELGE_TIPI, ERP_TABLO, ERP_ID, BELGENO, TEMP_ID, PLASIYER_KODU, PLASIYER_ADI
+        ) VALUES (
+          NULLIF(N'${safeCompanyCode}', N''),
+          N'${isInvoice ? 'invoice' : 'receipt'}',
+          N'FIS',
+          @fisId,
+          LEFT(@belgeNo, 60),
+          NULLIF(LEFT(N'${safeTempId}', 80), N''),
+          NULLIF(LEFT(N'${safeSalesRepCode}', 50), N''),
+          NULLIF(LEFT(@personelAdSoyad, 150), N'')
+        );
+
         COMMIT TRANSACTION;
         SELECT @belgeNo AS docNo;
           `;
-        })() : `
+        })() : (() => {
+          const sipInsertSql = buildDynamicInsertValuesSql('SIPARIS', writeSchemas, [
+            ['ID', '@orderId'],
+            ['SIPARIS_TURU', '2'],
+            ['LOKASYON', '@lokId'],
+            ['CARI', '@cariId'],
+            ['CARI_ADRES', '@cariAdresId'],
+            ['GONDERIM_ADRESI', '@cariAdresId'],
+            ['PROJE', '@projeId'],
+            ['BELGENO', `'${docNo}'`],
+            ['SIPARIS_TARIHI', 'GETDATE()'],
+            ['TERMIN_TARIHI', 'CAST(GETDATE() AS DATE)'],
+            ['ISLEM_TARIHI', 'GETDATE()'],
+            ['VADE_TARIHI', 'CAST(GETDATE() AS DATE)'],
+            ['DOVIZ_AD', '@dovizId'],
+            ['DOVIZ_KUR', '1'],
+            ['CARI_PERSONEL', 'ISNULL(@cariPersonelId, 0)'],
+            ['SATIR_TOPLAM', `${subtotalNum}`],
+            ['SATIR_ISKONTO_TOPLAM', `${totalDiscountNum}`],
+            ['SIPARIS_ISKONTO_ORAN', "'0'"],
+            ['SIPARIS_ISKONTO_TOPLAM', '0'],
+            ['YUVARLAMA', '0'],
+            ['KDV_TOPLAM', `${totalVatNum}`],
+            ['OTV_TOPLAM', '0'],
+            ['TEFKIFAT_TOPLAM', '0'],
+            ['GENELTOPLAM', `${grandTotalNum}`],
+            ['ACIKLAMA', 'LEFT(@aciklamaText, 100)'],
+            ['FIS', '0'],
+            ['AKTIF', '1'],
+            ['MOBIL_MI', '1'],
+            ['ONAYLI', '1'],
+            ['BELGE_YETKILISI', '0'],
+            ['YAZILDI', '0'],
+            ['EMAIL_GONDERILDI', '0'],
+            ['NAKLIYE_ODEME_TIPI', '0'],
+            ['SEVK_SEKLI', '0'],
+            ['KARSI_SIPARIS_NO', "''"],
+            ['FIS_ODEME_TIPI_ISKONTOLARI', '1'],
+            ['FIS_ALT_TIPI', '1'],
+          ]);
+          return `
         DECLARE @orderId bigint;
         SELECT @orderId = ISNULL((
           SELECT MAX(v) FROM (VALUES
@@ -1919,31 +2364,54 @@ export const erpQueries = {
           ) AS T(v)
         ), 3893110) + 1;
 
-        INSERT INTO SIPARIS (
-          ID, SIPARIS_TURU, LOKASYON, CARI, CARI_ADRES, GONDERIM_ADRESI, PROJE,
-          BELGENO, SIPARIS_TARIHI, TERMIN_TARIHI, ISLEM_TARIHI, VADE_TARIHI,
-          DOVIZ_AD, DOVIZ_KUR, CARI_PERSONEL,
-          SATIR_TOPLAM, SATIR_ISKONTO_TOPLAM, SIPARIS_ISKONTO_ORAN, SIPARIS_ISKONTO_TOPLAM,
-          YUVARLAMA, KDV_TOPLAM, OTV_TOPLAM, TEFKIFAT_TOPLAM, GENELTOPLAM,
-          ACIKLAMA, FIS, AKTIF, MOBIL_MI, ONAYLI,
-          BELGE_YETKILISI, YAZILDI, EMAIL_GONDERILDI, NAKLIYE_ODEME_TIPI, SEVK_SEKLI,
-          KARSI_SIPARIS_NO, FIS_ODEME_TIPI_ISKONTOLARI, FIS_ALT_TIPI
-        ) VALUES (
-          @orderId, 2, @lokId, @cariId, @cariAdresId, @cariAdresId, @projeId,
-          '${docNo}', GETDATE(), CAST(GETDATE() AS DATE), GETDATE(), CAST(GETDATE() AS DATE),
-          @dovizId, 1, ISNULL(@cariPersonelId, 0),
-          ${subtotalNum}, ${totalDiscountNum}, '0', 0,
-          0, ${totalVatNum}, 0, 0, ${grandTotalNum},
-          LEFT(@aciklamaText, 100), 0, 1, 1, 1,
-          0, 0, 0, 0, 0,
-          '', 1, 1
-        );
+        ${sipInsertSql};
         IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @orderId)
           INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@orderId, 'SIPARIS', 0);
 
         DECLARE @detId bigint;
         SET @detId = @orderId;
         ${computedItems.map((r, idx) => {
+          const sipDetInsertSql = buildDynamicInsertValuesSql('SIPARIS_DETAY', writeSchemas, [
+            ['ID', '@detId'],
+            ['SIPARIS', '@orderId'],
+            ['LOKASYON', '@lokId'],
+            ['STOK', `@stokId_${idx}`],
+            ['STOK_CINSI', `@stokCinsi_${idx}`],
+            ['STOK_BIRIM', `@birimId_${idx}`],
+            ['BARKOD', `@barkod_${idx}`],
+            ['KOLI_BARKODU', "''"],
+            ['KOD', `'${r.sCode}'`],
+            ['DOVIZ_AD', '@dovizId'],
+            ['KUR', '1'],
+            ['CARPAN', '1'],
+            ['KAB', '0'],
+            ['MIKTAR_FIS', `${r.qty}`],
+            ['MIKTAR_BEDELSIZ', '0'],
+            ['ANLASMA_FIYAT', `${r.anlasmaFiyat}`],
+            ['FIYAT', `${r.fiyat}`],
+            ['DAHIL_FIYAT', `${r.dahilFiyat}`],
+            ['TUTAR', `${r.tutar}`],
+            ['DAHIL_TUTAR', `${r.dahilTutar}`],
+            ['ISKONTO', `'${r.iskonto}'`],
+            ['ISKONTO_HESAP', `${r.discNum}`],
+            ['OTV_ORAN', '0'],
+            ['OTV_TUTAR', '0'],
+            ['KDV_TOPTAN', `${r.vatRate}`],
+            ['TEVKIF', '0'],
+            ['FIYAT_FARKI', '0'],
+            ['SERINO_ZORUNLU', '0'],
+            ['TOPLAM_SATIR_ISKONTOSU', `${r.satirIskontoTutar}`],
+            ['TOPLAM_FIS_ISKONTOSU', '0'],
+            ['TOPLAM_OTV', '0'],
+            ['TOPLAM_KDV_MATRAHI', `${r.kdvMatrahi}`],
+            ['TOPLAM_KDV', `${r.kdvTutar}`],
+            ['TOPLAM_TEVKIF', '0'],
+            ['HESAPLANAN_FIYAT', `${r.fiyat}`],
+            ['ACIKLAMA', "''"],
+            ['AMBALAJ_BIRIM', `@birimId_${idx}`],
+            ['AMBALAJ_MIKTAR', `${r.qty}`],
+            ['AMBALAJ_CARPAN', '1'],
+          ]);
           return `
             SET @detId = @detId + 1;
             DECLARE @stokId_${idx} bigint;
@@ -1966,27 +2434,7 @@ export const erpQueries = {
 
             IF @stokId_${idx} IS NOT NULL
             BEGIN
-              INSERT INTO SIPARIS_DETAY (
-                ID, SIPARIS, LOKASYON, STOK, STOK_CINSI, STOK_BIRIM,
-                BARKOD, KOLI_BARKODU, KOD, DOVIZ_AD, KUR, CARPAN, KAB,
-                MIKTAR_FIS, MIKTAR_BEDELSIZ, ANLASMA_FIYAT,
-                FIYAT, DAHIL_FIYAT, TUTAR, DAHIL_TUTAR,
-                ISKONTO, ISKONTO_HESAP, OTV_ORAN, OTV_TUTAR, KDV_TOPTAN, TEVKIF,
-                FIYAT_FARKI, SERINO_ZORUNLU,
-                TOPLAM_SATIR_ISKONTOSU, TOPLAM_FIS_ISKONTOSU, TOPLAM_OTV,
-                TOPLAM_KDV_MATRAHI, TOPLAM_KDV, TOPLAM_TEVKIF, HESAPLANAN_FIYAT,
-                ACIKLAMA, AMBALAJ_BIRIM, AMBALAJ_MIKTAR, AMBALAJ_CARPAN
-              ) VALUES (
-                @detId, @orderId, @lokId, @stokId_${idx}, @stokCinsi_${idx}, @birimId_${idx},
-                @barkod_${idx}, '', '${r.sCode}', @dovizId, 1, 1, 0,
-                ${r.qty}, 0, ${r.anlasmaFiyat},
-                ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
-                '${r.iskonto}', ${r.discNum}, 0, 0, ${r.vatRate}, 0,
-                0, 0,
-                ${r.satirIskontoTutar}, 0, 0,
-                ${r.kdvMatrahi}, ${r.kdvTutar}, 0, ${r.fiyat},
-                '', @birimId_${idx}, ${r.qty}, 1
-              );
+              ${sipDetInsertSql};
               IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @detId)
                 INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@detId, 'SIPARIS_DETAY', 0);
             END;
@@ -2011,9 +2459,23 @@ export const erpQueries = {
           VALUES (@aktifSipKodPc, @orderId, @aktifSipKullanici, 1, GETDATE(), 'SIPARIS');
         END;
 
+        INSERT INTO dbo.ERP12_MOBIL_BELGE (
+          FIRMA_KODU, BELGE_TIPI, ERP_TABLO, ERP_ID, BELGENO, TEMP_ID, PLASIYER_KODU, PLASIYER_ADI
+        ) VALUES (
+          NULLIF(N'${safeCompanyCode}', N''),
+          N'order',
+          N'SIPARIS',
+          @orderId,
+          N'${docNo}',
+          NULLIF(LEFT(N'${safeTempId}', 80), N''),
+          NULLIF(LEFT(N'${safeSalesRepCode}', 50), N''),
+          NULLIF(LEFT(@personelAdSoyad, 150), N'')
+        );
+
         COMMIT TRANSACTION;
         SELECT '${docNo}' AS docNo;
-        `}
+        `;
+        })()}
       END TRY
       BEGIN CATCH
         ROLLBACK TRANSACTION;
@@ -2028,12 +2490,15 @@ export const erpQueries = {
   },
 
   // 4. MOBİLDEN GELEN TAHSİLATI ERP12'YE YAZMA
-  async createCollection({ collection }) {
+  async createCollection({ companyCode, collection }) {
+    await this.ensureMobilBelgeTable();
+    const writeSchemas = await getErpWriteSchemas();
     erpQueries.invalidateCustomerCache();
     const now = new Date();
     const datePart = now.toISOString().slice(0, 10).replace(/-/g, '');
     const timePart = now.toTimeString().slice(0, 8).replace(/:/g, '');
     const docNo = `THS-${datePart}-${timePart}`;
+    const safeCompanyCode = String(companyCode || '').trim().toUpperCase().replace(/'/g, "''");
 
     const safeNotes = (collection.notes || '').replace(/'/g, "''");
     const safeCustId = String(collection.customerId || '').trim().replace(/'/g, "''");
@@ -2183,29 +2648,43 @@ export const erpQueries = {
         IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = 75916;
         IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) ORDER BY ID ASC;
 
-        INSERT INTO FINANS (
-          ID, PROJE, LOKASYON, KASA_AD, BELGENO, 
-          TARIH, ISLEM_TARIHI, FIS, MOBIL_MI
-        ) VALUES (
-          @finansId, @projeId, @lokId, @kasaId, '${safeReceiptNo}', 
-          GETDATE(), GETDATE(), NULL, 1
-        );
+        ${buildDynamicInsertValuesSql('FINANS', writeSchemas, [
+          ['ID', '@finansId'],
+          ['PROJE', '@projeId'],
+          ['LOKASYON', '@lokId'],
+          ['KASA_AD', '@kasaId'],
+          ['BELGENO', `'${safeReceiptNo}'`],
+          ['TARIH', 'GETDATE()'],
+          ['ISLEM_TARIHI', 'GETDATE()'],
+          ['FIS', 'NULL'],
+          ['MOBIL_MI', '1'],
+        ])};
         IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @finansId)
           INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@finansId, 'FINANS', 0);
 
         DECLARE @detId bigint;
         SET @detId = @finansId + 1;
-        INSERT INTO FINANS_DETAY (
-          ID, FINANS, FINANS_ISLEM_TURU, DOVIZ_AD, KUR, 
-          KART_BORCLU, KART_ALACAKLI, TUTAR, SECIM, TAHSILID,
-          FIS, VADE_TARIHI, FK_PERSONEL, ACIKLAMA, TAKSIT_SAYISI,
-          ISLEM_TARIHI, YENIDEN_TAKSIT, CARI_ADRES, BELGENO
-        ) VALUES (
-          @detId, @finansId, ${islemTuru}, 1, 1.0, 
-          @kartBorcluId, @cariId, ${safeAmount}, 0, 0,
-          0, CAST(GETDATE() AS DATE), @cariPersonelId, LEFT(N'${fullNote}', 250), 1,
-          GETDATE(), 0, @cariAdresId, '${safeReceiptNo}'
-        );
+        ${buildDynamicInsertValuesSql('FINANS_DETAY', writeSchemas, [
+          ['ID', '@detId'],
+          ['FINANS', '@finansId'],
+          ['FINANS_ISLEM_TURU', `${islemTuru}`],
+          ['DOVIZ_AD', '1'],
+          ['KUR', '1.0'],
+          ['KART_BORCLU', '@kartBorcluId'],
+          ['KART_ALACAKLI', '@cariId'],
+          ['TUTAR', `${safeAmount}`],
+          ['SECIM', '0'],
+          ['TAHSILID', '0'],
+          ['FIS', '0'],
+          ['VADE_TARIHI', 'CAST(GETDATE() AS DATE)'],
+          ['FK_PERSONEL', '@cariPersonelId'],
+          ['ACIKLAMA', `LEFT(N'${fullNote}', 250)`],
+          ['TAKSIT_SAYISI', '1'],
+          ['ISLEM_TARIHI', 'GETDATE()'],
+          ['YENIDEN_TAKSIT', '0'],
+          ['CARI_ADRES', '@cariAdresId'],
+          ['BELGENO', `'${safeReceiptNo}'`],
+        ])};
         IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @detId)
           INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@detId, 'FINANS_DETAY', 0);
 
@@ -2229,6 +2708,19 @@ export const erpQueries = {
           VALUES (@aktifFinKodPc, @detId, @aktifFinKullanici, 1, GETDATE(), 'FINANS_DETAY');
         END;
 
+        INSERT INTO dbo.ERP12_MOBIL_BELGE (
+          FIRMA_KODU, BELGE_TIPI, ERP_TABLO, ERP_ID, BELGENO, TEMP_ID, PLASIYER_KODU, PLASIYER_ADI
+        ) VALUES (
+          NULLIF(N'${safeCompanyCode}', N''),
+          N'collection',
+          N'FINANS',
+          @finansId,
+          LEFT(N'${safeReceiptNo}', 60),
+          NULLIF(LEFT(N'${safeTempId}', 80), N''),
+          NULLIF(LEFT(N'${safeSalesRepCode}', 50), N''),
+          NULLIF(LEFT(N'${safeSalesRepName}', 150), N'')
+        );
+
         COMMIT TRANSACTION;
         SELECT '${docNo}' AS docNo;
       END TRY
@@ -2246,7 +2738,10 @@ export const erpQueries = {
 
   // 5. SİPARİŞİ ERP12'DE ONAYLA & FATURALAŞTIRMAYA SEVK ET (FIS / FIS_DETAY / FINANS OLUŞTUR)
   async invoiceOrder({ docNo, invoiceNo, notes }) {
+    await this.ensureMobilBelgeTable();
+    const writeSchemas = await getErpWriteSchemas();
     erpQueries.invalidateCustomerCache();
+    erpQueries.invalidateProductCache();
     const safeDocNo = (docNo || '').replace(/'/g, "''");
     const safeInvNo = (invoiceNo || '').replace(/'/g, "''");
     const safeNotes = (notes || '').replace(/'/g, "''");
@@ -2259,6 +2754,232 @@ export const erpQueries = {
     const fisBasimTipi = isReceipt || isWaybill ? 1 : 3;
     const fisAltTipi = 1;
     const seriPrefix = isReceipt ? 'STS FS-' : isWaybill ? 'STS RSLYS-' : 'STS FTRS-';
+    const mbDocType = isReceipt ? 'receipt' : 'invoice';
+
+    const invFisInsertSql = buildDynamicInsertValuesSql('FIS', writeSchemas, [
+      ['ID', '@fisId'],
+      ['FIS_TURU', `${fisTuru}`],
+      ['LOKASYON', '@lokId'],
+      ['KARSI_LOKASYON', 'NULL'],
+      ['CARI', '@cariId'],
+      ['CARI_ADRES', '@cariAdresId'],
+      ['GONDERIM_ADRESI', '@gonderimAdresiId'],
+      ['PROJE', '@projeId'],
+      ['BELGENO', '@belgeNo'],
+      ['FIS_TARIHI', 'GETDATE()'],
+      ['ISLEM_TARIHI', 'GETDATE()'],
+      ['SEVK_TARIHI', 'GETDATE()'],
+      ['DOVIZ_AD', '@dovizId'],
+      ['DOVIZ_KUR', '1'],
+      ['CARI_PERSONEL', '@cariPersonelId'],
+      ['SATIR_TOPLAM', '@satirToplam'],
+      ['SATIR_ISKONTO_TOPLAM', '@satirIskonto'],
+      ['FIS_ISKONTO_ORAN', "''"],
+      ['FIS_ISKONTO_TOPLAM', '0'],
+      ['YUVARLAMA', '0'],
+      ['KDV_TOPLAM', '@kdvToplam'],
+      ['OTV_TOPLAM', '0'],
+      ['TEFKIFAT_TOPLAM', '0'],
+      ['GENELTOPLAM', '@genelToplam'],
+      ['DURUM', '1'],
+      ['VADE', 'CAST(GETDATE() AS DATE)'],
+      ['VADE_SECENEKLERI', '17'],
+      ['ACIKLAMA', '@fisAciklama'],
+      ['YAZAR_KASA_NO', '0'],
+      ['FIS_CARIYI_ETKILERMI', '1'],
+      ['CARI_DOVIZ_AD', '@dovizId'],
+      ['CARI_DOVIZ_KUR', '1'],
+      ['CARI_TAKIP_SEKLI', '1'],
+      ['AKTIF', '1'],
+      ['E_FATURA_GIDIS_KODU', "''"],
+      ['SEVKIYAT_YAPILSIN', '0'],
+      ['MOBIL_MI', '0'],
+      ['FIS_SEZON', '0'],
+      ['MARKET_KASA_TERAZI_MARKALARI', '300'],
+      ['FIS_BASIM_TIPI', `${fisBasimTipi}`],
+      ['KARGO_CARISI', '0'],
+      ['INTERNET_ODEME_SEKLI', '0'],
+      ['INTERNET_ODEME_ACIKLAMASI', "''"],
+      ['VIO_MUHENTYAPILDI', "' '"],
+      ['ONAY_BEKLIYOR', '0'],
+      ['BAGKUR_ORAN', '0'],
+      ['BAGKUR_TUTAR', '0'],
+      ['STOPAJ_ORAN', '0'],
+      ['STOPAJ_TUTAR', '0'],
+      ['BORSA_ORAN', '0'],
+      ['BORSA_TUTAR', '0'],
+      ['MERA_ORAN', '0'],
+      ['MERA_TUTAR', '0'],
+      ['TEVKIF', '0'],
+      ['FIS_OZEL_KOD_1', '0'],
+      ['FIS_OZEL_KOD_2', '0'],
+      ['FIS_OZEL_KOD_3', '0'],
+      ['FIS_OZEL_KOD_4', '0'],
+      ['FIS_OZEL_KOD_5', '0'],
+      ['BELGE_YETKILISI', '0'],
+      ['YAZILDI', '0'],
+      ['EMAIL_GONDERILDI', '0'],
+      ['NAKLIYE_ODEME_TIPI', '0'],
+      ['SEVK_SEKLI', '0'],
+      ['ARTTIRIM', '0'],
+      ['IHRACAT_GONDERIM_SEKLI', '0'],
+      ['IHRACAT_TESLIM_SEKLI', '0'],
+      ['VERGI_MUAFIYET_KODU', '0'],
+      ['E_FATURA_KABUL_DURUMU', '0'],
+      ['DOVIZ_KUR_SECIMI', '2'],
+      ['FIS_ODEME_TIPI_ISKONTOLARI', '1'],
+      ['FIS_STOK_HAREKETLERINI_ETKILER', '1'],
+      ['FIS_ALT_TIPI', `${fisAltTipi}`],
+      ['SEVK_PERSONEL_AD', "''"],
+      ['SEVK_PERSONEL_TCKN', "''"],
+      ['SEVK_ARAC_PLAKA', "''"],
+      ['SEVK_DORSE_PLAKA', "''"],
+      ['SGK_DOSYA_NO', "''"],
+      ['SGK_DONEM_BASLANGIC', 'CAST(GETDATE() AS DATE)'],
+      ['SGK_DONEM_BITIS', 'CAST(GETDATE() AS DATE)'],
+      ['MUHASEBELESTI', '0'],
+      ['PAREKENDE_KDV_KULLAN', '0'],
+      ['SATILDIGI_PAZAR_YERI', "''"],
+      ['ODEMEMNIN_YAPILDIGI_TARIH', 'CAST(GETDATE() AS DATE)'],
+      ['GONDERIM_TARIHI', 'CAST(GETDATE() AS DATE)'],
+      ['SEVK_NEDENI', '@sevkNedeniId'],
+      ['ASIL_SATICI_CARISI', '0'],
+      ['HAREKET_TARIHI', 'GETDATE()'],
+      ['SATIR_STOPAJ_TOPLAM', '0'],
+      ['ALIS_BELGE_NO', "''"],
+      ['ALIS_BELGE_NO_2', "''"],
+      ['ALIS_BELGE_NO_3', "''"],
+      ['ALIS_BELGE_NO_4', "''"],
+      ['ALIS_BELGE_NO_5', "''"],
+    ]);
+
+    const invFisDetaySelectSql = buildDynamicInsertSelectSql(
+      'FIS_DETAY',
+      writeSchemas,
+      [
+        ['ID', '@fisId + ROW_NUMBER() OVER (ORDER BY SD.ID ASC)'],
+        ['FIS', '@fisId'],
+        ['LOKASYON', 'ISNULL(SD.LOKASYON, @lokId)'],
+        ['STOK', 'SD.STOK'],
+        ['STOK_CINSI', 'ISNULL(SD.STOK_CINSI, 1)'],
+        ['STOK_BIRIM', 'ISNULL(SD.STOK_BIRIM, 1012)'],
+        ['BARKOD', "ISNULL(SD.BARKOD, N'')"],
+        ['KOLI_BARKODU', "ISNULL(SD.KOLI_BARKODU, N'')"],
+        ['DOVIZ_AD', 'ISNULL(SD.DOVIZ_AD, @dovizId)'],
+        ['CARPAN', 'ISNULL(SD.CARPAN, 1)'],
+        ['KAB', 'ISNULL(SD.KAB, 0)'],
+        ['MIKTAR_FIS', 'ISNULL(SD.MIKTAR_FIS, 1)'],
+        ['MIKTAR_BEDELSIZ', 'ISNULL(SD.MIKTAR_BEDELSIZ, 0)'],
+        ['MIKTAR_GIRIS', '0'],
+        ['MIKTAR_CIKIS', 'ISNULL(SD.MIKTAR_FIS, 1)'],
+        ['ANLASMA_FIYAT', 'ISNULL(SD.ANLASMA_FIYAT, 0)'],
+        ['FIYAT', 'ISNULL(SD.FIYAT, 0)'],
+        ['DAHIL_FIYAT', 'ISNULL(SD.DAHIL_FIYAT, 0)'],
+        ['TUTAR', 'ISNULL(SD.TUTAR, 0)'],
+        ['DAHIL_TUTAR', 'ISNULL(SD.DAHIL_TUTAR, 0)'],
+        ['ISKONTO', "CASE WHEN ISNULL(SD.ISKONTO, N'0') = N'0' THEN N'' ELSE SD.ISKONTO END"],
+        ['ISKONTO_HESAP', 'ISNULL(SD.ISKONTO_HESAP, 0)'],
+        ['OTV_ORAN', 'ISNULL(SD.OTV_ORAN, 0)'],
+        ['OTV_TUTAR', 'ISNULL(SD.OTV_TUTAR, 0)'],
+        ['KDV_TOPTAN', 'ISNULL(SD.KDV_TOPTAN, 20)'],
+        ['TEVKIF', 'ISNULL(SD.TEVKIF, 0)'],
+        ['KUR', 'ISNULL(SD.KUR, 1)'],
+        ['PUAN', '0'],
+        ['FIYAT_FARKI', 'ISNULL(SD.FIYAT_FARKI, 0)'],
+        ['SERINO_ZORUNLU', 'ISNULL(SD.SERINO_ZORUNLU, 0)'],
+        ['FK_PERSONEL', '@cariPersonelId'],
+        ['SATIR', '@baseSatirNo + ROW_NUMBER() OVER (ORDER BY SD.ID ASC)'],
+        ['YEREL_KARSI_FIYAT', '0'],
+        ['BELGE_TARIHINDEKI_SON_ALIS_FIYATI', '0'],
+        ['HK_MIKTAR_FIS', "N''"],
+        ['FATRALANDIRILMIS_IRSALIYEMI', '0'],
+        ['URETILENMI', '0'],
+        ['FK_VERGI_MUAFIYET_KODU', '0'],
+        ['TOPLAM_SATIR_ISKONTOSU', 'ISNULL(SD.TOPLAM_SATIR_ISKONTOSU, 0)'],
+        ['TOPLAM_FIS_ISKONTOSU', 'ISNULL(SD.TOPLAM_FIS_ISKONTOSU, 0)'],
+        ['TOPLAM_OTV', 'ISNULL(SD.TOPLAM_OTV, 0)'],
+        ['TOPLAM_KDV_MATRAHI', 'ISNULL(SD.TOPLAM_KDV_MATRAHI, 0)'],
+        ['TOPLAM_KDV', 'ISNULL(SD.TOPLAM_KDV, 0)'],
+        ['TOPLAM_TEVKIF', 'ISNULL(SD.TOPLAM_TEVKIF, 0)'],
+        ['HESAPLANAN_FIYAT', 'ISNULL(SD.HESAPLANAN_FIYAT, ISNULL(SD.FIYAT, 0))'],
+        ['PRIM', '0'],
+        ['FIS_DETAY_SATIR_TURU', '0'],
+        ['LISTE_FIYATI', '0'],
+        ['RECETE_MALIYET_ORANI', '0'],
+        ['RECETE', '0'],
+        ['PARTINO', "N''"],
+        ['PARTINO_ZORUNLU', '0'],
+        ['YEREL_FIYAT', 'ISNULL(SD.FIYAT, 0)'],
+        ['FIS_TARIHI', 'GETDATE()'],
+        ['ISLENDI', '0'],
+        ['ACIKLAMA', "ISNULL(SD.ACIKLAMA, N'')"],
+        ['KOD', "ISNULL(SD.KOD, N'')"],
+        ['JOKER', "N''"],
+        ['BAGLI_SATIR', '0'],
+        ['FIS_TURU', `N'${fisTuru}'`],
+        ['MASA', '0'],
+        ['AMBALAJ_BIRIM', 'ISNULL(SD.AMBALAJ_BIRIM, ISNULL(SD.STOK_BIRIM, 1012))'],
+        ['AMBALAJ_MIKTAR', 'ISNULL(SD.AMBALAJ_MIKTAR, ISNULL(SD.MIKTAR_FIS, 1))'],
+        ['AMBALAJ_CARPAN', 'ISNULL(SD.AMBALAJ_CARPAN, 1)'],
+        ['GTIPNO', "N''"],
+        ['POS_PROMASYON', '0'],
+        ['POS_PROMASYON_TOPLAM', '0'],
+        ['FK_STOK_TEVKIF_LESTE', '0'],
+        ['LOKASYON_MALIYETI', '0'],
+        ['MALIYET_ELLE_GIRILDI', '0'],
+        ['ALT_BIRIM_MIKTARI', '0'],
+        ['UTS', "N''"],
+        ['ANLASMA_DETAY_ID', '0'],
+        ['STOK_FIYAT_AD', '0'],
+        ['BURUT', '0'],
+        ['FIRE', '0'],
+        ['FIYAT_MANUEL_GIRILDI', '0'],
+        ['FK_IHRACAT_KAB_CINSI', '0'],
+        ['IHRACAT_KAB_NO', '0'],
+        ['IHRACAT_KAB_ADET', '0'],
+        ['SATICIKODU', "N''"],
+        ['PARTI_NO_SON_KULLANMA_TARIHI', 'GETDATE()'],
+        ['BUNDLE_DETAY', '0'],
+        ['FK_GIDER_YERI', '0'],
+        ['KT_BUNDLE_FIYAT', '0'],
+        ['SATIR_STOPAJ_TUTAR', '0'],
+      ],
+      'FROM SIPARIS_DETAY SD WITH(NOLOCK) WHERE SD.SIPARIS = @sipId'
+    );
+
+    const invFinansInsertSql = buildDynamicInsertValuesSql('FINANS', writeSchemas, [
+      ['ID', '@finId'],
+      ['PROJE', '@projeId'],
+      ['LOKASYON', '@lokId'],
+      ['KASA_AD', '@kasaId'],
+      ['BELGENO', '@belgeNo'],
+      ['TARIH', 'GETDATE()'],
+      ['ISLEM_TARIHI', 'GETDATE()'],
+      ['FIS', '@fisId'],
+      ['BAGLI_FINANS', 'NULL'],
+      ['MOBIL_MI', '0'],
+    ]);
+
+    const invFinansDetayInsertSql = buildDynamicInsertValuesSql('FINANS_DETAY', writeSchemas, [
+      ['ID', '@finDetId'],
+      ['FINANS', '@finId'],
+      ['FINANS_ISLEM_TURU', `${finIslemTuru}`],
+      ['DOVIZ_AD', '@dovizId'],
+      ['KUR', '1'],
+      ['KART_BORCLU', '@cariId'],
+      ['KART_ALACAKLI', '@fisId'],
+      ['TUTAR', '@genelToplam'],
+      ['SECIM', '0'],
+      ['TAHSILID', '0'],
+      ['FIS', '@fisId'],
+      ['VADE_TARIHI', 'CAST(GETDATE() AS DATE)'],
+      ['FK_PERSONEL', '@cariPersonelId'],
+      ['ACIKLAMA', 'LEFT(@fisAciklama, 250)'],
+      ['TAKSIT_SAYISI', '1'],
+      ['ISLEM_TARIHI', 'GETDATE()'],
+      ['YENIDEN_TAKSIT', '1'],
+      ['CARI_ADRES', '@cariAdresId'],
+    ]);
 
     const sqlScript = `
       BEGIN TRANSACTION;
@@ -2348,47 +3069,7 @@ export const erpQueries = {
             ELSE N'${safeNotes}'
           END;
 
-          INSERT INTO FIS (
-            ID, FIS_TURU, LOKASYON, KARSI_LOKASYON, CARI, CARI_ADRES, GONDERIM_ADRESI, PROJE,
-            BELGENO, FIS_TARIHI, ISLEM_TARIHI, SEVK_TARIHI, DOVIZ_AD, DOVIZ_KUR, CARI_PERSONEL,
-            SATIR_TOPLAM, SATIR_ISKONTO_TOPLAM, FIS_ISKONTO_ORAN, FIS_ISKONTO_TOPLAM,
-            YUVARLAMA, KDV_TOPLAM, OTV_TOPLAM, TEFKIFAT_TOPLAM, GENELTOPLAM,
-            DURUM, VADE, VADE_SECENEKLERI, ACIKLAMA, YAZAR_KASA_NO,
-            FIS_CARIYI_ETKILERMI, CARI_DOVIZ_AD, CARI_DOVIZ_KUR, CARI_TAKIP_SEKLI,
-            AKTIF, E_FATURA_GIDIS_KODU, SEVKIYAT_YAPILSIN, MOBIL_MI,
-            FIS_SEZON, MARKET_KASA_TERAZI_MARKALARI, FIS_BASIM_TIPI,
-            KARGO_CARISI, INTERNET_ODEME_SEKLI, INTERNET_ODEME_ACIKLAMASI,
-            VIO_MUHENTYAPILDI, ONAY_BEKLIYOR,
-            BAGKUR_ORAN, BAGKUR_TUTAR, STOPAJ_ORAN, STOPAJ_TUTAR, BORSA_ORAN, BORSA_TUTAR, MERA_ORAN, MERA_TUTAR,
-            TEVKIF, FIS_OZEL_KOD_1, FIS_OZEL_KOD_2, FIS_OZEL_KOD_3, FIS_OZEL_KOD_4, FIS_OZEL_KOD_5,
-            BELGE_YETKILISI, YAZILDI, EMAIL_GONDERILDI, NAKLIYE_ODEME_TIPI, SEVK_SEKLI, ARTTIRIM,
-            IHRACAT_GONDERIM_SEKLI, IHRACAT_TESLIM_SEKLI, VERGI_MUAFIYET_KODU, E_FATURA_KABUL_DURUMU,
-            DOVIZ_KUR_SECIMI, FIS_ODEME_TIPI_ISKONTOLARI, FIS_STOK_HAREKETLERINI_ETKILER, FIS_ALT_TIPI,
-            SEVK_PERSONEL_AD, SEVK_PERSONEL_TCKN, SEVK_ARAC_PLAKA, SEVK_DORSE_PLAKA,
-            SGK_DOSYA_NO, SGK_DONEM_BASLANGIC, SGK_DONEM_BITIS, MUHASEBELESTI, PAREKENDE_KDV_KULLAN, SATILDIGI_PAZAR_YERI,
-            ODEMEMNIN_YAPILDIGI_TARIH, GONDERIM_TARIHI, SEVK_NEDENI, ASIL_SATICI_CARISI, HAREKET_TARIHI, SATIR_STOPAJ_TOPLAM,
-            ALIS_BELGE_NO, ALIS_BELGE_NO_2, ALIS_BELGE_NO_3, ALIS_BELGE_NO_4, ALIS_BELGE_NO_5
-          ) VALUES (
-            @fisId, ${fisTuru}, @lokId, NULL, @cariId, @cariAdresId, @gonderimAdresiId, @projeId,
-            @belgeNo, GETDATE(), GETDATE(), GETDATE(), @dovizId, 1, @cariPersonelId,
-            @satirToplam, @satirIskonto, '', 0,
-            0, @kdvToplam, 0, 0, @genelToplam,
-            1, CAST(GETDATE() AS DATE), 17, @fisAciklama, 0,
-            1, @dovizId, 1, 1,
-            1, '', 0, 0,
-            0, 300, ${fisBasimTipi},
-            0, 0, '',
-            ' ', 0,
-            0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0,
-            2, 1, 1, ${fisAltTipi},
-            '', '', '', '',
-            '', CAST(GETDATE() AS DATE), CAST(GETDATE() AS DATE), 0, 0, '',
-            CAST(GETDATE() AS DATE), CAST(GETDATE() AS DATE), @sevkNedeniId, 0, GETDATE(), 0,
-            '', '', '', '', ''
-          );
+          ${invFisInsertSql};
           IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @fisId)
             INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@fisId, 'FIS', 0);
 
@@ -2398,82 +3079,7 @@ export const erpQueries = {
           DECLARE @detCount int;
           SELECT @detCount = COUNT(*) FROM SIPARIS_DETAY WITH(NOLOCK) WHERE SIPARIS = @sipId;
 
-          INSERT INTO FIS_DETAY (
-            ID, FIS, LOKASYON, STOK, STOK_CINSI, STOK_BIRIM,
-            BARKOD, KOLI_BARKODU, DOVIZ_AD, CARPAN, KAB,
-            MIKTAR_FIS, MIKTAR_BEDELSIZ, MIKTAR_GIRIS, MIKTAR_CIKIS,
-            ANLASMA_FIYAT, FIYAT, DAHIL_FIYAT, TUTAR, DAHIL_TUTAR,
-            ISKONTO, ISKONTO_HESAP, OTV_ORAN, OTV_TUTAR, KDV_TOPTAN, TEVKIF,
-            KUR, PUAN, FIYAT_FARKI, SERINO_ZORUNLU, FK_PERSONEL, SATIR,
-            YEREL_KARSI_FIYAT, BELGE_TARIHINDEKI_SON_ALIS_FIYATI, HK_MIKTAR_FIS,
-            FATRALANDIRILMIS_IRSALIYEMI, URETILENMI, FK_VERGI_MUAFIYET_KODU,
-            TOPLAM_SATIR_ISKONTOSU, TOPLAM_FIS_ISKONTOSU, TOPLAM_OTV,
-            TOPLAM_KDV_MATRAHI, TOPLAM_KDV, TOPLAM_TEVKIF, HESAPLANAN_FIYAT,
-            PRIM, FIS_DETAY_SATIR_TURU, LISTE_FIYATI, RECETE_MALIYET_ORANI, RECETE,
-            PARTINO, PARTINO_ZORUNLU, YEREL_FIYAT, FIS_TARIHI, ISLENDI,
-            ACIKLAMA, KOD, JOKER, BAGLI_SATIR, FIS_TURU, MASA,
-            AMBALAJ_BIRIM, AMBALAJ_MIKTAR, AMBALAJ_CARPAN, GTIPNO,
-            POS_PROMASYON, POS_PROMASYON_TOPLAM, FK_STOK_TEVKIF_LESTE,
-            LOKASYON_MALIYETI, MALIYET_ELLE_GIRILDI, ALT_BIRIM_MIKTARI, UTS,
-            ANLASMA_DETAY_ID, STOK_FIYAT_AD, BURUT, FIRE, FIYAT_MANUEL_GIRILDI,
-            FK_IHRACAT_KAB_CINSI, IHRACAT_KAB_NO, IHRACAT_KAB_ADET, SATICIKODU,
-            PARTI_NO_SON_KULLANMA_TARIHI, BUNDLE_DETAY, FK_GIDER_YERI, KT_BUNDLE_FIYAT, SATIR_STOPAJ_TUTAR
-          )
-          SELECT
-            @fisId + ROW_NUMBER() OVER (ORDER BY SD.ID ASC),
-            @fisId,
-            ISNULL(SD.LOKASYON, @lokId),
-            SD.STOK,
-            ISNULL(SD.STOK_CINSI, 1),
-            ISNULL(SD.STOK_BIRIM, 1012),
-            ISNULL(SD.BARKOD, N''),
-            ISNULL(SD.KOLI_BARKODU, N''),
-            ISNULL(SD.DOVIZ_AD, @dovizId),
-            ISNULL(SD.CARPAN, 1),
-            ISNULL(SD.KAB, 0),
-            ISNULL(SD.MIKTAR_FIS, 1),
-            ISNULL(SD.MIKTAR_BEDELSIZ, 0),
-            0,
-            ISNULL(SD.MIKTAR_FIS, 1),
-            ISNULL(SD.ANLASMA_FIYAT, 0),
-            ISNULL(SD.FIYAT, 0),
-            ISNULL(SD.DAHIL_FIYAT, 0),
-            ISNULL(SD.TUTAR, 0),
-            ISNULL(SD.DAHIL_TUTAR, 0),
-            CASE WHEN ISNULL(SD.ISKONTO, N'0') = N'0' THEN N'' ELSE SD.ISKONTO END,
-            ISNULL(SD.ISKONTO_HESAP, 0),
-            ISNULL(SD.OTV_ORAN, 0),
-            ISNULL(SD.OTV_TUTAR, 0),
-            ISNULL(SD.KDV_TOPTAN, 20),
-            ISNULL(SD.TEVKIF, 0),
-            ISNULL(SD.KUR, 1),
-            0,
-            ISNULL(SD.FIYAT_FARKI, 0),
-            ISNULL(SD.SERINO_ZORUNLU, 0),
-            @cariPersonelId,
-            @baseSatirNo + ROW_NUMBER() OVER (ORDER BY SD.ID ASC),
-            0, 0, N'',
-            0, 0, 0,
-            ISNULL(SD.TOPLAM_SATIR_ISKONTOSU, 0),
-            ISNULL(SD.TOPLAM_FIS_ISKONTOSU, 0),
-            ISNULL(SD.TOPLAM_OTV, 0),
-            ISNULL(SD.TOPLAM_KDV_MATRAHI, 0),
-            ISNULL(SD.TOPLAM_KDV, 0),
-            ISNULL(SD.TOPLAM_TEVKIF, 0),
-            ISNULL(SD.HESAPLANAN_FIYAT, ISNULL(SD.FIYAT, 0)),
-            0, 0, 0, 0, 0,
-            N'', 0, ISNULL(SD.FIYAT, 0), GETDATE(), 0,
-            ISNULL(SD.ACIKLAMA, N''), ISNULL(SD.KOD, N''), N'', 0, N'${fisTuru}', 0,
-            ISNULL(SD.AMBALAJ_BIRIM, ISNULL(SD.STOK_BIRIM, 1012)),
-            ISNULL(SD.AMBALAJ_MIKTAR, ISNULL(SD.MIKTAR_FIS, 1)),
-            ISNULL(SD.AMBALAJ_CARPAN, 1), N'',
-            0, 0, 0,
-            0, 0, 0, N'',
-            0, 0, 0, 0, 0,
-            0, 0, 0, N'',
-            GETDATE(), 0, 0, 0, 0
-          FROM SIPARIS_DETAY SD WITH(NOLOCK)
-          WHERE SD.SIPARIS = @sipId;
+          ${invFisDetaySelectSql};
 
           IF OBJECT_ID('dbo.FIS_DETAY_BELGE_DETAY', 'U') IS NOT NULL
           BEGIN
@@ -2502,25 +3108,11 @@ export const erpQueries = {
           DECLARE @finId bigint = @fisId + (@detCount * 2) + 1;
           DECLARE @finDetId bigint = @fisId + (@detCount * 2) + 2;
 
-          INSERT INTO FINANS (
-            ID, PROJE, LOKASYON, KASA_AD, BELGENO, TARIH, ISLEM_TARIHI, FIS, BAGLI_FINANS, MOBIL_MI
-          ) VALUES (
-            @finId, @projeId, @lokId, @kasaId, @belgeNo, GETDATE(), GETDATE(), @fisId, NULL, 0
-          );
+          ${invFinansInsertSql};
           IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @finId)
             INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@finId, 'FINANS', 0);
 
-          INSERT INTO FINANS_DETAY (
-            ID, FINANS, FINANS_ISLEM_TURU, DOVIZ_AD, KUR,
-            KART_BORCLU, KART_ALACAKLI, TUTAR, SECIM, TAHSILID,
-            FIS, VADE_TARIHI, FK_PERSONEL, ACIKLAMA, TAKSIT_SAYISI,
-            ISLEM_TARIHI, YENIDEN_TAKSIT, CARI_ADRES
-          ) VALUES (
-            @finDetId, @finId, ${finIslemTuru}, @dovizId, 1,
-            @cariId, @fisId, @genelToplam, 0, 0,
-            @fisId, CAST(GETDATE() AS DATE), @cariPersonelId, LEFT(@fisAciklama, 250), 1,
-            GETDATE(), 1, @cariAdresId
-          );
+          ${invFinansDetayInsertSql};
           IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @finDetId)
             INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@finDetId, 'FINANS_DETAY', 0);
 
@@ -2530,6 +3122,22 @@ export const erpQueries = {
             VALUES (0, @fisId, ISNULL(@cariPersonelId, 0), 1, GETDATE(), 'FIS');
             INSERT INTO SEQUNCES_DEGISIKLIK (KOD_PC, SEQUNCES, KULLANICI, ISLEM, TARIH, TABLO)
             VALUES (0, @finDetId, ISNULL(@cariPersonelId, 0), 1, GETDATE(), 'FINANS_DETAY');
+          END;
+
+          IF NOT EXISTS (SELECT 1 FROM dbo.ERP12_MOBIL_BELGE WHERE ERP_TABLO = N'FIS' AND ERP_ID = @fisId)
+          BEGIN
+            INSERT INTO dbo.ERP12_MOBIL_BELGE (
+              FIRMA_KODU, BELGE_TIPI, ERP_TABLO, ERP_ID, BELGENO, TEMP_ID, PLASIYER_KODU, PLASIYER_ADI
+            ) VALUES (
+              NULL,
+              N'${mbDocType}',
+              N'FIS',
+              @fisId,
+              LEFT(@belgeNo, 60),
+              LEFT(@belgeNo, 80),
+              CASE WHEN ISNULL(@cariPersonelId, 0) = 0 THEN N'YONETICI' ELSE CAST(@cariPersonelId AS nvarchar(50)) END,
+              NULLIF(LEFT(@sipAciklama, 150), N'')
+            );
           END;
 
           UPDATE SIPARIS
@@ -2691,9 +3299,12 @@ export const erpQueries = {
 
   // 7. MOBİLDEN GELEN SAHA İADE / DEĞİŞİM FİŞİNİ ERP12'YE KAYDET
   async createReturn({ companyCode, period, returnRecord }) {
+    await this.ensureMobilBelgeTable();
+    const writeSchemas = await getErpWriteSchemas();
     erpQueries.invalidateCustomerCache();
     erpQueries.invalidateProductCache();
     const docNo = returnRecord.receiptNo || 'IAD-' + Date.now().toString().slice(-6);
+    const safeCompCode = String(companyCode || '').trim().toUpperCase().replace(/'/g, "''");
     const safeCustCode = (returnRecord.customerCode || '').replace(/'/g, "''");
     const safeReceiptNo = docNo.replace(/'/g, "''");
     const safeTempId = (returnRecord.tempId || docNo).replace(/'/g, "''");
@@ -2718,45 +3329,75 @@ export const erpQueries = {
       BEGIN TRANSACTION;
       BEGIN TRY
         DECLARE @cariId bigint;
-        SELECT TOP 1 @cariId = ID FROM CARI WHERE KOD = '${safeCustCode}';
-        IF @cariId IS NULL SELECT TOP 1 @cariId = ID FROM CARI WHERE AKTIF = 1 ORDER BY ID ASC;
+        SELECT TOP 1 @cariId = ID FROM CARI WITH(NOLOCK) WHERE KOD = '${safeCustCode}';
+        IF @cariId IS NULL SELECT TOP 1 @cariId = ID FROM CARI WITH(NOLOCK) WHERE AKTIF = 1 ORDER BY ID ASC;
 
         DECLARE @finansId bigint;
-        SELECT @finansId = ISNULL(MAX(ID), 3931620) + 1 FROM FINANS;
+        SELECT @finansId = ISNULL((
+          SELECT MAX(v) FROM (VALUES
+            (ISNULL((SELECT MAX(ID) FROM SEQUNCES WITH(NOLOCK)), 0)),
+            (ISNULL((SELECT MAX(ID) FROM FINANS WITH(NOLOCK)), 3931620)),
+            (ISNULL((SELECT MAX(ID) FROM FINANS_DETAY WITH(NOLOCK)), 3931620))
+          ) AS T(v)
+        ), 3931620) + 1;
 
         DECLARE @kasaId bigint;
-        SELECT TOP 1 @kasaId = ID FROM KASA_AD WHERE ID = 75923;
-        IF @kasaId IS NULL SELECT TOP 1 @kasaId = ID FROM KASA_AD ORDER BY ID ASC;
+        SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 AND (ID = 75923 OR UPPER(LTRIM(RTRIM(AD))) LIKE N'%MERKEZ%') ORDER BY CASE WHEN ID = 75923 THEN 0 ELSE 1 END ASC, ID ASC;
+        IF @kasaId IS NULL SELECT TOP 1 @kasaId = ID FROM KASA_AD WITH(NOLOCK) ORDER BY ID ASC;
 
         DECLARE @lokId bigint;
-        SELECT TOP 1 @lokId = ID FROM LOKASYON WHERE ID = 75919;
-        IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON ORDER BY ID ASC;
+        SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 AND (ID = 75919 OR UPPER(LTRIM(RTRIM(AD))) = N'MERKEZ') ORDER BY CASE WHEN ID = 75919 THEN 0 ELSE 1 END ASC, ID ASC;
+        IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) ORDER BY ID ASC;
 
         DECLARE @projeId bigint;
-        SELECT TOP 1 @projeId = ID FROM PROJE WHERE ID = 75916;
-        IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE ORDER BY ID ASC;
+        SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) WHERE ID = 75916;
+        IF @projeId IS NULL SELECT TOP 1 @projeId = ID FROM PROJE WITH(NOLOCK) ORDER BY ID ASC;
 
-        INSERT INTO FINANS (
-          ID, PROJE, LOKASYON, KASA_AD, BELGENO, 
-          TARIH, ISLEM_TARIHI, FIS, MOBIL_MI
-        ) VALUES (
-          @finansId, @projeId, @lokId, @kasaId, '${safeReceiptNo}', 
-          GETDATE(), GETDATE(), @finansId, 1
-        );
+        ${buildDynamicInsertValuesSql('FINANS', writeSchemas, [
+          ['ID', '@finansId'],
+          ['PROJE', '@projeId'],
+          ['LOKASYON', '@lokId'],
+          ['KASA_AD', '@kasaId'],
+          ['BELGENO', `'${safeReceiptNo}'`],
+          ['TARIH', 'GETDATE()'],
+          ['ISLEM_TARIHI', 'GETDATE()'],
+          ['FIS', '@finansId'],
+          ['MOBIL_MI', '1'],
+        ])};
+        IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @finansId)
+          INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@finansId, 'FINANS', 0);
 
         DECLARE @detId bigint;
         SET @detId = @finansId + 1;
-        INSERT INTO FINANS_DETAY (
-          ID, FINANS, FINANS_ISLEM_TURU, DOVIZ_AD, KUR, 
-          KART_BORCLU, KART_ALACAKLI, TUTAR, SECIM, 
-          ACIKLAMA, BELGENO, ISLEM_TARIHI
-        ) VALUES (
-          @detId, @finansId, 1, 1, 1.0, 
-          @kasaId, @cariId, ${safeReturnGrandTotal}, 0, 
-          '${fullNote}', '${safeReceiptNo}', GETDATE()
-        );
+        ${buildDynamicInsertValuesSql('FINANS_DETAY', writeSchemas, [
+          ['ID', '@detId'],
+          ['FINANS', '@finansId'],
+          ['FINANS_ISLEM_TURU', '1'],
+          ['DOVIZ_AD', '1'],
+          ['KUR', '1.0'],
+          ['KART_BORCLU', '@kasaId'],
+          ['KART_ALACAKLI', '@cariId'],
+          ['TUTAR', `${safeReturnGrandTotal}`],
+          ['SECIM', '0'],
+          ['ACIKLAMA', `LEFT(N'${fullNote}', 250)`],
+          ['BELGENO', `'${safeReceiptNo}'`],
+          ['ISLEM_TARIHI', 'GETDATE()'],
+        ])};
+        IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @detId)
+          INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@detId, 'FINANS_DETAY', 0);
 
-        UPDATE SEQUNCES SET ID = @detId WHERE TABLO IN ('FINANS', 'FINANS_DETAY') AND KOD_PC = 0;
+        INSERT INTO dbo.ERP12_MOBIL_BELGE (
+          FIRMA_KODU, BELGE_TIPI, ERP_TABLO, ERP_ID, BELGENO, TEMP_ID, PLASIYER_KODU, PLASIYER_ADI
+        ) VALUES (
+          NULLIF(N'${safeCompCode}', N''),
+          N'return',
+          N'FINANS',
+          @finansId,
+          LEFT(N'${safeReceiptNo}', 60),
+          NULLIF(LEFT(N'${safeTempId}', 80), N''),
+          NULL,
+          NULL
+        );
 
         COMMIT TRANSACTION;
         SELECT '${docNo}' AS docNo;
@@ -4058,14 +4699,18 @@ export const erpQueries = {
     return created;
   },
 
-  // 13. ERP12 SIPARIS VE FIS (SATIŞ FİŞİ & SATIŞ FATURASI) KAYITLARINI RAPORLAR HAVUZUNA ÇEKME
+  // 13. MOBİL PLASİYER ÜZERİNDEN OLUŞTURULAN SIPARIS VE FIS (SATIŞ FİŞİ & SATIŞ FATURASI) KAYITLARINI RAPORLAR HAVUZUNA ÇEKME
+  // (Yalnızca ERP12_MOBIL_BELGE kaydı bulunan Mobil Plasiyer belgeleri döner; ERP12 Masaüstü / B2B / e-Fatura belgeleri karışmaz)
   async getOrders() {
+    await this.ensureMobilBelgeTable();
+
     const [sipRows, sipDetRows, fisRows, fisDetRows] = await Promise.all([
       executeJsonQuery(`
         SELECT TOP 500
           CAST(S.ID AS varchar(30)) AS erpId,
           'order' AS documentType,
           LTRIM(RTRIM(ISNULL(S.BELGENO, ''))) AS docNo,
+          LTRIM(RTRIM(ISNULL(MB.tempId, ''))) AS mbTempId,
           CONVERT(varchar(23), S.SIPARIS_TARIHI, 126) AS orderDateIso,
           CONVERT(varchar(10), ISNULL(S.TERMIN_TARIHI, S.SIPARIS_TARIHI), 120) AS deliveryDate,
           CAST(S.CARI AS varchar(30)) AS customerId,
@@ -4076,11 +4721,13 @@ export const erpQueries = {
           LTRIM(RTRIM(ISNULL(CA.ADRES, ''))) AS customerAddress,
           COALESCE(
             NULLIF(CAST(CP.PERSONEL_NO AS varchar(30)), ''),
+            NULLIF(LTRIM(RTRIM(ISNULL(MB.mbRepCode, ''))), ''),
             NULLIF(CAST(CP_CARI.PERSONEL_NO AS varchar(30)), ''),
             CASE WHEN ISNULL(S.CARI_PERSONEL, 0) > 0 THEN CAST(S.CARI_PERSONEL AS varchar(30)) ELSE '' END
           ) AS salesRepCode,
           COALESCE(
             NULLIF(LTRIM(RTRIM(ISNULL(P.AD, ''))), ''),
+            NULLIF(LTRIM(RTRIM(ISNULL(MB.mbRepName, ''))), ''),
             NULLIF(LTRIM(RTRIM(ISNULL(P_CARI.AD, ''))), ''),
             ''
           ) AS salesRepName,
@@ -4092,6 +4739,16 @@ export const erpQueries = {
           CAST(ISNULL(S.FIS, 0) AS varchar(30)) AS fisId,
           LTRIM(RTRIM(ISNULL(L.AD, 'Merkez'))) AS locationName
         FROM SIPARIS S WITH(NOLOCK)
+        INNER JOIN (
+          SELECT
+            ERP_ID,
+            MAX(TEMP_ID) AS tempId,
+            MAX(PLASIYER_KODU) AS mbRepCode,
+            MAX(PLASIYER_ADI) AS mbRepName
+          FROM dbo.ERP12_MOBIL_BELGE WITH(NOLOCK)
+          WHERE ERP_TABLO = 'SIPARIS' AND BELGE_TIPI = 'order'
+          GROUP BY ERP_ID
+        ) MB ON MB.ERP_ID = S.ID
         LEFT JOIN CARI C WITH(NOLOCK) ON C.ID = S.CARI
         LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.CARI = C.ID AND CA.VARSAYILAN = 1
         LEFT JOIN CARI P WITH(NOLOCK) ON P.ID = S.CARI_PERSONEL AND P.CARI_TUR = 2
@@ -4102,7 +4759,7 @@ export const erpQueries = {
         WHERE ISNULL(S.AKTIF, 1) = 1
           AND ISNULL(S.SIPARIS_TURU, 2) = 2
         ORDER BY S.ID DESC
-      `).catch(() => []),
+      `),
       executeJsonQuery(`
         SELECT
           CAST(SD.SIPARIS AS varchar(30)) AS erpId,
@@ -4119,19 +4776,24 @@ export const erpQueries = {
           ISNULL(SD.DAHIL_TUTAR, 0) AS grandTotal
         FROM SIPARIS_DETAY SD WITH(NOLOCK)
         INNER JOIN (
-          SELECT TOP 500 ID FROM SIPARIS WITH(NOLOCK)
-          WHERE ISNULL(AKTIF, 1) = 1 AND ISNULL(SIPARIS_TURU, 2) = 2
-          ORDER BY ID DESC
+          SELECT TOP 500 S2.ID
+          FROM SIPARIS S2 WITH(NOLOCK)
+          INNER JOIN dbo.ERP12_MOBIL_BELGE MB2 WITH(NOLOCK)
+            ON MB2.ERP_TABLO = 'SIPARIS' AND MB2.BELGE_TIPI = 'order' AND MB2.ERP_ID = S2.ID
+          WHERE ISNULL(S2.AKTIF, 1) = 1 AND ISNULL(S2.SIPARIS_TURU, 2) = 2
+          GROUP BY S2.ID
+          ORDER BY S2.ID DESC
         ) S ON S.ID = SD.SIPARIS
         LEFT JOIN STOK ST WITH(NOLOCK) ON ST.ID = SD.STOK
         LEFT JOIN STOK_BIRIM SB WITH(NOLOCK) ON SB.ID = SD.STOK_BIRIM
         ORDER BY SD.ID ASC
-      `).catch(() => []),
+      `),
       executeJsonQuery(`
         SELECT TOP 500
           CAST(F.ID AS varchar(30)) AS erpId,
           CASE WHEN F.FIS_TURU = 2 THEN 'invoice' ELSE 'receipt' END AS documentType,
           LTRIM(RTRIM(ISNULL(F.BELGENO, ''))) AS docNo,
+          LTRIM(RTRIM(ISNULL(MB.tempId, ''))) AS mbTempId,
           CONVERT(varchar(23), ISNULL(F.ISLEM_TARIHI, F.FIS_TARIHI), 126) AS orderDateIso,
           CONVERT(varchar(10), ISNULL(F.FIS_TARIHI, GETDATE()), 120) AS deliveryDate,
           CAST(F.CARI AS varchar(30)) AS customerId,
@@ -4142,11 +4804,13 @@ export const erpQueries = {
           LTRIM(RTRIM(ISNULL(CA.ADRES, ''))) AS customerAddress,
           COALESCE(
             NULLIF(CAST(CP.PERSONEL_NO AS varchar(30)), ''),
+            NULLIF(LTRIM(RTRIM(ISNULL(MB.mbRepCode, ''))), ''),
             NULLIF(CAST(CP_CARI.PERSONEL_NO AS varchar(30)), ''),
             CASE WHEN ISNULL(F.CARI_PERSONEL, 0) > 0 THEN CAST(F.CARI_PERSONEL AS varchar(30)) ELSE '' END
           ) AS salesRepCode,
           COALESCE(
             NULLIF(LTRIM(RTRIM(ISNULL(P.AD, ''))), ''),
+            NULLIF(LTRIM(RTRIM(ISNULL(MB.mbRepName, ''))), ''),
             NULLIF(LTRIM(RTRIM(ISNULL(P_CARI.AD, ''))), ''),
             ''
           ) AS salesRepName,
@@ -4157,6 +4821,16 @@ export const erpQueries = {
           LTRIM(RTRIM(ISNULL(F.ACIKLAMA, ''))) AS notes,
           LTRIM(RTRIM(ISNULL(L.AD, 'Merkez'))) AS locationName
         FROM FIS F WITH(NOLOCK)
+        INNER JOIN (
+          SELECT
+            ERP_ID,
+            MAX(TEMP_ID) AS tempId,
+            MAX(PLASIYER_KODU) AS mbRepCode,
+            MAX(PLASIYER_ADI) AS mbRepName
+          FROM dbo.ERP12_MOBIL_BELGE WITH(NOLOCK)
+          WHERE ERP_TABLO = 'FIS'
+          GROUP BY ERP_ID
+        ) MB ON MB.ERP_ID = F.ID
         LEFT JOIN CARI C WITH(NOLOCK) ON C.ID = F.CARI
         LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.CARI = C.ID AND CA.VARSAYILAN = 1
         LEFT JOIN CARI P WITH(NOLOCK) ON P.ID = F.CARI_PERSONEL AND P.CARI_TUR = 2
@@ -4167,7 +4841,7 @@ export const erpQueries = {
         WHERE ISNULL(F.AKTIF, 1) = 1
           AND F.FIS_TURU IN (2, 20)
         ORDER BY F.ID DESC
-      `).catch(() => []),
+      `),
       executeJsonQuery(`
         SELECT
           CAST(FD.FIS AS varchar(30)) AS erpId,
@@ -4184,14 +4858,18 @@ export const erpQueries = {
           ISNULL(FD.DAHIL_TUTAR, 0) AS grandTotal
         FROM FIS_DETAY FD WITH(NOLOCK)
         INNER JOIN (
-          SELECT TOP 500 ID FROM FIS WITH(NOLOCK)
-          WHERE ISNULL(AKTIF, 1) = 1 AND FIS_TURU IN (2, 20)
-          ORDER BY ID DESC
+          SELECT TOP 500 F2.ID
+          FROM FIS F2 WITH(NOLOCK)
+          INNER JOIN dbo.ERP12_MOBIL_BELGE MB2 WITH(NOLOCK)
+            ON MB2.ERP_TABLO = 'FIS' AND MB2.ERP_ID = F2.ID
+          WHERE ISNULL(F2.AKTIF, 1) = 1 AND F2.FIS_TURU IN (2, 20)
+          GROUP BY F2.ID
+          ORDER BY F2.ID DESC
         ) F ON F.ID = FD.FIS
         LEFT JOIN STOK ST WITH(NOLOCK) ON ST.ID = FD.STOK
         LEFT JOIN STOK_BIRIM SB WITH(NOLOCK) ON SB.ID = FD.STOK_BIRIM
         ORDER BY FD.ID ASC
-      `).catch(() => []),
+      `),
     ]);
 
     const buildItemsMap = (detRows) => {
@@ -4238,6 +4916,7 @@ export const erpQueries = {
           ? 'receipt'
           : 'order';
       const docNo = String(row.docNo || `${fallbackPrefix}-${erpId}`).trim();
+      const mbTempId = String(row.mbTempId || '').trim();
       const rawIso = String(row.orderDateIso || '').trim();
       const orderDate = rawIso
         ? rawIso.includes('+') || rawIso.endsWith('Z')
@@ -4249,7 +4928,7 @@ export const erpQueries = {
       const isInvoiced = docType === 'invoice' || Number(row.fisId || 0) > 0;
 
       return {
-        tempId: docNo,
+        tempId: mbTempId || docNo,
         erp12DocNo: docNo,
         documentType: docType,
         customerId: String(row.customerId || ''),
@@ -4288,6 +4967,7 @@ export const erpQueries = {
 
   // 13.B. YETKİLİ KULLANICI TARAFINDAN SATIŞ FİŞİ (FIS_TURU=20) VEYA SATIŞ FATURASINI (FIS_TURU=2) GÜNCELLEME
   async updateErpDocument({ docNo, order }) {
+    const writeSchemas = await getErpWriteSchemas();
     erpQueries.invalidateCustomerCache();
     erpQueries.invalidateProductCache();
 
@@ -4458,47 +5138,94 @@ export const erpQueries = {
 
             IF @stokId_${idx} IS NOT NULL
             BEGIN
-              INSERT INTO FIS_DETAY (
-                ID, FIS, LOKASYON, STOK, STOK_CINSI, STOK_BIRIM,
-                BARKOD, KOLI_BARKODU, DOVIZ_AD, CARPAN, KAB,
-                MIKTAR_FIS, MIKTAR_BEDELSIZ, MIKTAR_GIRIS, MIKTAR_CIKIS,
-                ANLASMA_FIYAT, FIYAT, DAHIL_FIYAT, TUTAR, DAHIL_TUTAR,
-                ISKONTO, ISKONTO_HESAP, OTV_ORAN, OTV_TUTAR, KDV_TOPTAN, TEVKIF,
-                KUR, PUAN, FIYAT_FARKI, SERINO_ZORUNLU, FK_PERSONEL, SATIR,
-                YEREL_KARSI_FIYAT, BELGE_TARIHINDEKI_SON_ALIS_FIYATI, HK_MIKTAR_FIS,
-                FATRALANDIRILMIS_IRSALIYEMI, URETILENMI, FK_VERGI_MUAFIYET_KODU,
-                TOPLAM_SATIR_ISKONTOSU, TOPLAM_FIS_ISKONTOSU, TOPLAM_OTV,
-                TOPLAM_KDV_MATRAHI, TOPLAM_KDV, TOPLAM_TEVKIF, HESAPLANAN_FIYAT,
-                PRIM, FIS_DETAY_SATIR_TURU, LISTE_FIYATI, RECETE_MALIYET_ORANI, RECETE,
-                PARTINO, PARTINO_ZORUNLU, YEREL_FIYAT, FIS_TARIHI, ISLENDI,
-                ACIKLAMA, KOD, JOKER, BAGLI_SATIR, FIS_TURU, MASA,
-                AMBALAJ_BIRIM, AMBALAJ_MIKTAR, AMBALAJ_CARPAN, GTIPNO,
-                POS_PROMASYON, POS_PROMASYON_TOPLAM, FK_STOK_TEVKIF_LESTE,
-                LOKASYON_MALIYETI, MALIYET_ELLE_GIRILDI, ALT_BIRIM_MIKTARI, UTS,
-                ANLASMA_DETAY_ID, STOK_FIYAT_AD, BURUT, FIRE, FIYAT_MANUEL_GIRILDI,
-                FK_IHRACAT_KAB_CINSI, IHRACAT_KAB_NO, IHRACAT_KAB_ADET, SATICIKODU,
-                PARTI_NO_SON_KULLANMA_TARIHI, BUNDLE_DETAY, FK_GIDER_YERI, KT_BUNDLE_FIYAT, SATIR_STOPAJ_TUTAR
-              ) VALUES (
-                @detId, @fisId, @lokId, @stokId_${idx}, @stokCinsi_${idx}, @birimId_${idx},
-                @barkod_${idx}, '', @dovizId, 1, 0,
-                ${r.qty}, 0, 0, ${r.qty},
-                0, ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
-                '${r.iskonto === '0' ? '' : r.iskonto}', ${r.discNum}, 0, 0, ${r.vatRate}, 0,
-                1, 0, 0, 0, @cariPersonelId, @satirNo,
-                0, 0, '',
-                0, 0, 0,
-                ${r.satirIskontoTutar}, 0, 0,
-                ${r.kdvMatrahi}, ${r.kdvTutar}, 0, ${r.fiyat},
-                0, 0, 0, 0, 0,
-                '', 0, ${r.fiyat}, GETDATE(), 0,
-                '', @stokKod_${idx}, '', 0, CAST(@fisTuru AS nvarchar(10)), 0,
-                @birimId_${idx}, ${r.qty}, 1, '',
-                0, 0, 0,
-                0, 0, 0, '',
-                0, 0, 0, 0, 0,
-                0, 0, 0, '',
-                GETDATE(), 0, 0, 0, 0
-              );
+              ${buildDynamicInsertValuesSql('FIS_DETAY', writeSchemas, [
+                ['ID', '@detId'],
+                ['FIS', '@fisId'],
+                ['LOKASYON', '@lokId'],
+                ['STOK', `@stokId_${idx}`],
+                ['STOK_CINSI', `@stokCinsi_${idx}`],
+                ['STOK_BIRIM', `@birimId_${idx}`],
+                ['BARKOD', `@barkod_${idx}`],
+                ['KOLI_BARKODU', "''"],
+                ['DOVIZ_AD', '@dovizId'],
+                ['CARPAN', '1'],
+                ['KAB', '0'],
+                ['MIKTAR_FIS', `${r.qty}`],
+                ['MIKTAR_BEDELSIZ', '0'],
+                ['MIKTAR_GIRIS', '0'],
+                ['MIKTAR_CIKIS', `${r.qty}`],
+                ['ANLASMA_FIYAT', '0'],
+                ['FIYAT', `${r.fiyat}`],
+                ['DAHIL_FIYAT', `${r.dahilFiyat}`],
+                ['TUTAR', `${r.tutar}`],
+                ['DAHIL_TUTAR', `${r.dahilTutar}`],
+                ['ISKONTO', `'${r.iskonto === '0' ? '' : r.iskonto}'`],
+                ['ISKONTO_HESAP', `${r.discNum}`],
+                ['OTV_ORAN', '0'],
+                ['OTV_TUTAR', '0'],
+                ['KDV_TOPTAN', `${r.vatRate}`],
+                ['TEVKIF', '0'],
+                ['KUR', '1'],
+                ['PUAN', '0'],
+                ['FIYAT_FARKI', '0'],
+                ['SERINO_ZORUNLU', '0'],
+                ['FK_PERSONEL', '@cariPersonelId'],
+                ['SATIR', '@satirNo'],
+                ['YEREL_KARSI_FIYAT', '0'],
+                ['BELGE_TARIHINDEKI_SON_ALIS_FIYATI', '0'],
+                ['HK_MIKTAR_FIS', "''"],
+                ['FATRALANDIRILMIS_IRSALIYEMI', '0'],
+                ['URETILENMI', '0'],
+                ['FK_VERGI_MUAFIYET_KODU', '0'],
+                ['TOPLAM_SATIR_ISKONTOSU', `${r.satirIskontoTutar}`],
+                ['TOPLAM_FIS_ISKONTOSU', '0'],
+                ['TOPLAM_OTV', '0'],
+                ['TOPLAM_KDV_MATRAHI', `${r.kdvMatrahi}`],
+                ['TOPLAM_KDV', `${r.kdvTutar}`],
+                ['TOPLAM_TEVKIF', '0'],
+                ['HESAPLANAN_FIYAT', `${r.fiyat}`],
+                ['PRIM', '0'],
+                ['FIS_DETAY_SATIR_TURU', '0'],
+                ['LISTE_FIYATI', '0'],
+                ['RECETE_MALIYET_ORANI', '0'],
+                ['RECETE', '0'],
+                ['PARTINO', "''"],
+                ['PARTINO_ZORUNLU', '0'],
+                ['YEREL_FIYAT', `${r.fiyat}`],
+                ['FIS_TARIHI', 'GETDATE()'],
+                ['ISLENDI', '0'],
+                ['ACIKLAMA', "''"],
+                ['KOD', `@stokKod_${idx}`],
+                ['JOKER', "''"],
+                ['BAGLI_SATIR', '0'],
+                ['FIS_TURU', 'CAST(@fisTuru AS nvarchar(10))'],
+                ['MASA', '0'],
+                ['AMBALAJ_BIRIM', `@birimId_${idx}`],
+                ['AMBALAJ_MIKTAR', `${r.qty}`],
+                ['AMBALAJ_CARPAN', '1'],
+                ['GTIPNO', "''"],
+                ['POS_PROMASYON', '0'],
+                ['POS_PROMASYON_TOPLAM', '0'],
+                ['FK_STOK_TEVKIF_LESTE', '0'],
+                ['LOKASYON_MALIYETI', '0'],
+                ['MALIYET_ELLE_GIRILDI', '0'],
+                ['ALT_BIRIM_MIKTARI', '0'],
+                ['UTS', "''"],
+                ['ANLASMA_DETAY_ID', '0'],
+                ['STOK_FIYAT_AD', '0'],
+                ['BURUT', '0'],
+                ['FIRE', '0'],
+                ['FIYAT_MANUEL_GIRILDI', '0'],
+                ['FK_IHRACAT_KAB_CINSI', '0'],
+                ['IHRACAT_KAB_NO', '0'],
+                ['IHRACAT_KAB_ADET', '0'],
+                ['SATICIKODU', "''"],
+                ['PARTI_NO_SON_KULLANMA_TARIHI', 'GETDATE()'],
+                ['BUNDLE_DETAY', '0'],
+                ['FK_GIDER_YERI', '0'],
+                ['KT_BUNDLE_FIYAT', '0'],
+                ['SATIR_STOPAJ_TUTAR', '0'],
+              ])};
               IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @detId)
                 INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@detId, 'FIS_DETAY', 0);
             END;
@@ -4663,205 +5390,80 @@ export const erpQueries = {
     return { success: true };
   },
 
+  // Yalnızca Mobil Plasiyer üzerinden oluşturulan teklifleri (ERP12_MOBIL_TEKLIF) döndürür
+  // ve henüz ERP12 SIPARIS (SIPARIS_TURU=3) tablosuna düşmemiş olanları otomatik olarak ERP12'ye yazar.
+  // ERP12 Masaüstü içinden açılmış harici teklifler Mobil Plasiyer'e çekilmez.
   async getQuotes(companyCode = '') {
-    try {
-      await this.ensureQuoteTables();
-      const escCode = String(companyCode || '').replace(/'/g, "''").trim().toUpperCase();
-      const whereClause = escCode && escCode !== '01' ? `AND UPPER(FIRMA_KODU) = N'${escCode}'` : '';
+    await this.ensureQuoteTables();
+    const escCode = String(companyCode || '').replace(/'/g, "''").trim().toUpperCase();
+    const whereClause = escCode && escCode !== '01' ? `AND UPPER(FIRMA_KODU) = N'${escCode}'` : '';
 
-      const [mobilRows, erpHeaderRows, erpDetailRows] = await Promise.all([
-        executeJsonQuery(`
-          SELECT TOP 300 VERI_JSON AS jsonStr
-          FROM dbo.ERP12_MOBIL_TEKLIF WITH(NOLOCK)
-          WHERE AKTIF = 1 ${whereClause}
-          ORDER BY GUNCELLEME_TARIHI DESC, ID DESC
-        `).catch(() => []),
-        executeJsonQuery(`
-          SELECT TOP 200
-            CAST(S.ID AS varchar(30)) AS erpSipId,
-            LTRIM(RTRIM(ISNULL(S.BELGENO, ''))) AS docNo,
-            CONVERT(varchar(10), ISNULL(S.SIPARIS_TARIHI, GETDATE()), 120) AS quoteDate,
-            CONVERT(varchar(10), ISNULL(S.TERMIN_TARIHI, S.SIPARIS_TARIHI), 120) AS validityDate,
-            CONVERT(varchar(23), ISNULL(S.ISLEM_TARIHI, S.SIPARIS_TARIHI), 126) AS createdAtIso,
-            LTRIM(RTRIM(ISNULL(DV.AD, 'TRY'))) AS currencyCode,
-            CAST(S.CARI AS varchar(30)) AS customerId,
-            LTRIM(RTRIM(ISNULL(C.KOD, ''))) AS customerCode,
-            LTRIM(RTRIM(ISNULL(C.AD, ''))) AS customerName,
-            LTRIM(RTRIM(ISNULL(C.TELEFON1, ''))) AS customerPhone,
-            LTRIM(RTRIM(ISNULL(C.VERGI_DAIRESI, ''))) AS customerTaxOffice,
-            LTRIM(RTRIM(ISNULL(C.VERGI_NUMARASI, ISNULL(C.KIMLIK_NO, '')))) AS customerTaxNumber,
-            LTRIM(RTRIM(ISNULL(CA.ADRES, ''))) AS customerAddress,
-            COALESCE(
-              NULLIF(CAST(CP.PERSONEL_NO AS varchar(30)), ''),
-              NULLIF(CAST(CP_CARI.PERSONEL_NO AS varchar(30)), ''),
-              CASE WHEN ISNULL(S.CARI_PERSONEL, 0) > 0 THEN CAST(S.CARI_PERSONEL AS varchar(30)) ELSE '' END
-            ) AS salesRepCode,
-            COALESCE(
-              NULLIF(LTRIM(RTRIM(ISNULL(P.AD, ''))), ''),
-              NULLIF(LTRIM(RTRIM(ISNULL(P_CARI.AD, ''))), ''),
-              ''
-            ) AS salesRepName,
-            ISNULL(S.SATIR_TOPLAM, 0) AS subtotal,
-            ISNULL(S.SATIR_ISKONTO_TOPLAM, 0) AS totalDiscount,
-            ISNULL(S.KDV_TOPLAM, 0) AS totalVat,
-            ISNULL(S.GENELTOPLAM, 0) AS grandTotal,
-            LTRIM(RTRIM(ISNULL(S.ACIKLAMA, ''))) AS notes
-          FROM SIPARIS S WITH(NOLOCK)
-          LEFT JOIN CARI C WITH(NOLOCK) ON C.ID = S.CARI
-          LEFT JOIN CARI_ADRES CA WITH(NOLOCK) ON CA.CARI = C.ID AND CA.VARSAYILAN = 1
-          LEFT JOIN DOVIZ_AD DV WITH(NOLOCK) ON DV.ID = S.DOVIZ_AD
-          LEFT JOIN CARI P WITH(NOLOCK) ON P.ID = S.CARI_PERSONEL AND P.CARI_TUR = 2
-          LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = S.CARI_PERSONEL
-          LEFT JOIN CARI P_CARI WITH(NOLOCK) ON P_CARI.ID = C.TEMSILCI AND P_CARI.CARI_TUR = 2
-          LEFT JOIN CARI_PERSONEL CP_CARI WITH(NOLOCK) ON CP_CARI.CARI = C.TEMSILCI
-          WHERE ISNULL(S.AKTIF, 1) = 1 AND S.SIPARIS_TURU = 3
-          ORDER BY S.ID DESC
-        `).catch(() => []),
-        executeJsonQuery(`
-          SELECT
-            CAST(SD.SIPARIS AS varchar(30)) AS erpSipId,
-            CAST(SD.ID AS varchar(30)) AS detId,
-            CAST(SD.STOK AS varchar(30)) AS productId,
-            LTRIM(RTRIM(ISNULL(SD.KOD, ISNULL(ST.KOD, '')))) AS productCode,
-            LTRIM(RTRIM(ISNULL(ST.AD, ISNULL(SD.KOD, 'Ürün')))) AS productName,
-            LTRIM(RTRIM(ISNULL(SD.ACIKLAMA, ''))) AS description,
-            LTRIM(RTRIM(ISNULL(SB.AD, 'Adet'))) AS unit,
-            ISNULL(SD.MIKTAR_FIS, 1) AS quantity,
-            ISNULL(SD.FIYAT, 0) AS unitPriceExclVat,
-            ISNULL(SD.DAHIL_FIYAT, 0) AS unitPriceInclVat,
-            ISNULL(SD.ISKONTO_HESAP, 0) AS discountPercent,
-            ISNULL(SD.KDV_TOPTAN, 20) AS vatRate,
-            ISNULL(SD.TOPLAM_KDV_MATRAHI, ISNULL(SD.TUTAR, 0)) AS lineSubtotalExclVat,
-            ISNULL(SD.TOPLAM_KDV, 0) AS lineVatAmount,
-            ISNULL(SD.DAHIL_TUTAR, 0) AS lineTotalInclVat
-          FROM SIPARIS_DETAY SD WITH(NOLOCK)
-          INNER JOIN (
-            SELECT TOP 200 ID FROM SIPARIS WITH(NOLOCK)
-            WHERE ISNULL(AKTIF, 1) = 1 AND SIPARIS_TURU = 3
-            ORDER BY ID DESC
-          ) S ON S.ID = SD.SIPARIS
-          LEFT JOIN STOK ST WITH(NOLOCK) ON ST.ID = SD.STOK
-          LEFT JOIN STOK_BIRIM SB WITH(NOLOCK) ON SB.ID = SD.STOK_BIRIM
-          ORDER BY SD.ID ASC
-        `).catch(() => []),
-      ]);
+    const [mobilRows, erpHeaderRows] = await Promise.all([
+      executeJsonQuery(`
+        SELECT TOP 300 VERI_JSON AS jsonStr
+        FROM dbo.ERP12_MOBIL_TEKLIF WITH(NOLOCK)
+        WHERE AKTIF = 1 ${whereClause}
+        ORDER BY GUNCELLEME_TARIHI DESC, ID DESC
+      `),
+      executeJsonQuery(`
+        SELECT
+          CAST(S.ID AS varchar(30)) AS erpSipId,
+          LTRIM(RTRIM(ISNULL(S.BELGENO, ''))) AS docNo
+        FROM SIPARIS S WITH(NOLOCK)
+        WHERE ISNULL(S.AKTIF, 1) = 1 AND S.SIPARIS_TURU = 3
+      `).catch(() => []),
+    ]);
 
-      const erpByDocNo = new Map();
-      for (const eh of erpHeaderRows || []) {
-        const key = String(eh.docNo || eh.erpSipId || '').trim().toUpperCase();
-        if (key) erpByDocNo.set(key, eh);
+    const erpByDocNo = new Map();
+    for (const eh of erpHeaderRows || []) {
+      const key = String(eh.docNo || eh.erpSipId || '').trim().toUpperCase();
+      if (key) erpByDocNo.set(key, eh);
+    }
+
+    const parsed = [];
+    const missingInErp = [];
+
+    for (const r of mobilRows || []) {
+      try {
+        const obj = JSON.parse(String(r.jsonStr || '{}'));
+        if (obj && obj.quoteNo) {
+          const qKey = String(obj.quoteNo).trim().toUpperCase();
+          const matchedErp = erpByDocNo.get(qKey);
+          if (matchedErp) {
+            obj.syncStatus = 'synced';
+            obj.erpDocNo = matchedErp.docNo || obj.quoteNo;
+          } else {
+            missingInErp.push(obj);
+          }
+          parsed.push(obj);
+        }
+      } catch {
+        // ignore malformed row
       }
+    }
 
-      const parsed = [];
-      const seenDocNos = new Set();
-      const missingInErp = [];
-
-      for (const r of mobilRows || []) {
+    // Önceden sadece mobil tabloya yazılmış ama henüz SIPARIS (SIPARIS_TURU=3) tablosuna düşmemiş teklifleri otomatik ERP12'ye işle
+    if (missingInErp.length > 0) {
+      for (const mq of missingInErp.slice(0, 15)) {
         try {
-          const obj = JSON.parse(String(r.jsonStr || '{}'));
-          if (obj && obj.quoteNo) {
-            const qKey = String(obj.quoteNo).trim().toUpperCase();
-            seenDocNos.add(qKey);
-            const matchedErp = erpByDocNo.get(qKey);
-            if (matchedErp) {
-              obj.syncStatus = 'synced';
-              obj.erpDocNo = matchedErp.docNo || obj.quoteNo;
-            } else {
-              missingInErp.push(obj);
-            }
-            parsed.push(obj);
+          const upRes = await this.upsertQuote(mq);
+          if (upRes?.erpDocNo) {
+            mq.syncStatus = 'synced';
+            mq.erpDocNo = upRes.erpDocNo;
           }
         } catch {
-          // ignore malformed row
+          // ignore backfill error
         }
       }
-
-      // Önceden sadece mobil tabloya yazılmış ama henüz SIPARIS (SIPARIS_TURU=3) tablosuna düşmemiş teklifleri otomatik ERP12'ye işle
-      if (missingInErp.length > 0) {
-        for (const mq of missingInErp.slice(0, 15)) {
-          try {
-            const upRes = await this.upsertQuote(mq);
-            if (upRes?.erpDocNo) {
-              mq.syncStatus = 'synced';
-              mq.erpDocNo = upRes.erpDocNo;
-            }
-          } catch {
-            // ignore backfill error
-          }
-        }
-      }
-
-      // Doğrudan ERP12 Masaüstü içinden girilmiş "Verilen teklif" (SIPARIS_TURU=3) belgelerini de listeye dahil et
-      const detsBySipId = new Map();
-      for (const d of erpDetailRows || []) {
-        const sid = String(d.erpSipId || '');
-        if (!detsBySipId.has(sid)) detsBySipId.set(sid, []);
-        detsBySipId.get(sid).push({
-          id: `erp-qd-${d.detId}`,
-          productId: String(d.productId || ''),
-          productCode: String(d.productCode || ''),
-          productName: String(d.productName || 'Ürün'),
-          description: d.description ? String(d.description) : undefined,
-          quantity: Number(d.quantity || 1),
-          unit: String(d.unit || 'Adet'),
-          unitPriceExclVat: Number(d.unitPriceExclVat || 0),
-          unitPriceInclVat: Number(d.unitPriceInclVat || 0),
-          discountPercent: Number(d.discountPercent || 0),
-          vatRate: Number(d.vatRate ?? 20),
-          lineSubtotalExclVat: Number(d.lineSubtotalExclVat || 0),
-          lineVatAmount: Number(d.lineVatAmount || 0),
-          lineTotalInclVat: Number(d.lineTotalInclVat || 0),
-        });
-      }
-
-      for (const eh of erpHeaderRows || []) {
-        const docNo = String(eh.docNo || `TKL-ERP-${eh.erpSipId}`).trim();
-        const key = docNo.toUpperCase();
-        if (seenDocNos.has(key)) continue;
-        seenDocNos.add(key);
-
-        const curRaw = String(eh.currencyCode || 'TRY').toUpperCase();
-        const currency = curRaw === 'USD' ? 'USD' : curRaw === 'EUR' ? 'EUR' : 'TRY';
-        const taxParts = [eh.customerTaxOffice, eh.customerTaxNumber].filter(Boolean);
-
-        parsed.push({
-          quoteNo: docNo,
-          companyCode: escCode || '01',
-          designMode: 'priced',
-          title: eh.notes || '',
-          quoteDate: String(eh.quoteDate || new Date().toISOString().slice(0, 10)),
-          validityDate: eh.validityDate ? String(eh.validityDate) : undefined,
-          currency,
-          showVat: true,
-          customerId: eh.customerId ? String(eh.customerId) : undefined,
-          customerCode: eh.customerCode || undefined,
-          customerName: eh.customerName || 'MÜŞTERİ',
-          customerPhone: eh.customerPhone || undefined,
-          customerAddress: eh.customerAddress || undefined,
-          customerTaxInfo: taxParts.length > 0 ? taxParts.join(' - ') : undefined,
-          salesRepCode: eh.salesRepCode || '',
-          preparedBy: eh.salesRepName || '',
-          items: detsBySipId.get(String(eh.erpSipId)) || [],
-          subtotal: Number(Number(eh.subtotal || 0).toFixed(2)),
-          totalDiscount: Number(Number(eh.totalDiscount || 0).toFixed(2)),
-          totalVat: Number(Number(eh.totalVat || 0).toFixed(2)),
-          grandTotal: Number(Number(eh.grandTotal || 0).toFixed(2)),
-          clauses: [],
-          syncStatus: 'synced',
-          erpDocNo: docNo,
-          createdAt: eh.createdAtIso ? new Date(eh.createdAtIso).toISOString() : new Date().toISOString(),
-          updatedAt: eh.createdAtIso ? new Date(eh.createdAtIso).toISOString() : new Date().toISOString(),
-        });
-      }
-
-      return parsed;
-    } catch {
-      return [];
     }
+
+    return parsed;
   },
 
   async upsertQuote(quote) {
     await this.ensureQuoteTables();
+    await this.ensureMobilBelgeTable();
+    const writeSchemas = await getErpWriteSchemas();
     erpQueries.invalidateCustomerCache();
 
     const esc = (v) => String(v ?? '').replace(/[\0']/g, (m) => (m === "'" ? "''" : '')).trim();
@@ -4968,7 +5570,9 @@ export const erpQueries = {
           SELECT TOP 1 @cariAdresId = ID FROM CARI_ADRES WITH(NOLOCK) WHERE CARI = @cariId ORDER BY ID ASC;
 
           DECLARE @lokId bigint;
-          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ID = 75919;
+          SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK)
+          WHERE ISNULL(AKTIF, 1) = 1 AND (ID = 75919 OR UPPER(LTRIM(RTRIM(AD))) = N'MERKEZ')
+          ORDER BY CASE WHEN ID = 75919 THEN 0 ELSE 1 END ASC, ID ASC;
           IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
           IF @lokId IS NULL SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK) ORDER BY ID ASC;
 
@@ -5082,29 +5686,55 @@ export const erpQueries = {
               ) AS T(v)
             ), 3893110) + 1;
 
-            INSERT INTO SIPARIS (
-              ID, SIPARIS_TURU, LOKASYON, CARI, CARI_ADRES, GONDERIM_ADRESI, PROJE,
-              BELGENO, SIPARIS_TARIHI, TERMIN_TARIHI, ISLEM_TARIHI, VADE_TARIHI,
-              DOVIZ_AD, DOVIZ_KUR, CARI_PERSONEL,
-              SATIR_TOPLAM, SATIR_ISKONTO_TOPLAM, SIPARIS_ISKONTO_ORAN, SIPARIS_ISKONTO_TOPLAM,
-              YUVARLAMA, KDV_TOPLAM, OTV_TOPLAM, TEFKIFAT_TOPLAM, GENELTOPLAM,
-              ACIKLAMA, FIS, AKTIF, MOBIL_MI, ONAYLI, VADE_SECENEKLERI,
-              SIPARIS_OZEL_KOD_1, SIPARIS_OZEL_KOD_2, SIPARIS_OZEL_KOD_3, SIPARIS_OZEL_KOD_4, SIPARIS_OZEL_KOD_5,
-              BELGE_YETKILISI, YAZILDI, EMAIL_GONDERILDI, NAKLIYE_ODEME_TIPI, SEVK_SEKLI,
-              KARSI_SIPARIS_NO, ARTTIRIM, DOVIZ_KUR_SECIMI, FIS_ODEME_TIPI_ISKONTOLARI,
-              IHRACAT_GONDERIM_SEKLI, IHRACAT_TESLIM_SEKLI, FIS_ALT_TIPI
-            ) VALUES (
-              @sipId, 3, @lokId, @cariId, @cariAdresId, @cariAdresId, @projeId,
-              LEFT(N'${qNo}', 50), @sipTarihi, @terminTarihi, GETDATE(), @terminTarihi,
-              @dovizId, 1, ISNULL(@cariPersonelId, 0),
-              ${subtotalNum}, ${totalDiscountNum}, '0', 0,
-              0, ${totalVatNum}, 0, 0, ${grandTotalNum},
-              LEFT(@noteParts, 100), 0, 1, 1, 1, 17,
-              0, 0, 0, 0, 0,
-              0, 0, 0, 0, 0,
-              '', 0, 2, 1,
-              0, 0, 1
-            );
+            ${buildDynamicInsertValuesSql('SIPARIS', writeSchemas, [
+              ['ID', '@sipId'],
+              ['SIPARIS_TURU', '3'],
+              ['LOKASYON', '@lokId'],
+              ['CARI', '@cariId'],
+              ['CARI_ADRES', '@cariAdresId'],
+              ['GONDERIM_ADRESI', '@cariAdresId'],
+              ['PROJE', '@projeId'],
+              ['BELGENO', `LEFT(N'${qNo}', 50)`],
+              ['SIPARIS_TARIHI', '@sipTarihi'],
+              ['TERMIN_TARIHI', '@terminTarihi'],
+              ['ISLEM_TARIHI', 'GETDATE()'],
+              ['VADE_TARIHI', '@terminTarihi'],
+              ['DOVIZ_AD', '@dovizId'],
+              ['DOVIZ_KUR', '1'],
+              ['CARI_PERSONEL', 'ISNULL(@cariPersonelId, 0)'],
+              ['SATIR_TOPLAM', `${subtotalNum}`],
+              ['SATIR_ISKONTO_TOPLAM', `${totalDiscountNum}`],
+              ['SIPARIS_ISKONTO_ORAN', "'0'"],
+              ['SIPARIS_ISKONTO_TOPLAM', '0'],
+              ['YUVARLAMA', '0'],
+              ['KDV_TOPLAM', `${totalVatNum}`],
+              ['OTV_TOPLAM', '0'],
+              ['TEFKIFAT_TOPLAM', '0'],
+              ['GENELTOPLAM', `${grandTotalNum}`],
+              ['ACIKLAMA', 'LEFT(@noteParts, 100)'],
+              ['FIS', '0'],
+              ['AKTIF', '1'],
+              ['MOBIL_MI', '1'],
+              ['ONAYLI', '1'],
+              ['VADE_SECENEKLERI', '17'],
+              ['SIPARIS_OZEL_KOD_1', '0'],
+              ['SIPARIS_OZEL_KOD_2', '0'],
+              ['SIPARIS_OZEL_KOD_3', '0'],
+              ['SIPARIS_OZEL_KOD_4', '0'],
+              ['SIPARIS_OZEL_KOD_5', '0'],
+              ['BELGE_YETKILISI', '0'],
+              ['YAZILDI', '0'],
+              ['EMAIL_GONDERILDI', '0'],
+              ['NAKLIYE_ODEME_TIPI', '0'],
+              ['SEVK_SEKLI', '0'],
+              ['KARSI_SIPARIS_NO', "''"],
+              ['ARTTIRIM', '0'],
+              ['DOVIZ_KUR_SECIMI', '2'],
+              ['FIS_ODEME_TIPI_ISKONTOLARI', '1'],
+              ['IHRACAT_GONDERIM_SEKLI', '0'],
+              ['IHRACAT_TESLIM_SEKLI', '0'],
+              ['FIS_ALT_TIPI', '1'],
+            ])};
 
             IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @sipId)
               INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@sipId, 'SIPARIS', 0);
@@ -5122,6 +5752,50 @@ export const erpQueries = {
 
           ${computedItems
             .map((r, idx) => {
+              const quoteDetInsertSql = buildDynamicInsertValuesSql('SIPARIS_DETAY', writeSchemas, [
+                ['ID', '@detBaseId'],
+                ['SIPARIS', '@sipId'],
+                ['LOKASYON', '@lokId'],
+                ['STOK', `@stokId_${idx}`],
+                ['STOK_CINSI', `@stokCinsi_${idx}`],
+                ['STOK_BIRIM', `@birimId_${idx}`],
+                ['BARKOD', `LEFT(@barkod_${idx}, 60)`],
+                ['KOLI_BARKODU', "''"],
+                ['KOD', `LEFT(@stokKod_${idx}, 60)`],
+                ['DOVIZ_AD', '@dovizId'],
+                ['KUR', '1'],
+                ['CARPAN', '1'],
+                ['KAB', '0'],
+                ['MIKTAR_FIS', `${r.qty}`],
+                ['MIKTAR_BEDELSIZ', '0'],
+                ['ANLASMA_FIYAT', '0'],
+                ['FIYAT', `${r.fiyat}`],
+                ['DAHIL_FIYAT', `${r.dahilFiyat}`],
+                ['TUTAR', `${r.tutar}`],
+                ['DAHIL_TUTAR', `${r.dahilTutar}`],
+                ['ISKONTO', `'${r.iskonto === '0' ? '' : r.iskonto}'`],
+                ['ISKONTO_HESAP', `${r.discNum}`],
+                ['OTV_ORAN', '0'],
+                ['OTV_TUTAR', '0'],
+                ['KDV_TOPTAN', `${r.vatRate}`],
+                ['TEVKIF', '0'],
+                ['FIYAT_FARKI', '0'],
+                ['SERINO_ZORUNLU', '0'],
+                ['TOPLAM_SATIR_ISKONTOSU', `${r.satirIskontoTutar}`],
+                ['TOPLAM_FIS_ISKONTOSU', '0'],
+                ['TOPLAM_OTV', '0'],
+                ['TOPLAM_KDV_MATRAHI', `${r.kdvMatrahi}`],
+                ['TOPLAM_KDV', `${r.kdvTutar}`],
+                ['TOPLAM_TEVKIF', '0'],
+                ['HESAPLANAN_FIYAT', `${r.fiyat}`],
+                ['YEREL_FIYAT', `${r.fiyat}`],
+                ['ACIKLAMA', `N'${r.sDesc}'`],
+                ['FK_PERSONEL', 'ISNULL(@cariPersonelId, 0)'],
+                ['AMBALAJ_BIRIM', `@birimId_${idx}`],
+                ['AMBALAJ_MIKTAR', `${r.qty}`],
+                ['AMBALAJ_CARPAN', '1'],
+                ['ALT_BIRIM_MIKTARI', '1'],
+              ]);
               return `
             SET @detBaseId = @detBaseId + 1;
             DECLARE @stokId_${idx} bigint = NULL;
@@ -5180,27 +5854,7 @@ export const erpQueries = {
 
             IF @stokId_${idx} IS NOT NULL
             BEGIN
-              INSERT INTO SIPARIS_DETAY (
-                ID, SIPARIS, LOKASYON, STOK, STOK_CINSI, STOK_BIRIM,
-                BARKOD, KOLI_BARKODU, KOD, DOVIZ_AD, KUR, CARPAN, KAB,
-                MIKTAR_FIS, MIKTAR_BEDELSIZ, ANLASMA_FIYAT,
-                FIYAT, DAHIL_FIYAT, TUTAR, DAHIL_TUTAR,
-                ISKONTO, ISKONTO_HESAP, OTV_ORAN, OTV_TUTAR, KDV_TOPTAN, TEVKIF,
-                FIYAT_FARKI, SERINO_ZORUNLU,
-                TOPLAM_SATIR_ISKONTOSU, TOPLAM_FIS_ISKONTOSU, TOPLAM_OTV,
-                TOPLAM_KDV_MATRAHI, TOPLAM_KDV, TOPLAM_TEVKIF, HESAPLANAN_FIYAT,
-                YEREL_FIYAT, ACIKLAMA, FK_PERSONEL, AMBALAJ_BIRIM, AMBALAJ_MIKTAR, AMBALAJ_CARPAN, ALT_BIRIM_MIKTARI
-              ) VALUES (
-                @detBaseId, @sipId, @lokId, @stokId_${idx}, @stokCinsi_${idx}, @birimId_${idx},
-                LEFT(@barkod_${idx}, 60), '', LEFT(@stokKod_${idx}, 60), @dovizId, 1, 1, 0,
-                ${r.qty}, 0, 0,
-                ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
-                '${r.iskonto === '0' ? '' : r.iskonto}', ${r.discNum}, 0, 0, ${r.vatRate}, 0,
-                0, 0,
-                ${r.satirIskontoTutar}, 0, 0,
-                ${r.kdvMatrahi}, ${r.kdvTutar}, 0, ${r.fiyat},
-                ${r.fiyat}, N'${r.sDesc}', ISNULL(@cariPersonelId, 0), @birimId_${idx}, ${r.qty}, 1, 1
-              );
+              ${quoteDetInsertSql};
               IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @detBaseId)
                 INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@detBaseId, 'SIPARIS_DETAY', 0);
             END;
@@ -5224,6 +5878,22 @@ export const erpQueries = {
 
             INSERT INTO SEQUNCES_DEGISIKLIK (KOD_PC, SEQUNCES, KULLANICI, ISLEM, TARIH, TABLO)
             VALUES (@aktifTklKodPc, @sipId, @aktifTklKullanici, @islemTuru, GETDATE(), 'SIPARIS');
+          END;
+
+          IF NOT EXISTS (SELECT 1 FROM dbo.ERP12_MOBIL_BELGE WHERE ERP_TABLO = N'SIPARIS' AND ERP_ID = @sipId)
+          BEGIN
+            INSERT INTO dbo.ERP12_MOBIL_BELGE (
+              FIRMA_KODU, BELGE_TIPI, ERP_TABLO, ERP_ID, BELGENO, TEMP_ID, PLASIYER_KODU, PLASIYER_ADI
+            ) VALUES (
+              NULLIF(N'${cCode}', N''),
+              N'quote',
+              N'SIPARIS',
+              @sipId,
+              LEFT(N'${qNo}', 60),
+              LEFT(N'${qNo}', 80),
+              NULLIF(LEFT(N'${repCode}', 50), N''),
+              NULLIF(LEFT(N'${preparedBy}', 150), N'')
+            );
           END;
 
           COMMIT TRANSACTION;

@@ -38,13 +38,13 @@ export const syncService = {
         apiService.fetchCustomers(config, salesRepCode),
         apiService.fetchProducts(config, true),
         apiService.fetchCompanyInfo(config).catch(() => null),
-        apiService.fetchOrders(config).catch(() => []),
+        apiService.fetchOrdersAuthoritative(config).catch(() => null),
         apiService.fetchErpRoutes(config, true).catch(() => []),
         apiService.fetchCustomerAgreements(config, true).catch(() => []),
       ]);
 
-      // ERP12'deki siparişleri yerel sipariş havuzuna (db.orders) eşitle
-      if (Array.isArray(remoteOrders) && remoteOrders.length > 0) {
+      // Mobil Plasiyer üzerinden oluşturulan belgeleri yerel sipariş havuzuna (db.orders) eşitle (boş dizi gelse bile eski harici ERP12 kayıtlarını temizle)
+      if (Array.isArray(remoteOrders)) {
         await this.mergeRemoteOrdersIntoDb(remoteOrders);
       }
 
@@ -146,7 +146,7 @@ export const syncService = {
   },
 
   async mergeRemoteOrdersIntoDb(remoteOrders: any[]): Promise<void> {
-    if (!Array.isArray(remoteOrders) || remoteOrders.length === 0) return;
+    if (!Array.isArray(remoteOrders)) return;
     await db.transaction('rw', db.orders, async () => {
       const localOrders = await db.orders.toArray();
       const remoteDocSet = new Set<string>();
@@ -209,8 +209,8 @@ export const syncService = {
   async pullOrdersFromERP(config: ServerConfig): Promise<void> {
     if (isDemoMode(config)) return;
     try {
-      const remoteOrders = await apiService.fetchOrders(config);
-      if (Array.isArray(remoteOrders) && remoteOrders.length > 0) {
+      const remoteOrders = await apiService.fetchOrdersAuthoritative(config);
+      if (Array.isArray(remoteOrders)) {
         await this.mergeRemoteOrdersIntoDb(remoteOrders);
       }
     } catch {

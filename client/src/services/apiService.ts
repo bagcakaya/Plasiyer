@@ -911,10 +911,10 @@ export const apiService = {
     return data.location as ErpLocation;
   },
 
-  // ERP12'deki Siparişleri (SIPARIS + SIPARIS_DETAY) Çek
-  async fetchOrders(config: ServerConfig): Promise<Order[]> {
+  // Mobil Plasiyer üzerinden oluşturulan Sipariş / Fiş / Fatura kayıtlarını çek (Yetkili sunucu yanıtı; ağ hatasında null döner)
+  async fetchOrdersAuthoritative(config: ServerConfig): Promise<Order[] | null> {
     if (isDemoMode(config)) {
-      return [];
+      return null;
     }
     try {
       const baseUrl = await resolveApiBaseUrlAsync(config);
@@ -934,12 +934,17 @@ export const apiService = {
           headers: reqHeaders,
         }).catch(() => null);
       }
-      if (!response || !response.ok) return [];
+      if (!response || !response.ok) return null;
       const data = await response.json();
-      return Array.isArray(data?.orders) ? (data.orders as Order[]) : [];
+      return Array.isArray(data?.orders) ? (data.orders as Order[]) : null;
     } catch {
-      return [];
+      return null;
     }
+  },
+
+  async fetchOrders(config: ServerConfig): Promise<Order[]> {
+    const res = await this.fetchOrdersAuthoritative(config);
+    return Array.isArray(res) ? res : [];
   },
 
   // ERP12'deki Aktif Bankalar ve POS Kartları (BANKA + BANKA_POS) Listesini Çek
@@ -1013,10 +1018,15 @@ export const apiService = {
         totalVat: order.totalVat,
         grandTotal: order.grandTotal,
         items: order.items.map(item => ({
+          productId: item.productId,
           productCode: item.productCode,
           quantity: item.quantity,
           unitPrice: item.unitPrice,
           discountPercent: item.discountPercent,
+          discountFormula: item.discountFormula,
+          isGift: item.isGift,
+          agreementPriceExclVat: item.agreementPriceExclVat,
+          agreementDetailId: item.agreementDetailId,
           vatRate: item.vatRate,
           netTotal: item.totalAmount,
           grandTotal: item.grandTotal

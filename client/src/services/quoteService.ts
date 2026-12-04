@@ -275,14 +275,37 @@ export const quoteService = {
       );
       if (!res.ok) return;
       const data = await res.json();
-      if (!Array.isArray(data?.quotes) || data.quotes.length === 0) return;
+      if (!Array.isArray(data?.quotes)) return;
 
       await db.transaction('rw', db.quotes, async () => {
         const localAll = await db.quotes.toArray();
+        const remoteKeys = new Set<string>();
+        for (const rem of data.quotes as QuoteRecord[]) {
+          if (!rem?.quoteNo) continue;
+          remoteKeys.add(`${(rem.companyCode || companyCode).toUpperCase()}::${rem.quoteNo.toUpperCase()}`);
+        }
+
+        // ERP12 Masaüstü'nden daha önce çekilmiş veya silinmiş eski senkronize teklifleri yerel önbellekten temizle
+        const staleIds: number[] = [];
         const byNo = new Map<string, QuoteRecord>();
         for (const lq of localAll) {
-          byNo.set(`${(lq.companyCode || '').toUpperCase()}::${lq.quoteNo.toUpperCase()}`, lq);
+          const lComp = (lq.companyCode || companyCode).toUpperCase();
+          const k = `${lComp}::${lq.quoteNo.toUpperCase()}`;
+          if (
+            lq.syncStatus === 'synced' &&
+            lComp === companyCode.toUpperCase() &&
+            !remoteKeys.has(k) &&
+            lq.id
+          ) {
+            staleIds.push(lq.id);
+            continue;
+          }
+          byNo.set(k, lq);
         }
+        if (staleIds.length > 0) {
+          await db.quotes.bulkDelete(staleIds);
+        }
+
         for (const rem of data.quotes as QuoteRecord[]) {
           if (!rem?.quoteNo) continue;
           const k = `${(rem.companyCode || companyCode).toUpperCase()}::${rem.quoteNo.toUpperCase()}`;

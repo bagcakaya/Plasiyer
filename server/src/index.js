@@ -958,6 +958,32 @@ app.post('/api/company-logo', async (req, res) => {
   }
 });
 
+function isSqlConnectivityError(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  const code = String(err?.code || '').toUpperCase();
+  if (
+    code === 'ETIMEOUT' ||
+    code === 'ESOCKET' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ECONNRESET' ||
+    code === 'ENOTFOUND' ||
+    code === 'EHOSTUNREACH'
+  ) {
+    return true;
+  }
+  return (
+    msg.includes('failed to connect') ||
+    msg.includes('tcp bağlantısı kurulamadı') ||
+    msg.includes('connection lost') ||
+    msg.includes('socket hang up') ||
+    msg.includes('timeout') ||
+    msg.includes('zaman aşımı') ||
+    msg.includes('enotfound') ||
+    msg.includes('econnrefused') ||
+    msg.includes('relay')
+  );
+}
+
 app.get('/api/quotes', async (req, res) => {
   if (!(await hasValidWriteAuthorization(req))) {
     return res.status(401).json({ quotes: [] });
@@ -968,8 +994,8 @@ app.get('/api/quotes', async (req, res) => {
       .toUpperCase();
     const quotes = await erpQueries.getQuotes(companyCode);
     res.json({ success: true, quotes });
-  } catch {
-    res.json({ success: true, quotes: [] });
+  } catch (err) {
+    res.status(503).json({ success: false, error: err.message, quotes: null });
   }
 });
 
@@ -1005,7 +1031,7 @@ app.post('/api/quotes', async (req, res) => {
     res.json(result);
   } catch (err) {
     const activeCfg = sqlContext.getStore();
-    if (sqlCloudMirror.isRemoteMirrorable(activeCfg) && req.body?.quote) {
+    if (isSqlConnectivityError(err) && sqlCloudMirror.isRemoteMirrorable(activeCfg) && req.body?.quote) {
       const queued = await sqlCloudMirror.enqueueOutboxItem(activeCfg, {
         type: 'quote',
         payload: { quote: req.body.quote },
@@ -1547,7 +1573,7 @@ app.delete('/api/products/:idOrCode/image', async (req, res) => {
   }
 });
 
-// 3.0 ERP12 SIPARIS TABLOSUNDAKİ SİPARİŞLERİ PLASİYER SİPARİŞ HAVUZUNA ÇEK
+// 3.0 MOBİL PLASİYER ÜZERİNDEN OLUŞTURULAN SİPARİŞ / FİŞ / FATURALARI SİPARİŞ HAVUZUNA ÇEK
 app.get('/api/orders', async (req, res) => {
   if (!(await hasValidWriteAuthorization(req))) {
     return res.status(401).json({ orders: [] });
@@ -1557,7 +1583,7 @@ app.get('/api/orders', async (req, res) => {
     res.json({ orders });
   } catch (err) {
     console.error('Sipariş listesi çekme hatası:', err.message);
-    res.json({ orders: [] });
+    res.status(503).json({ error: err.message, orders: null });
   }
 });
 
@@ -1618,7 +1644,7 @@ app.post('/api/orders', async (req, res) => {
     });
   } catch (err) {
     const activeCfg = sqlContext.getStore();
-    if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
+    if (isSqlConnectivityError(err) && sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
       const queued = await sqlCloudMirror.enqueueOutboxItem(activeCfg, {
         type: 'order',
         payload: req.body,
@@ -1757,7 +1783,7 @@ app.post('/api/collections', async (req, res) => {
     });
   } catch (err) {
     const activeCfg = sqlContext.getStore();
-    if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
+    if (isSqlConnectivityError(err) && sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
       const queued = await sqlCloudMirror.enqueueOutboxItem(activeCfg, {
         type: 'collection',
         payload: req.body,
@@ -1865,7 +1891,7 @@ app.post('/api/returns', async (req, res) => {
     });
   } catch (err) {
     const activeCfg = sqlContext.getStore();
-    if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
+    if (isSqlConnectivityError(err) && sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
       const queued = await sqlCloudMirror.enqueueOutboxItem(activeCfg, {
         type: 'return',
         payload: req.body,
@@ -2770,6 +2796,9 @@ async function syncRegisteredRemoteSqlMirrors(includeCatalog = true) {
           } else if (item.type === 'quote' && item.payload?.quote) {
             const r = await erpQueries.upsertQuote(item.payload.quote);
             console.log(`☁️➡️🗄️ Bulut Kuyruğundan Verilen Teklif SQL'e Yazıldı: ${r.erpDocNo || r.quoteNo} (${p.code})`);
+          } else if (item.type === 'return' && item.payload?.returnRecord) {
+            const r = await erpQueries.createReturn(item.payload);
+            console.log(`☁️➡️🗄️ Bulut Kuyruğundan İade SQL'e Yazıldı: ${r.docNo} (${p.code})`);
           }
         });
 
