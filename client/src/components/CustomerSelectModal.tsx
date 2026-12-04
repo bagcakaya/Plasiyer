@@ -184,6 +184,7 @@ export const CustomerSelectModal: React.FC = () => {
           ) : (
             filteredCustomers.slice(0, 100).map((cust) => {
               const isSelected = selectedCustomer?.id === cust.id;
+              const roundedBalance = Math.round((Number(cust.balance) || 0) * 100) / 100;
               return (
                 <button
                   key={cust.id}
@@ -196,23 +197,22 @@ export const CustomerSelectModal: React.FC = () => {
                   }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-mono text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/80 border border-blue-200/60 dark:border-blue-800/60 px-1.5 py-0.5 rounded">
-                        {cust.code}
-                      </span>
-                      {cust.priceList > 1 && (
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
-                          Liste {cust.priceList}
-                        </span>
-                      )}
-                      {cust.specialDiscount > 0 && (
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
-                          %{cust.specialDiscount} İsk.
-                        </span>
-                      )}
-                    </div>
+                    {(cust.priceList > 1 || cust.specialDiscount > 0) && (
+                      <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                        {cust.priceList > 1 && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
+                            Liste {cust.priceList}
+                          </span>
+                        )}
+                        {cust.specialDiscount > 0 && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
+                            %{cust.specialDiscount} İsk.
+                          </span>
+                        )}
+                      </div>
+                    )}
 
-                    <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate mt-1">
+                    <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
                       {cust.name}
                     </div>
 
@@ -228,25 +228,27 @@ export const CustomerSelectModal: React.FC = () => {
                     <div>
                       <span
                         className={`text-xs font-extrabold block ${
-                          cust.balance > 0
+                          roundedBalance > 0
                             ? 'text-rose-600 dark:text-rose-400'
-                            : cust.balance < 0
+                            : roundedBalance < 0
                             ? 'text-emerald-600 dark:text-emerald-400'
                             : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        {formatCurrency(Math.abs(cust.balance))}
+                        {formatCurrency(Math.abs(roundedBalance))}
                       </span>
                       <span className="text-[10px] text-slate-400 font-semibold block">
-                        {cust.balance > 0 ? 'Borçlu' : cust.balance < 0 ? 'Alacaklı' : 'Bakiyesiz'}
+                        {roundedBalance > 0 ? 'Borçlu' : roundedBalance < 0 ? 'Alacaklı' : 'Bakiyesiz'}
                       </span>
                     </div>
 
                     <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                        isSelected
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-blue-600 text-white shadow-2xs'
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-white ${
+                        roundedBalance > 0
+                          ? 'bg-rose-600 shadow-2xs'
+                          : roundedBalance < 0
+                          ? 'bg-emerald-600 shadow-2xs'
+                          : 'bg-slate-500 dark:bg-slate-600'
                       }`}
                     >
                       {isSelected ? (

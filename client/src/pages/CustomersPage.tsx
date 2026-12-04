@@ -343,6 +343,7 @@ export const CustomersPage: React.FC = () => {
               const initials = getInitials(cust.name);
               const isSelected = selectedCustomer?.id === cust.id;
               const isExpanded = expandedCustomerId === cust.id;
+              const roundedBalance = Math.round((Number(cust.balance) || 0) * 100) / 100;
 
               return (
                 <div
@@ -422,10 +423,12 @@ export const CustomersPage: React.FC = () => {
                               setActiveTab('catalog');
                             }
                           }}
-                          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold text-xs shadow-md transition active:scale-95 ${
-                            isSelected
-                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-500/25'
-                              : 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/25'
+                          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold text-xs text-white shadow-md transition active:scale-95 ${
+                            roundedBalance > 0
+                              ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-500/25'
+                              : roundedBalance < 0
+                              ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/25'
+                              : 'bg-slate-500 hover:bg-slate-600 dark:bg-slate-600 dark:hover:bg-slate-500 shadow-slate-500/20'
                           }`}
                           title={
                             customerSelectReturnTab === 'cart'
@@ -502,7 +505,7 @@ export const CustomersPage: React.FC = () => {
                                   <ChevronRight className="w-3 h-3 text-slate-400" />
                                 </span>
                                 <span className="text-[10px] text-slate-400 block">
-                                  {cust.balance > 0 ? 'Müşteri Borçlu' : cust.balance < 0 ? 'Müşteri Alacaklı' : 'Bakiye Sıfır'}
+                                  {roundedBalance > 0 ? 'Müşteri Borçlu' : roundedBalance < 0 ? 'Müşteri Alacaklı' : 'Bakiye Sıfır'}
                                 </span>
                               </div>
                             </div>
@@ -510,17 +513,17 @@ export const CustomersPage: React.FC = () => {
                             <div className="text-right">
                               <span
                                 className={`text-xs sm:text-sm font-black tracking-tight ${
-                                  cust.balance > 0
+                                  roundedBalance > 0
                                     ? 'text-rose-600 dark:text-rose-400'
-                                    : cust.balance < 0
+                                    : roundedBalance < 0
                                     ? 'text-emerald-600 dark:text-emerald-400'
                                     : 'text-slate-500'
                                 }`}
                               >
-                                {formatCurrency(Math.abs(cust.balance))}
+                                {formatCurrency(Math.abs(roundedBalance))}
                               </span>
                               <span className="text-[10px] text-slate-400 font-bold block">
-                                {cust.balance > 0 ? '(Borçlu)' : cust.balance < 0 ? '(Alacaklı)' : '(Bakiyesiz)'}
+                                {roundedBalance > 0 ? '(Borçlu)' : roundedBalance < 0 ? '(Alacaklı)' : '(Bakiyesiz)'}
                               </span>
                             </div>
                           </div>
