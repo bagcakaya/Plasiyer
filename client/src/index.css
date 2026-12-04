@@ -172,3 +172,62 @@
 .dark ::-webkit-scrollbar-thumb:active {
   background-color: #3b82f6;
 }
+
+/* Canlı Barkod Kamera Vizörü & Kırmızı Barkod Okuma Çizgisi (iOS Safari / Android / Masaüstü %100 Katman Garantili) */
+#barcode-camera-reader {
+  position: absolute !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  overflow: hidden !important;
+  border: none !important;
+}
+
+#barcode-camera-reader video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  display: block !important;
+}
+
+#barcode-camera-reader #qr-shaded-region {
+  display: none !important;
+}
+
+@keyframes barcodeLaserSweep {
+  0% {
+    top: 15%;
+  }
+  50% {
+    top: 85%;
+  }
+  100% {
+    top: 15%;
+  }
+}
+
+.barcode-laser-sweep {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 3px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    rgba(244, 63, 94, 0.2) 0%,
+    #ff1e42 15%,
+    #ff5c77 50%,
+    #ff1e42 85%,
+    rgba(244, 63, 94, 0.2) 100%
+  );
+  box-shadow: 0 0 14px 3px rgba(255, 30, 66, 0.95), 0 0 28px 6px rgba(244, 63, 94, 0.55);
+  animation: barcodeLaserSweep 2s ease-in-out infinite;
+}
+
+.barcode-laser-sweep-flash {
+  background: #10b981 !important;
+  box-shadow: 0 0 18px 4px rgba(16, 185, 129, 0.95) !important;
+}

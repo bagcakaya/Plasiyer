@@ -1819,9 +1819,15 @@ export const plasiyerAuthService = {
     };
   },
 
+  resolveMobileInviteOrigin(): string {
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
+      return window.location.origin;
+    }
+    return 'https://plasiyer.vercel.app';
+  },
+
   buildMobileInviteLink(account: PlasiyerAccount, serverConfig: ServerConfig): string {
-    const origin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://plasiyer.vercel.app';
+    const origin = this.resolveMobileInviteOrigin();
     const payload = {
       v: 1,
       cfg: {
@@ -1850,8 +1856,7 @@ export const plasiyerAuthService = {
   },
 
   buildCompanyInviteLink(profile: CompanyProfile, accounts?: PlasiyerAccount[]): string {
-    const origin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://plasiyer.vercel.app';
+    const origin = this.resolveMobileInviteOrigin();
     const codeUpper = profile.code.trim().toUpperCase();
     const firmAccounts =
       accounts ??

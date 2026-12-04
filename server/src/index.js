@@ -4,6 +4,7 @@ import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
 import dotenv from 'dotenv';
+import { get as getBlob, put as putBlob } from '@vercel/blob';
 import { erpQueries } from './erpQueries.js';
 import {
   testConnection,
@@ -377,6 +378,993 @@ app.get('/api/gps-relay', (req, res) => {
     longitude: entry.longitude,
     accuracy: entry.accuracy,
     timestamp: entry.timestamp,
+  });
+});
+
+// HTTP Sunucu (örn. http://81.213.219.69:4000) üzerinden açılan Mobil / PWA / Tarayıcı ekranlarının
+// işletim sistemi fotoğraf kamerasını (FOTOĞRAF) açmak yerine %100 Canlı Video Akışı + Kırmızı Barkod Okuma Çizgisi
+// ile barkod okutmasını sağlayan izole HTTPS Canlı Barkod Sensör Köprüsü:
+const barcodeRelayStore = new Map();
+const BARCODE_RELAY_TTL_MS = 15 * 60 * 1000;
+
+function isValidBarcodeSid(sid) {
+  return typeof sid === 'string' && /^scan-[a-zA-Z0-9_-]{6,72}$/.test(sid);
+}
+
+function cleanupBarcodeRelayStore() {
+  const now = Date.now();
+  for (const [key, val] of barcodeRelayStore.entries()) {
+    if (!val || now - val.updatedAt > BARCODE_RELAY_TTL_MS) {
+      barcodeRelayStore.delete(key);
+    }
+  }
+}
+
+function mergeBarcodeRelayItems(existingItems, incomingItems) {
+  const bySeq = new Map();
+  for (const item of Array.isArray(existingItems) ? existingItems : []) {
+    const seq = Number(item?.seq);
+    const code = String(item?.code || '').trim();
+    const qty = Number(item?.qty);
+    if (Number.isInteger(seq) && seq > 0 && code && code.length <= 128) {
+      bySeq.set(seq, {
+        seq,
+        code,
+        qty: Number.isFinite(qty) && qty !== 0 ? Math.max(-50, Math.min(50, qty)) : 1,
+        ts: Number(item?.ts) || Date.now(),
+      });
+    }
+  }
+  for (const item of Array.isArray(incomingItems) ? incomingItems : []) {
+    const seq = Number(item?.seq);
+    const code = String(item?.code || '').trim();
+    const qty = Number(item?.qty);
+    if (Number.isInteger(seq) && seq > 0 && code && code.length <= 128) {
+      bySeq.set(seq, {
+        seq,
+        code,
+        qty: Number.isFinite(qty) && qty !== 0 ? Math.max(-50, Math.min(50, qty)) : 1,
+        ts: Number(item?.ts) || Date.now(),
+      });
+    }
+  }
+  return Array.from(bySeq.values())
+    .sort((a, b) => a.seq - b.seq)
+    .slice(-200);
+}
+
+app.get('/api/barcode-bridge', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Cross-Origin-Opener-Policy', 'unsafe-none');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.send(`<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Canlı Barkod Okuyucu</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #020617;
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .shell {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      width: 100%;
+      height: 100vh;
+      height: 100dvh;
+      padding: calc(env(safe-area-inset-top, 0px) + 10px) 12px calc(env(safe-area-inset-bottom, 0px) + 12px);
+      gap: 10px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 40;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 11px;
+      background: #059669;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      box-shadow: 0 4px 14px rgba(5, 150, 105, 0.35);
+    }
+    .brand-title {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: -0.2px;
+    }
+    .badge {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.18);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+    .badge.single {
+      background: rgba(59, 130, 246, 0.18);
+      color: #60a5fa;
+      border-color: rgba(59, 130, 246, 0.35);
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .icon-btn {
+      border: 1px solid #334155;
+      background: rgba(30, 41, 59, 0.92);
+      color: #e2e8f0;
+      border-radius: 11px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .icon-btn.active {
+      background: #059669;
+      border-color: #10b981;
+      color: #ffffff;
+    }
+    .icon-btn.amber {
+      background: #fbbf24;
+      border-color: #fcd34d;
+      color: #0f172a;
+    }
+    .icon-btn.close {
+      color: #fda4af;
+    }
+    .viewport {
+      position: relative;
+      flex: 1;
+      border-radius: 24px;
+      overflow: hidden;
+      background: #090d16;
+      border: 1px solid #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #reader {
+      width: 100% !important;
+      height: 100% !important;
+      position: absolute !important;
+      inset: 0 !important;
+      overflow: hidden !important;
+      border: none !important;
+    }
+    #reader video {
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: cover !important;
+      display: block !important;
+    }
+    #reader #qr-shaded-region {
+      display: none !important;
+    }
+    .reticle-wrap {
+      position: absolute;
+      inset: 0;
+      z-index: 30;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      transform: translateZ(0);
+      -webkit-transform: translateZ(0);
+    }
+    .hint-pill {
+      margin-bottom: 12px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.78);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #e0f2fe;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1px;
+      z-index: 32;
+    }
+    .reticle {
+      position: relative;
+      width: 288px;
+      max-width: 84%;
+      height: 188px;
+      border-radius: 20px;
+      border: 2px solid rgba(56, 189, 248, 0.78);
+      box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.56);
+      transition: border-color 0.18s ease;
+    }
+    .reticle.flash {
+      border-color: #10b981;
+    }
+    .corner {
+      position: absolute;
+      width: 24px;
+      height: 24px;
+      border-color: #38bdf8;
+      border-style: solid;
+      border-width: 0;
+      transition: border-color 0.18s ease;
+    }
+    .reticle.flash .corner { border-color: #34d399; }
+    .c-tl { top: -2px; left: -2px; border-top-width: 4px; border-left-width: 4px; border-top-left-radius: 14px; }
+    .c-tr { top: -2px; right: -2px; border-top-width: 4px; border-right-width: 4px; border-top-right-radius: 14px; }
+    .c-bl { bottom: -2px; left: -2px; border-bottom-width: 4px; border-left-width: 4px; border-bottom-left-radius: 14px; }
+    .c-br { bottom: -2px; right: -2px; border-bottom-width: 4px; border-right-width: 4px; border-bottom-right-radius: 14px; }
+    .laser-center {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      top: 50%;
+      height: 1px;
+      background: rgba(255, 45, 85, 0.48);
+      transform: translateY(-50%);
+    }
+    .laser-sweep {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      height: 3px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, rgba(244,63,94,0.2) 0%, #ff1e42 15%, #ff5c77 50%, #ff1e42 85%, rgba(244,63,94,0.2) 100%);
+      box-shadow: 0 0 14px 3px rgba(255, 30, 66, 0.95), 0 0 28px 6px rgba(244, 63, 94, 0.55);
+      animation: laserSweepAnim 2s ease-in-out infinite;
+    }
+    .reticle.flash .laser-sweep {
+      background: #10b981;
+      box-shadow: 0 0 18px 4px rgba(16, 185, 129, 0.95);
+    }
+    @keyframes laserSweepAnim {
+      0% { top: 16%; }
+      50% { top: 84%; }
+      100% { top: 16%; }
+    }
+    .toast {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 40;
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 12px;
+      font-weight: 800;
+      text-align: center;
+      background: rgba(16, 185, 129, 0.95);
+      border: 1px solid #34d399;
+      color: #fff;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+      display: none;
+    }
+    .toast.err {
+      background: rgba(225, 29, 72, 0.95);
+      border-color: #fb7185;
+    }
+    .overlay-msg {
+      position: absolute;
+      inset: 0;
+      z-index: 35;
+      background: rgba(9, 13, 22, 0.92);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      gap: 10px;
+    }
+    .spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 3px solid rgba(56, 189, 248, 0.25);
+      border-top-color: #38bdf8;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .bottom {
+      z-index: 40;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 460px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .last-card {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #0f172a;
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      border-radius: 16px;
+      padding: 10px 12px;
+    }
+    .last-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      font-weight: 800;
+      color: #34d399;
+    }
+    .last-sub {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+    .qty-box {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 12px;
+      border: 2px solid #10b981;
+      overflow: hidden;
+      background: #1e293b;
+    }
+    .qty-btn {
+      width: 34px;
+      height: 34px;
+      border: none;
+      background: #1e293b;
+      color: #fff;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .qty-btn.plus { background: #059669; }
+    .qty-val {
+      min-width: 36px;
+      text-align: center;
+      font-size: 13px;
+      font-weight: 800;
+      color: #6ee7b7;
+    }
+    .btn-row {
+      display: flex;
+      gap: 8px;
+    }
+    .btn {
+      flex: 1;
+      border-radius: 14px;
+      padding: 11px 14px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #e2e8f0;
+      text-align: center;
+    }
+    .btn.primary {
+      background: #059669;
+      border-color: #10b981;
+      color: #fff;
+      box-shadow: 0 6px 18px rgba(5, 150, 105, 0.35);
+    }
+    .manual-row {
+      display: none;
+      gap: 8px;
+    }
+    .manual-input {
+      flex: 1;
+      border-radius: 14px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #fff;
+      padding: 10px 12px;
+      font-size: 16px;
+      font-family: ui-monospace, monospace;
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-icon">📷</div>
+        <div>
+          <div class="brand-title">Barkod Okuyucu</div>
+          <span id="modeBadge" class="badge">Seri Okuma</span>
+        </div>
+      </div>
+      <div class="controls">
+        <button id="modeBtn" type="button" class="icon-btn active">Seri Mod</button>
+        <button id="zoomBtn" type="button" class="icon-btn" style="display:none;">1x</button>
+        <button id="flipBtn" type="button" class="icon-btn" title="Kamera Değiştir">↻</button>
+        <button id="torchBtn" type="button" class="icon-btn" style="display:none;" title="Flaş">⚡</button>
+        <button id="closeTopBtn" type="button" class="icon-btn close" title="Kapat">✕</button>
+      </div>
+    </div>
+
+    <div class="viewport">
+      <div id="reader"></div>
+
+      <div id="reticleWrap" class="reticle-wrap" style="display:none;">
+        <div class="hint-pill">Barkodu Kırmızı Çizgiye Hizalayın</div>
+        <div id="reticle" class="reticle">
+          <div class="corner c-tl"></div>
+          <div class="corner c-tr"></div>
+          <div class="corner c-bl"></div>
+          <div class="corner c-br"></div>
+          <div class="laser-center"></div>
+          <div class="laser-sweep"></div>
+        </div>
+      </div>
+
+      <div id="toast" class="toast"></div>
+
+      <div id="loadingBox" class="overlay-msg">
+        <div class="spinner"></div>
+        <div style="font-size:13px;font-weight:800;">Canlı Barkod Kamerası Açılıyor...</div>
+        <div style="font-size:11px;color:#94a3b8;">Kamera izni istenirse lütfen İzin Ver seçeneğine dokunun.</div>
+      </div>
+
+      <div id="errorBox" class="overlay-msg" style="display:none;">
+        <div style="font-size:28px;">⚠️</div>
+        <div id="errorText" style="font-size:12px;color:#fecdd3;line-height:1.5;"></div>
+        <button id="retryBtn" type="button" class="btn primary" style="flex:none;margin-top:6px;">Kamerayı Tekrar Başlat</button>
+      </div>
+    </div>
+
+    <div class="bottom">
+      <div id="lastCard" class="last-card">
+        <div>
+          <div id="lastCode" class="last-code">-</div>
+          <div id="lastSub" class="last-sub">Sepete aktarıldı</div>
+        </div>
+        <div class="qty-box">
+          <button id="minusBtn" type="button" class="qty-btn">−</button>
+          <span id="qtyVal" class="qty-val">1</span>
+          <button id="plusBtn" type="button" class="qty-btn plus">+</button>
+        </div>
+      </div>
+
+      <form id="manualForm" class="manual-row">
+        <input id="manualInput" type="text" class="manual-input" placeholder="Barkod veya stok kodu yazın..." />
+        <button type="submit" class="btn primary" style="flex:none;">Ekle</button>
+      </form>
+
+      <div class="btn-row">
+        <button id="manualToggleBtn" type="button" class="btn">⌨️ Elle Barkod Gir</button>
+        <button id="doneBtn" type="button" class="btn primary">✓ Tamam / Dön</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/html5-qrcode.min.js"></script>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var sid = params.get('sid') || '';
+      var orig = params.get('origin') || '';
+      var isSingleParam = params.get('single') === '1';
+
+      var continuous = !isSingleParam;
+      var facing = 'environment';
+      var scanner = null;
+      var torchOn = false;
+      var zoomHigh = false;
+      var maxZoom = 1;
+      var seqCounter = 0;
+      var sessionItems = [];
+      var countsByCode = {};
+      var currentCode = '';
+      var lastCode = '';
+      var lastCodeAt = 0;
+      var audioCtx = null;
+
+      var modeBadge = document.getElementById('modeBadge');
+      var modeBtn = document.getElementById('modeBtn');
+      var zoomBtn = document.getElementById('zoomBtn');
+      var flipBtn = document.getElementById('flipBtn');
+      var torchBtn = document.getElementById('torchBtn');
+      var closeTopBtn = document.getElementById('closeTopBtn');
+      var reticleWrap = document.getElementById('reticleWrap');
+      var reticle = document.getElementById('reticle');
+      var toast = document.getElementById('toast');
+      var loadingBox = document.getElementById('loadingBox');
+      var errorBox = document.getElementById('errorBox');
+      var errorText = document.getElementById('errorText');
+      var retryBtn = document.getElementById('retryBtn');
+      var lastCard = document.getElementById('lastCard');
+      var lastCodeEl = document.getElementById('lastCode');
+      var lastSubEl = document.getElementById('lastSub');
+      var minusBtn = document.getElementById('minusBtn');
+      var plusBtn = document.getElementById('plusBtn');
+      var qtyVal = document.getElementById('qtyVal');
+      var manualToggleBtn = document.getElementById('manualToggleBtn');
+      var manualForm = document.getElementById('manualForm');
+      var manualInput = document.getElementById('manualInput');
+      var doneBtn = document.getElementById('doneBtn');
+
+      function syncModeUi() {
+        if (continuous) {
+          modeBadge.textContent = 'Seri Okuma';
+          modeBadge.className = 'badge';
+          modeBtn.className = 'icon-btn active';
+        } else {
+          modeBadge.textContent = 'Tekli Okuma';
+          modeBadge.className = 'badge single';
+          modeBtn.className = 'icon-btn';
+        }
+      }
+      syncModeUi();
+
+      if (isSingleParam) {
+        modeBtn.style.display = 'none';
+      }
+
+      function playBeep() {
+        try {
+          var Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          if (!audioCtx) audioCtx = new Ctx();
+          if (audioCtx.state === 'suspended') audioCtx.resume();
+          var osc = audioCtx.createOscillator();
+          var gain = audioCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(1480, audioCtx.currentTime);
+          gain.gain.setValueAtTime(0.18, audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.11);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start();
+          osc.stop(audioCtx.currentTime + 0.12);
+        } catch (e) {}
+      }
+
+      var toastTimer = null;
+      function showToast(msg, isErr) {
+        toast.textContent = msg;
+        toast.className = isErr ? 'toast err' : 'toast';
+        toast.style.display = 'block';
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          toast.style.display = 'none';
+        }, 1800);
+      }
+
+      function updateDoneLabel() {
+        var total = 0;
+        Object.keys(countsByCode).forEach(function (k) {
+          if (countsByCode[k] > 0) total += countsByCode[k];
+        });
+        doneBtn.textContent = total > 0 ? '✓ Tamam / Sepete Dön (' + total + ')' : '✓ Tamam / Dön';
+      }
+
+      async function pushScanEvent(code, qty) {
+        seqCounter += 1;
+        var ev = {
+          seq: seqCounter,
+          code: code,
+          qty: qty,
+          ts: Date.now()
+        };
+        sessionItems.push(ev);
+
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage({
+              type: 'PLASIYER_BARCODE_SCAN',
+              sid: sid,
+              item: ev,
+              items: sessionItems
+            }, '*');
+          }
+        } catch (e) {}
+
+        try {
+          await fetch('/api/barcode-relay', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sid: sid,
+              origin: orig,
+              items: sessionItems
+            })
+          });
+        } catch (e) {}
+      }
+
+      function handleCode(raw, fromManual) {
+        var code = String(raw || '').replace(/[\\x00-\\x1F\\x7F]/g, '').trim();
+        if (!code) return;
+        var now = Date.now();
+        if (!fromManual && code === lastCode && now - lastCodeAt < 1250) {
+          return;
+        }
+        lastCode = code;
+        lastCodeAt = now;
+        currentCode = code;
+        countsByCode[code] = (countsByCode[code] || 0) + 1;
+
+        playBeep();
+        reticle.classList.add('flash');
+        setTimeout(function () { reticle.classList.remove('flash'); }, 320);
+
+        if (!isSingleParam) {
+          lastCard.style.display = 'flex';
+          lastCodeEl.textContent = code;
+          qtyVal.textContent = String(countsByCode[code]);
+          lastSubEl.textContent = '✓ Barkod okundu — Sepete aktarıldı';
+        }
+        updateDoneLabel();
+        showToast('✓ Barkod Okundu: ' + code, false);
+
+        pushScanEvent(code, 1).then(function () {
+          if (!continuous || isSingleParam) {
+            stopCamera().finally(function () {
+              showToast('✓ Barkod aktarıldı! Uygulamaya dönülüyor...', false);
+              setTimeout(function () { window.close(); }, 180);
+            });
+          }
+        });
+      }
+
+      minusBtn.onclick = function () {
+        if (!currentCode || !countsByCode[currentCode] || countsByCode[currentCode] <= 0) return;
+        countsByCode[currentCode] -= 1;
+        qtyVal.textContent = String(countsByCode[currentCode]);
+        if (countsByCode[currentCode] <= 0) {
+          lastCard.style.display = 'none';
+        }
+        updateDoneLabel();
+        pushScanEvent(currentCode, -1);
+      };
+
+      plusBtn.onclick = function () {
+        if (!currentCode) return;
+        countsByCode[currentCode] = (countsByCode[currentCode] || 0) + 1;
+        qtyVal.textContent = String(countsByCode[currentCode]);
+        updateDoneLabel();
+        pushScanEvent(currentCode, 1);
+      };
+
+      modeBtn.onclick = function () {
+        continuous = !continuous;
+        syncModeUi();
+      };
+
+      manualToggleBtn.onclick = function () {
+        var open = manualForm.style.display === 'flex';
+        manualForm.style.display = open ? 'none' : 'flex';
+        if (!open) manualInput.focus();
+      };
+
+      manualForm.onsubmit = function (e) {
+        e.preventDefault();
+        var v = manualInput.value.trim();
+        if (!v) return;
+        manualInput.value = '';
+        manualForm.style.display = 'none';
+        handleCode(v, true);
+      };
+
+      async function stopCamera() {
+        if (scanner) {
+          try {
+            if (scanner.isScanning) await scanner.stop();
+            await scanner.clear();
+          } catch (e) {}
+          scanner = null;
+        }
+      }
+
+      function finishAndClose() {
+        stopCamera().finally(function () {
+          window.close();
+          setTimeout(function () {
+            loadingBox.style.display = 'flex';
+            loadingBox.innerHTML =
+              '<div style="font-size:32px;">✅</div>' +
+              '<div style="font-size:15px;font-weight:800;color:#34d399;">Barkodlar Sepetinize Aktarıldı!</div>' +
+              '<div style="font-size:12px;color:#cbd5e1;line-height:1.5;">Sol üstteki <b>Bitti / Kapat</b> düğmesine dokunarak sipariş ekranınıza dönebilirsiniz.</div>';
+          }, 220);
+        });
+      }
+
+      closeTopBtn.onclick = finishAndClose;
+      doneBtn.onclick = finishAndClose;
+
+      async function ensureLibrary() {
+        if (window.Html5Qrcode) return true;
+        return new Promise(function (resolve) {
+          var s = document.createElement('script');
+          s.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
+          s.onload = function () { resolve(Boolean(window.Html5Qrcode)); };
+          s.onerror = function () { resolve(false); };
+          document.head.appendChild(s);
+        });
+      }
+
+      async function startCamera() {
+        loadingBox.style.display = 'flex';
+        errorBox.style.display = 'none';
+        reticleWrap.style.display = 'none';
+        torchBtn.style.display = 'none';
+        zoomBtn.style.display = 'none';
+        torchOn = false;
+        zoomHigh = false;
+
+        await stopCamera();
+
+        var ok = await ensureLibrary();
+        if (!ok) {
+          loadingBox.style.display = 'none';
+          errorBox.style.display = 'flex';
+          errorText.textContent = 'Barkod kütüphanesi yüklenemedi. İnternet bağlantınızı kontrol edin.';
+          return;
+        }
+
+        try {
+          var F = window.Html5QrcodeSupportedFormats;
+          var formats = F ? [
+            F.EAN_13, F.EAN_8, F.CODE_128, F.CODE_39, F.UPC_A, F.UPC_E, F.ITF, F.QR_CODE
+          ] : undefined;
+
+          scanner = new window.Html5Qrcode('reader', {
+            formatsToSupport: formats,
+            useBarCodeDetectorIfSupported: true,
+            experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+            verbose: false
+          });
+
+          var qrboxFn = function (vw, vh) {
+            return {
+              width: Math.max(190, Math.min(340, Math.floor((vw || 300) * 0.86))),
+              height: Math.max(130, Math.min(220, Math.floor((vh || 240) * 0.56)))
+            };
+          };
+
+          var started = false;
+          var attempts = [
+            {
+              cam: { facingMode: { ideal: facing } },
+              cfg: {
+                fps: 20,
+                qrbox: qrboxFn,
+                videoConstraints: {
+                  facingMode: { ideal: facing },
+                  width: { ideal: 1920 },
+                  height: { ideal: 1080 }
+                }
+              }
+            },
+            {
+              cam: { facingMode: facing },
+              cfg: { fps: 20, qrbox: qrboxFn }
+            }
+          ];
+
+          for (var i = 0; i < attempts.length; i++) {
+            try {
+              await scanner.start(
+                attempts[i].cam,
+                attempts[i].cfg,
+                function (decoded) { handleCode(decoded, false); },
+                function () {}
+              );
+              started = true;
+              break;
+            } catch (e) {}
+          }
+
+          if (!started) {
+            var cams = await window.Html5Qrcode.getCameras().catch(function () { return []; });
+            if (cams && cams.length > 0) {
+              var pref = cams.find(function (c) { return /back|rear|arka|environment/i.test(c.label || ''); }) || cams[cams.length - 1];
+              await scanner.start(
+                pref.id,
+                { fps: 20, qrbox: qrboxFn },
+                function (decoded) { handleCode(decoded, false); },
+                function () {}
+              );
+              started = true;
+            }
+          }
+
+          if (!started) throw new Error('NO_CAMERA');
+
+          var vid = document.querySelector('#reader video');
+          if (vid) {
+            vid.playsInline = true;
+            vid.muted = true;
+            vid.autoplay = true;
+            vid.setAttribute('playsinline', 'true');
+            vid.setAttribute('webkit-playsinline', 'true');
+          }
+
+          try {
+            var caps = scanner.getRunningTrackCapabilities ? scanner.getRunningTrackCapabilities() : {};
+            if (caps && caps.torch) {
+              torchBtn.style.display = 'inline-flex';
+            }
+            if (caps && caps.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max >= 1.6) {
+              maxZoom = Math.min(2.2, caps.zoom.max);
+              zoomBtn.style.display = 'inline-flex';
+              zoomBtn.textContent = '1x';
+            }
+            if (caps && Array.isArray(caps.focusMode) && caps.focusMode.indexOf('continuous') !== -1) {
+              scanner.applyVideoConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(function () {});
+            }
+          } catch (e) {}
+
+          loadingBox.style.display = 'none';
+          reticleWrap.style.display = 'flex';
+        } catch (err) {
+          await stopCamera();
+          loadingBox.style.display = 'none';
+          errorBox.style.display = 'flex';
+          errorText.textContent = 'Kamera erişimi açılamadı. Tarayıcı adres çubuğundan Kamera iznine "İzin Ver" dediğinizden emin olun veya Elle Barkod Gir butonunu kullanın.';
+        }
+      }
+
+      flipBtn.onclick = function () {
+        facing = facing === 'environment' ? 'user' : 'environment';
+        startCamera();
+      };
+
+      torchBtn.onclick = async function () {
+        if (!scanner) return;
+        try {
+          torchOn = !torchOn;
+          await scanner.applyVideoConstraints({ advanced: [{ torch: torchOn }] });
+          torchBtn.className = torchOn ? 'icon-btn amber' : 'icon-btn';
+        } catch (e) {}
+      };
+
+      zoomBtn.onclick = async function () {
+        if (!scanner) return;
+        try {
+          zoomHigh = !zoomHigh;
+          var targetZ = zoomHigh ? maxZoom : 1;
+          await scanner.applyVideoConstraints({ advanced: [{ zoom: targetZ }] });
+          zoomBtn.textContent = zoomHigh ? '2x' : '1x';
+          zoomBtn.className = zoomHigh ? 'icon-btn active' : 'icon-btn';
+        } catch (e) {}
+      };
+
+      retryBtn.onclick = startCamera;
+      startCamera();
+    })();
+  </script>
+</body>
+</html>`);
+});
+
+app.post('/api/barcode-relay', async (req, res) => {
+  cleanupBarcodeRelayStore();
+  const sid = String(req.body?.sid || '').trim();
+  if (!isValidBarcodeSid(sid)) {
+    return res.status(400).json({ success: false });
+  }
+
+  const incomingRaw = Array.isArray(req.body?.items)
+    ? req.body.items
+    : req.body?.code
+    ? [{ seq: Number(req.body?.seq) || 1, code: req.body.code, qty: Number(req.body?.qty) || 1 }]
+    : [];
+
+  const prev = barcodeRelayStore.get(sid);
+  const merged = mergeBarcodeRelayItems(prev?.items, incomingRaw);
+  const entry = {
+    items: merged,
+    updatedAt: Date.now(),
+  };
+  barcodeRelayStore.set(sid, entry);
+
+  // Çoklu sunucusuz (Serverless) örneklerde kayıpsız senkronizasyon için Vercel Blob yedeği
+  if (process.env.BLOB_READ_WRITE_TOKEN && !req.body?.forwarded) {
+    putBlob(`scanner-relay/${sid}.json`, JSON.stringify(entry), {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      cacheControlMaxAge: 0,
+      contentType: 'application/json',
+    }).catch(() => {});
+  }
+
+  // HTTP Ofis Sunucusuna (örn. http://81.213.219.69:4000) doğrudan arka uçtan anlık iletim
+  const targetOrigin = String(req.body?.origin || '').trim().replace(/\/$/, '');
+  if (
+    !req.body?.forwarded &&
+    targetOrigin &&
+    /^https?:\/\//i.test(targetOrigin) &&
+    !isBlockedCloudSsrfHost(targetOrigin)
+  ) {
+    fetch(`${targetOrigin}/api/barcode-relay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sid,
+        items: merged,
+        forwarded: true,
+      }),
+      signal: AbortSignal.timeout(2500),
+    }).catch(() => {});
+  }
+
+  return res.json({ success: true, count: merged.length });
+});
+
+app.get('/api/barcode-relay', async (req, res) => {
+  cleanupBarcodeRelayStore();
+  const sid = String(req.query?.sid || '').trim();
+  const afterSeq = Math.max(0, Number(req.query?.after) || 0);
+  if (!isValidBarcodeSid(sid)) {
+    return res.json({ found: false, items: [] });
+  }
+
+  let entry = barcodeRelayStore.get(sid);
+  const hasUnseenInMemory =
+    entry && Array.isArray(entry.items) && entry.items.some((it) => it.seq > afterSeq);
+
+  if (!hasUnseenInMemory && process.env.BLOB_READ_WRITE_TOKEN && req.query?.blob === '1') {
+    const now = Date.now();
+    if (!entry || !entry.lastBlobCheckAt || now - entry.lastBlobCheckAt > 650) {
+      try {
+        const blobRes = await getBlob(`scanner-relay/${sid}.json`, {
+          access: 'private',
+          useCache: false,
+        });
+        if (blobRes && blobRes.statusCode === 200 && blobRes.stream) {
+          const text = await new Response(blobRes.stream).text();
+          const parsed = JSON.parse(text);
+          if (Array.isArray(parsed?.items)) {
+            const merged = mergeBarcodeRelayItems(entry?.items, parsed.items);
+            entry = {
+              items: merged,
+              updatedAt: Number(parsed.updatedAt) || now,
+              lastBlobCheckAt: now,
+            };
+            barcodeRelayStore.set(sid, entry);
+          }
+        } else if (entry) {
+          entry.lastBlobCheckAt = now;
+        }
+      } catch {
+        if (entry) entry.lastBlobCheckAt = now;
+      }
+    }
+  }
+
+  if (!entry || !Array.isArray(entry.items) || entry.items.length === 0) {
+    return res.json({ found: false, items: [] });
+  }
+
+  const unseen = entry.items.filter((it) => it.seq > afterSeq);
+  return res.json({
+    found: unseen.length > 0,
+    totalCount: entry.items.length,
+    items: unseen,
   });
 });
 

@@ -31,6 +31,8 @@ import {
   registerHardwareBarcodeInterceptor,
 } from '../utils/hardwareScannerBus';
 
+const LIVE_BARCODE_BRIDGE_BASE = 'https://plasiyer.vercel.app';
+
 const SUPPORTED_BARCODE_FORMATS = [
   Html5QrcodeSupportedFormats.EAN_13,
   Html5QrcodeSupportedFormats.EAN_8,
@@ -72,142 +74,38 @@ export function canUseLiveWebRtcCamera(): boolean {
   );
 }
 
-async function renderImageVariantFile(
-  img: HTMLImageElement,
-  options: { maxDim: number; cropRatio?: number; rotate90?: boolean }
-): Promise<File | null> {
-  const srcW = img.naturalWidth || img.width;
-  const srcH = img.naturalHeight || img.height;
-  if (!srcW || !srcH) return null;
+/**
+ * HTTP (örn. http://81.213.219.69:4000) üzerinde çalışan cihazlarda işletim sisteminin düz fotoğraf kamerasını
+ * (FOTOĞRAF) açmak yerine %100 Canlı Video Akışı + Kırmızı Barkod Okuma Çizgisi içeren izole HTTPS okuyucuyu açar.
+ * iOS Safari / PWA açılır pencere engeline takılmaması için doğrudan buton tıklaması (onClick) içinde çağrılmalıdır.
+ */
+export function openLiveBarcodeBridgePopup(options?: { selectOnly?: boolean }): string | null {
+  if (typeof window === 'undefined') return null;
+  const rand = Math.random().toString(36).slice(2, 10);
+  const sid = `scan-${Date.now()}-${rand}`;
+  const currentOrigin = window.location.origin;
+  const singleFlag = options?.selectOnly ? '&single=1' : '';
+  const bridgeUrl = `${LIVE_BARCODE_BRIDGE_BASE}/api/barcode-bridge?sid=${encodeURIComponent(
+    sid
+  )}&origin=${encodeURIComponent(currentOrigin)}${singleFlag}`;
 
-  const ratio = options.cropRatio && options.cropRatio > 0 && options.cropRatio < 1 ? options.cropRatio : 1;
-  const sx = Math.floor((srcW * (1 - ratio)) / 2);
-  const sy = Math.floor((srcH * (1 - ratio)) / 2);
-  const sw = Math.max(1, Math.floor(srcW * ratio));
-  const sh = Math.max(1, Math.floor(srcH * ratio));
-
-  const scale = Math.min(1, options.maxDim / Math.max(sw, sh));
-  const dw = Math.max(1, Math.round(sw * scale));
-  const dh = Math.max(1, Math.round(sh * scale));
-
-  const canvas = document.createElement('canvas');
-  if (options.rotate90) {
-    canvas.width = dh;
-    canvas.height = dw;
+  if (isMobileCameraPhone()) {
+    window.open(bridgeUrl, '_blank');
   } else {
-    canvas.width = dw;
-    canvas.height = dh;
+    window.open(
+      bridgeUrl,
+      'PlasiyerLiveBarcodeScanner',
+      'width=440,height=650,left=160,top=80,menubar=no,toolbar=no,location=no,status=no'
+    );
   }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  if (options.rotate90) {
-    ctx.translate(canvas.width / 2, canvas.height / 2);
-    ctx.rotate(Math.PI / 2);
-    ctx.drawImage(img, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
-  } else {
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
-  }
-
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.92)
-  );
-  if (!blob) return null;
-  return new File([blob], 'barcode-frame.jpg', { type: 'image/jpeg' });
+  return sid;
 }
 
-export async function decodeImageFileBarcode(file: File): Promise<string | null> {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
-
-  // 1) Native BarcodeDetector (destekleyen mobil tarayıcılarda anında çözüm)
-  try {
-    const DetectorCtor = (window as any).BarcodeDetector;
-    if (typeof DetectorCtor === 'function' && typeof createImageBitmap === 'function') {
-      const detector = new DetectorCtor({
-        formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'itf', 'qr_code'],
-      });
-      const bmp = await createImageBitmap(file);
-      try {
-        const results = await detector.detect(bmp);
-        if (Array.isArray(results) && results.length > 0 && results[0]?.rawValue) {
-          return String(results[0].rawValue).trim();
-        }
-      } finally {
-        bmp.close?.();
-      }
-    }
-  } catch {
-    // Html5Qrcode çoklu geçişe devam et
-  }
-
-  // 2) Html5Qrcode ile çok açılı / kırpılmış yüksek netlikli çözümleme (iPhone 12MP/48MP fotoğraflar için)
-  const hiddenId = `barcode-offline-file-reader-${Date.now()}`;
-  const hiddenDiv = document.createElement('div');
-  hiddenDiv.id = hiddenId;
-  hiddenDiv.style.position = 'fixed';
-  hiddenDiv.style.left = '-9999px';
-  hiddenDiv.style.width = '10px';
-  hiddenDiv.style.height = '10px';
-  hiddenDiv.style.overflow = 'hidden';
-  document.body.appendChild(hiddenDiv);
-
-  const objectUrl = URL.createObjectURL(file);
-  const fileScanner = new Html5Qrcode(hiddenId, {
-    formatsToSupport: SUPPORTED_BARCODE_FORMATS,
-    verbose: false,
-  });
-
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = reject;
-      el.src = objectUrl;
-    });
-
-    const variants: Array<{ maxDim: number; cropRatio?: number; rotate90?: boolean }> = [
-      { maxDim: 1600 },
-      { maxDim: 1400, cropRatio: 0.7 },
-      { maxDim: 1200, cropRatio: 0.5 },
-      { maxDim: 1400, rotate90: true },
-    ];
-
-    for (const v of variants) {
-      const candidateFile = await renderImageVariantFile(img, v);
-      if (!candidateFile) continue;
-      try {
-        const res = await fileScanner.scanFileV2(candidateFile, false);
-        if (res?.decodedText) {
-          return String(res.decodedText).trim();
-        }
-      } catch {
-        // bir sonraki varyantı dene
-      }
-    }
-
-    try {
-      const rawRes = await fileScanner.scanFileV2(file, false);
-      if (rawRes?.decodedText) {
-        return String(rawRes.decodedText).trim();
-      }
-    } catch {
-      // bulunamadı
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-    try {
-      fileScanner.clear();
-    } catch {
-      // ignore
-    }
-    hiddenDiv.remove();
-  }
+interface RelayedBarcodeItem {
+  seq: number;
+  code: string;
+  qty: number;
+  ts?: number;
 }
 
 interface BarcodeScannerModalProps {
@@ -215,8 +113,7 @@ interface BarcodeScannerModalProps {
   onClose: () => void;
   onScan?: (scannedCode: string, matchedProduct?: Product) => void;
   selectOnly?: boolean;
-  initialCaptureFile?: File | null;
-  onInitialFileConsumed?: () => void;
+  bridgeSessionId?: string | null;
 }
 
 export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
@@ -224,8 +121,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   onClose,
   onScan,
   selectOnly = false,
-  initialCaptureFile = null,
-  onInitialFileConsumed,
+  bridgeSessionId = null,
 }) => {
   const {
     cart,
@@ -243,16 +139,17 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setActiveTab,
   } = useApp();
 
-  const [scanMode, setScanMode] = useState<'camera' | 'native_photo' | 'handheld'>('camera');
+  const [scanMode, setScanMode] = useState<'camera' | 'bridge_camera' | 'handheld'>('camera');
   const [hasCameraDevice, setHasCameraDevice] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
-  const [isDecodingPhoto, setIsDecodingPhoto] = useState<boolean>(false);
   const [torchOn, setTorchOn] = useState<boolean>(false);
   const [hasTorch, setHasTorch] = useState<boolean>(false);
+  const [maxZoom, setMaxZoom] = useState<number>(1);
+  const [zoomHigh, setZoomHigh] = useState<boolean>(false);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-  const nativeCameraInputId = 'iphone-native-barcode-camera-input';
-  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const [scanFlash, setScanFlash] = useState<boolean>(false);
+  const [activeBridgeSid, setActiveBridgeSid] = useState<string | null>(bridgeSessionId);
 
   // Seri (Sürekli) Okuma Modu vs Tekli Okuma Modu
   const [continuousMode, setContinuousMode] = useState<boolean>(true);
@@ -273,6 +170,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const lastScanTimestampRef = useRef<number>(0);
   const lastScannedCodeRef = useRef<string>('');
+  const processedBridgeSeqRef = useRef<number>(0);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const readerElementId = 'barcode-camera-reader';
 
   const rawProducts = useLiveQuery(() => db.products.toArray(), []) || [];
@@ -286,7 +185,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const productsRef = useRef<Product[]>(products);
   productsRef.current = products;
 
+  const cartRef = useRef(cart);
+  cartRef.current = cart;
+
   const activeCustomer = userRole === 'customer' ? currentCustomerUser : selectedCustomer;
+
+  const triggerScanFlash = () => {
+    setScanFlash(true);
+    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => {
+      setScanFlash(false);
+    }, 320);
+  };
 
   const stopScanner = async () => {
     if (scannerRef.current) {
@@ -303,24 +213,46 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  // Barkod Çözümlendiğinde (Hem Kamera hem El Terminali Lazer Okuyucu ortak kullanır)
-  const handleDecodedBarcode = (rawCode: string, fromHardware = false) => {
+  // Barkod Çözümlendiğinde (Canlı Kamera, HTTPS Köprü Kamera ve El Terminali Lazer Okuyucu ortak kullanır)
+  const handleDecodedBarcode = (
+    rawCode: string,
+    fromHardware = false,
+    deltaQty = 1,
+    bypassCooldown = false
+  ) => {
     const code = cleanScannedBarcode(rawCode);
     if (!code) return;
 
     const now = Date.now();
-    // Kamera aynı kareyi üst üste okumasın diye 1.2s koruma; El Terminali fiziksel tetikte ise her basışta okusun (180ms)
-    const minInterval = fromHardware ? 180 : 1200;
-    if (code === lastScannedCodeRef.current && now - lastScanTimestampRef.current < minInterval) {
-      return;
+    if (!bypassCooldown) {
+      // Kamera aynı kareyi üst üste okumasın diye 1.2s koruma; El Terminali fiziksel tetikte ise her basışta okusun (180ms)
+      const minInterval = fromHardware ? 180 : 1200;
+      if (code === lastScannedCodeRef.current && now - lastScanTimestampRef.current < minInterval) {
+        return;
+      }
+      lastScanTimestampRef.current = now;
+      lastScannedCodeRef.current = code;
     }
-
-    lastScanTimestampRef.current = now;
-    lastScannedCodeRef.current = code;
 
     const matched = findProductByScannedBarcode(productsRef.current, code);
 
     if (matched) {
+      if (deltaQty < 0 && !selectOnly) {
+        const existing =
+          cartRef.current.find((i) => i.productId === matched.id && !i.isGift)?.quantity || 0;
+        const nextQty = Number((existing + deltaQty).toFixed(4));
+        if (nextQty <= 0) {
+          removeFromCart(matched.id);
+          setLastScannedProduct(null);
+          setScanStatusMessage(`"${matched.name}" sepetten çıkarıldı.`);
+        } else {
+          updateCartItemQuantity(matched.id, nextQty);
+          setLastScannedProduct(matched);
+          setScanStatusMessage(`"${matched.name}" miktarı güncellendi (${nextQty}).`);
+        }
+        return;
+      }
+
       if (
         !selectOnly &&
         (matched.stockQuantity ?? 0) <= 0 &&
@@ -333,13 +265,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         return;
       }
 
+      triggerScanFlash();
       soundNotification.playBarcodeBeep();
       setLastScannedProduct(matched);
       setQtyDraft(null);
       setScanStatusMessage(`"${matched.name}" eklendi!`);
 
       if (!selectOnly) {
-        addToCart(matched, 1);
+        addToCart(matched, Math.max(1, deltaQty));
       }
 
       if (onScan) {
@@ -359,42 +292,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const handleDecodedRef = useRef(handleDecodedBarcode);
   handleDecodedRef.current = handleDecodedBarcode;
 
-  const handleNativePhotoCaptured = async (file?: File | null) => {
-    if (!file) return;
-    setIsDecodingPhoto(true);
-    setErrorMessage(null);
-    setScanStatusMessage('Fotoğraftaki barkod okunuyor...');
-    try {
-      const decoded = await decodeImageFileBarcode(file);
-      if (decoded) {
-        handleDecodedRef.current(decoded, true);
-      } else {
-        soundNotification.playBarcodeErrorBeep();
-        setLastScannedProduct(null);
-        setScanStatusMessage(
-          'Barkod net okunamadı. Lütfen barkodu çerçeveye yaklaştırıp tekrar çekin.'
-        );
-      }
-    } finally {
-      setIsDecodingPhoto(false);
-      if (nativeCameraInputRef.current) {
-        nativeCameraInputRef.current.value = '';
-      }
-    }
-  };
-
   const startScanner = async (overrideFacing?: 'environment' | 'user') => {
     const activeFacing = overrideFacing || facingMode;
     setIsInitializing(true);
     setErrorMessage(null);
     setHasTorch(false);
     setTorchOn(false);
+    setMaxZoom(1);
+    setZoomHigh(false);
 
     try {
       await stopScanner();
 
-      // Endüstriyel lazer el terminali ise ve canlı kamera desteklenmiyorsa lazer moduna geç;
-      // ancak iPhone / Android telefonlarda ASLA el terminali moduna düşme, mutlaka kamerayı aç!
       if (!canUseLiveWebRtcCamera()) {
         if (isIndustrialHandheldDevice()) {
           setHasCameraDevice(false);
@@ -403,7 +312,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           return;
         }
         setHasCameraDevice(true);
-        setScanMode('native_photo');
+        setScanMode('bridge_camera');
         setIsInitializing(false);
         return;
       }
@@ -420,18 +329,17 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
       const html5QrCode = new Html5Qrcode(readerElementId, {
         formatsToSupport: SUPPORTED_BARCODE_FORMATS,
+        useBarCodeDetectorIfSupported: true,
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
         verbose: false,
       });
 
       scannerRef.current = html5QrCode;
 
-      const scanConfig = {
-        fps: 20,
-        qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-          const safeW = Math.max(150, Math.min(280, Math.floor((viewfinderWidth || 280) * 0.82)));
-          const safeH = Math.max(105, Math.min(180, Math.floor((viewfinderHeight || 220) * 0.52)));
-          return { width: safeW, height: safeH };
-        },
+      const qrboxFn = (viewfinderWidth: number, viewfinderHeight: number) => {
+        const safeW = Math.max(190, Math.min(340, Math.floor((viewfinderWidth || 300) * 0.86)));
+        const safeH = Math.max(130, Math.min(220, Math.floor((viewfinderHeight || 240) * 0.56)));
+        return { width: safeW, height: safeH };
       };
 
       const onSuccess = (decodedText: string) => {
@@ -440,14 +348,35 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       const onIgnoreFrame = () => {};
 
       let started = false;
-      const constraintCandidates: Array<MediaTrackConstraints | string> = [
-        { facingMode: { ideal: activeFacing } },
-        { facingMode: activeFacing },
+      const startAttempts: Array<{
+        cam: MediaTrackConstraints | string;
+        cfg: {
+          fps: number;
+          qrbox: typeof qrboxFn;
+          videoConstraints?: MediaTrackConstraints;
+        };
+      }> = [
+        {
+          cam: { facingMode: { ideal: activeFacing } },
+          cfg: {
+            fps: 20,
+            qrbox: qrboxFn,
+            videoConstraints: {
+              facingMode: { ideal: activeFacing },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+          },
+        },
+        {
+          cam: { facingMode: activeFacing },
+          cfg: { fps: 20, qrbox: qrboxFn },
+        },
       ];
 
-      for (const candidate of constraintCandidates) {
+      for (const attempt of startAttempts) {
         try {
-          await html5QrCode.start(candidate, scanConfig, onSuccess, onIgnoreFrame);
+          await html5QrCode.start(attempt.cam, attempt.cfg, onSuccess, onIgnoreFrame);
           started = true;
           break;
         } catch {
@@ -461,7 +390,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           const preferred =
             cams.find((c) => /back|rear|arka|environment/i.test(c.label || '')) ||
             cams[cams.length - 1];
-          await html5QrCode.start(preferred.id, scanConfig, onSuccess, onIgnoreFrame);
+          await html5QrCode.start(
+            preferred.id,
+            { fps: 20, qrbox: qrboxFn },
+            onSuccess,
+            onIgnoreFrame
+          );
           started = true;
         }
       }
@@ -485,9 +419,15 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       }
 
       try {
-        const capabilities = html5QrCode.getRunningTrackCapabilities();
-        if ((capabilities as any)?.torch) {
+        const capabilities = html5QrCode.getRunningTrackCapabilities() as any;
+        if (capabilities?.torch) {
           setHasTorch(true);
+        }
+        if (capabilities?.zoom && typeof capabilities.zoom.max === 'number' && capabilities.zoom.max >= 1.6) {
+          setMaxZoom(Math.min(2.2, capabilities.zoom.max));
+        }
+        if (Array.isArray(capabilities?.focusMode) && capabilities.focusMode.includes('continuous')) {
+          html5QrCode.applyVideoConstraints({ advanced: [{ focusMode: 'continuous' } as any] }).catch(() => {});
         }
       } catch {
         setHasTorch(false);
@@ -502,15 +442,103 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         setIsInitializing(false);
         setErrorMessage(null);
       } else {
-        // iPhone / Mobil cihazda canlı WebRTC kamera izni kapalıysa veya HTTP bağlantısıysa
-        // doğrudan yerleşik iPhone Kamera (capture="environment") moduna geçir!
-        setHasCameraDevice(true);
-        setScanMode('native_photo');
         setIsInitializing(false);
-        setErrorMessage(null);
+        setErrorMessage(
+          'Canlı kamera erişimi açılamadı. Lütfen tarayıcı kamera iznini onaylayın veya aşağıdaki canlı okuyucuyu açın.'
+        );
       }
     }
   };
+
+  // HTTP sunucuda çalışan cihazlar için izole HTTPS canlı barkod kamerası (postMessage + anlık relay senkronu)
+  useEffect(() => {
+    if (!isOpen || !activeBridgeSid) return;
+
+    const applyItems = (items: RelayedBarcodeItem[]) => {
+      if (!Array.isArray(items) || items.length === 0) return;
+      const sorted = [...items].sort((a, b) => Number(a.seq) - Number(b.seq));
+      for (const item of sorted) {
+        const seq = Number(item?.seq);
+        if (!Number.isInteger(seq) || seq <= processedBridgeSeqRef.current) continue;
+        processedBridgeSeqRef.current = seq;
+        const qty = Number(item?.qty) || 1;
+        handleDecodedRef.current(String(item.code || ''), true, qty, true);
+      }
+    };
+
+    const onWindowMessage = (ev: MessageEvent) => {
+      const d = ev?.data;
+      if (!d || d.type !== 'PLASIYER_BARCODE_SCAN') return;
+      if (d.sid && d.sid !== activeBridgeSid) return;
+      if (Array.isArray(d.items)) {
+        applyItems(d.items);
+      } else if (d.item) {
+        applyItems([d.item]);
+      }
+    };
+
+    let disposed = false;
+    let tickCount = 0;
+
+    const pollRelay = async (forceCloudBlob = false) => {
+      if (disposed || !activeBridgeSid) return;
+      const after = processedBridgeSeqRef.current;
+      const urls: string[] = [`/api/barcode-relay?sid=${encodeURIComponent(activeBridgeSid)}&after=${after}`];
+      if (forceCloudBlob || tickCount % 2 === 0) {
+        urls.push(
+          `${LIVE_BARCODE_BRIDGE_BASE}/api/barcode-relay?sid=${encodeURIComponent(
+            activeBridgeSid
+          )}&after=${after}&blob=1`
+        );
+      }
+      tickCount += 1;
+
+      for (const url of urls) {
+        try {
+          const resp = await fetch(url, { cache: 'no-store' });
+          if (!resp.ok) continue;
+          const data = await resp.json();
+          if (data?.found && Array.isArray(data.items) && data.items.length > 0) {
+            applyItems(data.items);
+          }
+        } catch {
+          // ignore transient network error
+        }
+      }
+    };
+
+    const onWakeUp = () => {
+      if (document.visibilityState === 'visible') {
+        pollRelay(true);
+      }
+    };
+
+    window.addEventListener('message', onWindowMessage);
+    window.addEventListener('focus', onWakeUp);
+    window.addEventListener('pageshow', onWakeUp);
+    document.addEventListener('visibilitychange', onWakeUp);
+
+    pollRelay(true);
+    const timerId = setInterval(() => {
+      pollRelay(false);
+    }, 550);
+
+    return () => {
+      disposed = true;
+      clearInterval(timerId);
+      window.removeEventListener('message', onWindowMessage);
+      window.removeEventListener('focus', onWakeUp);
+      window.removeEventListener('pageshow', onWakeUp);
+      document.removeEventListener('visibilitychange', onWakeUp);
+    };
+  }, [isOpen, activeBridgeSid]);
+
+  useEffect(() => {
+    if (bridgeSessionId) {
+      processedBridgeSeqRef.current = 0;
+      setActiveBridgeSid(bridgeSessionId);
+    }
+  }, [bridgeSessionId]);
 
   // El Terminali modundayken sanal klavye açmayan yakalama inputunu odakta tut
   useEffect(() => {
@@ -553,6 +581,19 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
+  const toggleZoom = async () => {
+    if (!scannerRef.current || maxZoom < 1.6) return;
+    try {
+      const nextHigh = !zoomHigh;
+      await scannerRef.current.applyVideoConstraints({
+        advanced: [{ zoom: nextHigh ? maxZoom : 1 } as any],
+      });
+      setZoomHigh(nextHigh);
+    } catch (err) {
+      console.warn('Zoom error:', err);
+    }
+  };
+
   const toggleCameraFacing = async () => {
     const newFacing = facingMode === 'environment' ? 'user' : 'environment';
     setFacingMode(newFacing);
@@ -563,20 +604,28 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }, 150);
   };
 
-  const switchMode = async (nextMode: 'camera' | 'native_photo' | 'handheld') => {
+  const switchMode = async (nextMode: 'camera' | 'bridge_camera' | 'handheld') => {
     if (nextMode === scanMode) return;
     setErrorMessage(null);
     if (nextMode === 'handheld') {
       await stopScanner();
       setIsInitializing(false);
       setScanMode('handheld');
-    } else if (nextMode === 'native_photo') {
+    } else if (nextMode === 'bridge_camera') {
       await stopScanner();
       setIsInitializing(false);
-      setScanMode('native_photo');
+      setScanMode('bridge_camera');
     } else {
       setScanMode('camera');
       startScanner();
+    }
+  };
+
+  const handleOpenLiveBridgeManually = () => {
+    const sid = openLiveBarcodeBridgePopup({ selectOnly });
+    if (sid) {
+      processedBridgeSeqRef.current = 0;
+      setActiveBridgeSid(sid);
     }
   };
 
@@ -593,15 +642,16 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       if (typeof document !== 'undefined') {
         (document.activeElement as HTMLElement | null)?.blur?.();
       }
-      if (initialCaptureFile) {
-        setScanMode('native_photo');
-        setIsInitializing(false);
-        handleNativePhotoCaptured(initialCaptureFile).finally(() => {
-          onInitialFileConsumed?.();
-        });
-      } else if (!canUseLiveWebRtcCamera() && !isIndustrialHandheldDevice()) {
-        setScanMode('native_photo');
-        setIsInitializing(false);
+      if (!canUseLiveWebRtcCamera()) {
+        if (isIndustrialHandheldDevice()) {
+          setHasCameraDevice(false);
+          setScanMode('handheld');
+          setIsInitializing(false);
+        } else {
+          setHasCameraDevice(true);
+          setScanMode('bridge_camera');
+          setIsInitializing(false);
+        }
       } else {
         setScanMode('camera');
         startScanner();
@@ -612,7 +662,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       setScanStatusMessage(null);
       setQtyDraft(null);
       setWedgeBuffer('');
-      setIsDecodingPhoto(false);
+      setActiveBridgeSid(null);
+      processedBridgeSeqRef.current = 0;
     }
 
     return () => {
@@ -620,14 +671,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen || !initialCaptureFile) return;
-    handleNativePhotoCaptured(initialCaptureFile).finally(() => {
-      onInitialFileConsumed?.();
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialCaptureFile]);
 
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return;
@@ -660,19 +703,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   const modalBody = (
     <div className="fixed inset-0 z-[150] h-[100dvh] max-h-[100dvh] bg-black/95 backdrop-blur-md flex flex-col justify-between p-3 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] sm:p-5 select-none overscroll-none">
-      {/* iPhone & Tüm Mobil Tarayıcılarda (HTTP dahil) Doğrudan Arka Kamerayı Açan Yerleşik Input */}
-      <input
-        id={nativeCameraInputId}
-        ref={nativeCameraInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) handleNativePhotoCaptured(f);
-        }}
-        className="hidden"
-      />
       {/* Üst Bar & Kontroller */}
       <div className="flex items-center justify-between text-white z-20 gap-2 flex-wrap">
         <div className="flex items-center gap-2">
@@ -707,7 +737,15 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           {hasCameraDevice && (
             <button
               type="button"
-              onClick={() => switchMode(scanMode === 'handheld' ? 'camera' : 'handheld')}
+              onClick={() =>
+                switchMode(
+                  scanMode === 'handheld'
+                    ? canUseLiveWebRtcCamera()
+                      ? 'camera'
+                      : 'bridge_camera'
+                    : 'handheld'
+                )
+              }
               className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-200 border border-slate-700 flex items-center gap-1 transition"
             >
               {scanMode === 'handheld' ? (
@@ -738,6 +776,21 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             <Sparkles className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Seri Mod</span>
           </button>
+
+          {scanMode === 'camera' && maxZoom >= 1.6 && (
+            <button
+              type="button"
+              onClick={toggleZoom}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold border transition ${
+                zoomHigh
+                  ? 'bg-emerald-600 text-white border-emerald-400'
+                  : 'bg-slate-800/90 text-slate-200 border-slate-700/80'
+              }`}
+              title="Yakınlaştır (1x / 2x)"
+            >
+              {zoomHigh ? '2x' : '1x'}
+            </button>
+          )}
 
           {scanMode === 'camera' && (
             <button
@@ -775,51 +828,38 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         </div>
       </div>
 
-      {/* Orta Alan: Kamera Vizörü VEYA Kamerasız El Terminali Lazer Dinleme Ekranı */}
+      {/* Orta Alan: Canlı Kamera Vizörü, HTTPS Canlı Kamera Köprüsü VEYA El Terminali Lazer Dinleme Ekranı */}
       <div className="relative flex-1 flex items-center justify-center overflow-hidden my-3 rounded-3xl bg-slate-950 border border-slate-800 shadow-2xl">
         <div
           id={readerElementId}
-          className={`w-full max-w-sm rounded-3xl overflow-hidden ${
-            scanMode !== 'camera' ? 'hidden' : ''
-          }`}
+          className={scanMode !== 'camera' ? 'hidden' : ''}
         />
 
-        {scanMode === 'native_photo' ? (
-          <div className="flex flex-col items-center justify-center text-center p-6 max-w-sm mx-auto space-y-4">
-            <div className="w-24 h-24 rounded-3xl bg-blue-500/20 border-2 border-blue-400/50 flex flex-col items-center justify-center relative shadow-lg shadow-blue-500/20">
-              {isDecodingPhoto ? (
-                <RefreshCw className="w-11 h-11 text-blue-400 animate-spin" />
-              ) : (
-                <Camera className="w-11 h-11 text-blue-400" />
-              )}
+        {scanMode === 'bridge_camera' ? (
+          <div className="flex flex-col items-center justify-center text-center p-6 max-w-sm mx-auto space-y-4 z-20">
+            <div className="w-28 h-24 rounded-3xl bg-slate-900 border-2 border-sky-400/70 flex flex-col items-center justify-center relative overflow-hidden shadow-lg shadow-sky-500/20">
+              <ScanBarcode className="w-11 h-11 text-sky-400" />
+              <div className="barcode-laser-sweep" />
             </div>
 
             <div className="space-y-1.5">
               <h3 className="text-base font-extrabold text-white">
-                {isDecodingPhoto ? 'Barkod Çözümleniyor...' : 'Mobil Kamera ile Barkod Okut'}
+                Canlı Barkod Kamerası Aktif
               </h3>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Aşağıdaki butona dokunarak telefonunuzun <strong className="text-blue-400">arka kamerasını</strong> açın ve ürün barkodunu çekin. Ürün anında sepete eklenecektir.
+                Açılan <strong className="text-sky-400">Canlı Barkod Okuyucu</strong> penceresindeki{' '}
+                <strong className="text-rose-400">kırmızı barkod okuma çizgisine</strong> barkodu tutun; okutulan her ürün anında sepetinize aktarılır.
               </p>
             </div>
 
-            <label
-              htmlFor={nativeCameraInputId}
-              className="w-full py-3.5 px-5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-extrabold text-sm shadow-xl shadow-blue-600/30 flex items-center justify-center gap-2 cursor-pointer transition"
+            <button
+              type="button"
+              onClick={handleOpenLiveBridgeManually}
+              className="w-full py-3.5 px-5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-extrabold text-sm shadow-xl shadow-blue-600/30 flex items-center justify-center gap-2 transition"
             >
               <Camera className="w-5 h-5" />
-              <span>{lastScannedProduct ? 'Yeni Barkod Çek (Kamerayı Aç)' : 'Kamerayı Aç & Barkod Okut'}</span>
-            </label>
-
-            {canUseLiveWebRtcCamera() && (
-              <button
-                type="button"
-                onClick={() => switchMode('camera')}
-                className="text-xs font-bold text-sky-400 hover:text-sky-300 underline"
-              >
-                Canlı Video Okuyucuyu Dene
-              </button>
-            )}
+              <span>Canlı Barkod Kamerasını Aç</span>
+            </button>
           </div>
         ) : scanMode === 'handheld' ? (
           <div
@@ -839,7 +879,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 if (wedgeAutoSubmitTimerRef.current) {
                   clearTimeout(wedgeAutoSubmitTimerRef.current);
                 }
-                // Enter göndermeyen (sadece metin basan) el terminali okuyucuları için 140ms otomatik yakalama
                 if (val.trim().length >= 4) {
                   wedgeAutoSubmitTimerRef.current = setTimeout(() => {
                     const code = val.trim();
@@ -863,9 +902,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               aria-label="El Terminali Barkod Yakalayıcı"
             />
 
-            <div className="w-24 h-24 rounded-3xl bg-emerald-500/15 border-2 border-emerald-500/40 flex flex-col items-center justify-center relative">
+            <div className="w-24 h-24 rounded-3xl bg-emerald-500/15 border-2 border-emerald-500/40 flex flex-col items-center justify-center relative overflow-hidden">
               <ScanBarcode className="w-11 h-11 text-emerald-400" />
-              <div className="w-16 h-0.5 bg-rose-500 shadow-[0_0_10px_#f43f5e] animate-pulse mt-1" />
+              <div className="barcode-laser-sweep" />
             </div>
 
             <div className="space-y-1.5">
@@ -880,36 +919,87 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         ) : (
           <>
             {!errorMessage && !isInitializing && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div className="w-68 h-48 border-2 border-blue-400/70 rounded-2xl relative shadow-[0_0_0_9999px_rgba(0,0,0,0.52)]">
-                  <div className="absolute -top-1 -left-1 w-5 h-5 border-t-4 border-l-4 border-blue-400 rounded-tl-lg" />
-                  <div className="absolute -top-1 -right-1 w-5 h-5 border-t-4 border-r-4 border-blue-400 rounded-tr-lg" />
-                  <div className="absolute -bottom-1 -left-1 w-5 h-5 border-b-4 border-l-4 border-blue-400 rounded-bl-lg" />
-                  <div className="absolute -bottom-1 -right-1 w-5 h-5 border-b-4 border-r-4 border-blue-400 rounded-br-lg" />
-                  <div className="absolute left-2 right-2 h-0.5 bg-rose-500 shadow-[0_0_12px_#f43f5e] animate-pulse top-1/2 -translate-y-1/2" />
+              <div
+                style={{ WebkitTransform: 'translateZ(0)', transform: 'translateZ(0)' }}
+                className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center"
+              >
+                <div className="mb-3 px-3.5 py-1 rounded-full bg-slate-950/80 border border-sky-400/40 text-sky-100 text-[11px] font-bold shadow-md z-30">
+                  Barkodu Kırmızı Çizgiye Hizalayın
+                </div>
+
+                <div
+                  style={{ width: '288px', maxWidth: '84%', height: '188px' }}
+                  className={`rounded-2xl relative shadow-[0_0_0_9999px_rgba(2,6,23,0.56)] transition-colors duration-150 ${
+                    scanFlash ? 'border-2 border-emerald-400' : 'border-2 border-sky-400/80'
+                  }`}
+                >
+                  <div
+                    className={`absolute -top-0.5 -left-0.5 w-6 h-6 border-t-4 border-l-4 rounded-tl-xl ${
+                      scanFlash ? 'border-emerald-400' : 'border-sky-400'
+                    }`}
+                  />
+                  <div
+                    className={`absolute -top-0.5 -right-0.5 w-6 h-6 border-t-4 border-r-4 rounded-tr-xl ${
+                      scanFlash ? 'border-emerald-400' : 'border-sky-400'
+                    }`}
+                  />
+                  <div
+                    className={`absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-4 border-l-4 rounded-bl-xl ${
+                      scanFlash ? 'border-emerald-400' : 'border-sky-400'
+                    }`}
+                  />
+                  <div
+                    className={`absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-4 border-r-4 rounded-br-xl ${
+                      scanFlash ? 'border-emerald-400' : 'border-sky-400'
+                    }`}
+                  />
+
+                  {/* Sabit Merkez Kırmızı Referans Çizgisi */}
+                  <div className="absolute left-2.5 right-2.5 top-1/2 -translate-y-1/2 h-px bg-rose-500/50" />
+
+                  {/* Hareketli Parlak Kırmızı Barkod Okuma Çizgisi */}
+                  <div
+                    className={`barcode-laser-sweep ${
+                      scanFlash ? 'barcode-laser-sweep-flash' : ''
+                    }`}
+                  />
                 </div>
               </div>
             )}
 
             {isInitializing && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-900/90 text-white gap-3 p-4 text-center">
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-900/90 text-white gap-3 p-4 text-center">
                 <RefreshCw className="w-8 h-8 text-blue-400 animate-spin" />
-                <span className="text-xs font-semibold">Barkod Sensörü Hazırlanıyor...</span>
+                <span className="text-xs font-semibold">Canlı Barkod Kamerası Açılıyor...</span>
               </div>
             )}
 
             {errorMessage && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-900/95 text-white gap-3 p-6 text-center">
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-900/95 text-white gap-3 p-6 text-center">
                 <AlertCircle className="w-10 h-10 text-rose-400" />
                 <p className="text-xs text-rose-200">{errorMessage}</p>
-                <button
-                  type="button"
-                  onClick={() => switchMode('handheld')}
-                  className="mt-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 transition"
-                >
-                  <ScanBarcode className="w-3.5 h-3.5" />
-                  <span>El Terminali Moduna Geç</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleOpenLiveBridgeManually();
+                      setErrorMessage(null);
+                      setScanMode('bridge_camera');
+                    }}
+                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 transition"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Canlı Barkod Kamerasını Aç</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('handheld')}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl flex items-center gap-1.5 transition"
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                    <span>El Terminali Modu</span>
+                  </button>
+                </div>
               </div>
             )}
           </>
@@ -918,7 +1008,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         {/* Canlı Tarama Durum Bildirimi */}
         {scanStatusMessage && (
           <div
-            className={`absolute top-4 left-4 right-4 z-30 p-2.5 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 shadow-lg ${
+            className={`absolute top-4 left-4 right-4 z-40 p-2.5 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 shadow-lg ${
               lastScannedProduct
                 ? 'bg-emerald-500/95 text-white border border-emerald-400'
                 : 'bg-rose-500/95 text-white border border-rose-400'
@@ -1081,16 +1171,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               <Keyboard className="w-4 h-4 text-slate-400" />
               <span>Elle Barkod Gir</span>
             </button>
-
-            {scanMode === 'camera' && isMobileCameraPhone() && (
-              <label
-                htmlFor={nativeCameraInputId}
-                className="flex-1 bg-blue-600/90 hover:bg-blue-600 text-white text-xs font-bold py-2.5 rounded-2xl border border-blue-400/40 flex items-center justify-center gap-1.5 cursor-pointer transition active:scale-95"
-              >
-                <Camera className="w-4 h-4" />
-                <span>Net Odak Kamera</span>
-              </label>
-            )}
 
             {cart.length > 0 && !selectOnly && (
               <button

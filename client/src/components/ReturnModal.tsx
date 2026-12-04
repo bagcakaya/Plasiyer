@@ -16,7 +16,12 @@ import {
   ShoppingBag,
   User
 } from 'lucide-react';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
+import {
+  BarcodeScannerModal,
+  canUseLiveWebRtcCamera,
+  isIndustrialHandheldDevice,
+  openLiveBarcodeBridgePopup,
+} from './BarcodeScannerModal';
 import {
   findProductByScannedBarcode,
   registerHardwareBarcodeInterceptor,
@@ -78,6 +83,7 @@ export const ReturnModal: React.FC = () => {
   // Eklenen kalemler
   const [items, setItems] = useState<ReturnItem[]>([]);
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
+  const [bridgeScannerSid, setBridgeScannerSid] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -430,7 +436,18 @@ export const ReturnModal: React.FC = () => {
               {/* Barkod Okutma Kısayolu */}
               <button
                 type="button"
-                onClick={() => setIsScannerOpen(true)}
+                onClick={() => {
+                  if (typeof document !== 'undefined') {
+                    (document.activeElement as HTMLElement | null)?.blur?.();
+                  }
+                  if (!canUseLiveWebRtcCamera() && !isIndustrialHandheldDevice()) {
+                    const sid = openLiveBarcodeBridgePopup({ selectOnly: true });
+                    setBridgeScannerSid(sid);
+                  } else {
+                    setBridgeScannerSid(null);
+                  }
+                  setIsScannerOpen(true);
+                }}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] shadow-xs transition active:scale-95"
               >
                 <ScanBarcode className="w-3.5 h-3.5" />
@@ -677,9 +694,13 @@ export const ReturnModal: React.FC = () => {
       {/* Barkod Okuyucu Modalı */}
       <BarcodeScannerModal
         isOpen={isScannerOpen}
-        onClose={() => setIsScannerOpen(false)}
+        onClose={() => {
+          setIsScannerOpen(false);
+          setBridgeScannerSid(null);
+        }}
         onScan={handleBarcodeScanned}
         selectOnly
+        bridgeSessionId={bridgeScannerSid}
       />
     </div>
   );
