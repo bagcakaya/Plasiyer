@@ -118,6 +118,7 @@ export interface OrderItem {
   originalUnitPrice?: number; // Normal birim fiyat (üstü çizili göstermek için)
   // Cari Satış Fiyat Anlaşması (CARI_ANLASMA_DETAY) Alanları
   isAgreedPrice?: boolean;
+  isCustomPrice?: boolean; // Sepette manuel değiştirilmiş birim fiyat
   discountFormula?: string; // Örn: "7" veya "10+5"
   agreementPriceExclVat?: number; // ERP12 ANLASMA_FIYAT (KDV Hariç)
   agreementDetailId?: string; // ERP12 CARI_ANLASMA_DETAY.ID
@@ -193,6 +194,8 @@ export interface PlasiyerAccount {
   canEditDocs?: boolean;
   // Yöneticinin yetki verdiği plasiyer Stokta Bulunmayan (Tükendi) ürünleri satabilir (Yönetici için varsayılan true, Plasiyer için varsayılan false)
   canSellOutOfStock?: boolean;
+  // Yöneticinin yetki verdiği plasiyer Sepetteyken ürün sipariş fiyatını değiştirebilir (Yönetici için varsayılan true, Plasiyer için varsayılan false)
+  canEditPrices?: boolean;
   // 1'e 1 Cihaz Kilidi (GUNEYLERLUKS ve sonraki firmalarda ilk giriş yapılan cihaz)
   boundDeviceId?: string;
   boundDeviceLabel?: string;
@@ -427,6 +430,7 @@ export interface AuthUser {
   erpForbiddenStockGroups?: string[];
   canEditDocs?: boolean;
   canSellOutOfStock?: boolean;
+  canEditPrices?: boolean;
   token?: string;
 }
 

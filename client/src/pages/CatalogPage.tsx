@@ -30,7 +30,11 @@ import {
   Pencil,
   RotateCcw,
 } from 'lucide-react';
-import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
+import {
+  BarcodeScannerModal,
+  canUseLiveWebRtcCamera,
+  isMobileCameraPhone,
+} from '../components/BarcodeScannerModal';
 import { ProductDetailModal } from '../components/ProductDetailModal';
 import { ProductPhotoModal } from '../components/ProductPhotoModal';
 import { CategoryStoriesBar } from '../components/CategoryStoriesBar';
@@ -82,6 +86,8 @@ export const CatalogPage: React.FC = () => {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [initialScannerFile, setInitialScannerFile] = useState<File | null>(null);
+  const catalogCameraInputRef = useRef<HTMLInputElement | null>(null);
   const [scanToast, setScanToast] = useState<{ message: string; success: boolean } | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
     const saved = localStorage.getItem('plasiyer_catalog_view_mode');
@@ -636,18 +642,59 @@ export const CatalogPage: React.FC = () => {
           {viewMode === 'grid' ? <List className="w-5 h-5" /> : <LayoutGrid className="w-5 h-5" />}
         </button>
 
-        {/* Barkod Okuma Butonu */}
-        <button
-          onClick={() => setIsScannerOpen(true)}
-          className={`px-3.5 rounded-xl flex items-center justify-center shadow-xs transition active:scale-95 shrink-0 text-white ${
-            userRole === 'customer'
-              ? 'bg-emerald-600 hover:bg-emerald-700'
-              : 'bg-blue-600 hover:bg-blue-700'
-          }`}
-          title="Kamera ile Barkod Oku"
-        >
-          <ScanBarcode className="w-5 h-5" />
-        </button>
+        {/* Barkod Okuma Butonu (iPhone HTTP & HTTPS %100 Kamera Açma Garantili) */}
+        <input
+          id="catalog-direct-barcode-camera-input"
+          ref={catalogCameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) {
+              setInitialScannerFile(f);
+              setIsScannerOpen(true);
+            }
+            e.target.value = '';
+          }}
+          className="hidden"
+        />
+        {isMobileCameraPhone() && !canUseLiveWebRtcCamera() ? (
+          <label
+            htmlFor="catalog-direct-barcode-camera-input"
+            onClick={() => {
+              if (typeof document !== 'undefined') {
+                (document.activeElement as HTMLElement | null)?.blur?.();
+              }
+            }}
+            className={`px-3.5 rounded-xl flex items-center justify-center shadow-xs transition active:scale-95 shrink-0 text-white cursor-pointer ${
+              userRole === 'customer'
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : 'bg-blue-600 hover:bg-blue-700'
+            }`}
+            title="Kamera ile Barkod Oku"
+          >
+            <ScanBarcode className="w-5 h-5" />
+          </label>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof document !== 'undefined') {
+                (document.activeElement as HTMLElement | null)?.blur?.();
+              }
+              setIsScannerOpen(true);
+            }}
+            className={`px-3.5 rounded-xl flex items-center justify-center shadow-xs transition active:scale-95 shrink-0 text-white ${
+              userRole === 'customer'
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : 'bg-blue-600 hover:bg-blue-700'
+            }`}
+            title="Kamera ile Barkod Oku"
+          >
+            <ScanBarcode className="w-5 h-5" />
+          </button>
+        )}
       </div>
 
       {/* Barkod Kamera Modalı */}
@@ -655,6 +702,8 @@ export const CatalogPage: React.FC = () => {
         isOpen={isScannerOpen}
         onClose={() => setIsScannerOpen(false)}
         onScan={handleBarcodeScanned}
+        initialCaptureFile={initialScannerFile}
+        onInitialFileConsumed={() => setInitialScannerFile(null)}
       />
 
       {/* Üst Sayfa Başına Ürün Seçici, Sayfalama & Stokta Bulunanlar Barı (Görsel-3) */}

@@ -31,7 +31,10 @@ import {
   Receipt,
   FileCheck,
   FileSignature,
-  Handshake
+  Handshake,
+  Pencil,
+  RotateCcw,
+  X,
 } from 'lucide-react';
 
 const formatCurrency = (val: number) => {
@@ -53,18 +56,44 @@ const formatOrderDate = (isoDate?: string) => {
 
 interface CartItemRowProps {
   item: OrderItem;
+  canEditPrices: boolean;
   removeFromCart: (productId: string) => void;
   updateCartItemQuantity: (productId: string, quantity: number) => void;
+  updateCartItemPrice: (productId: string, unitPrice: number) => void;
+  resetCartItemPrice: (productId: string) => void;
   toggleCartItemSelected: (productId: string) => void;
 }
 
 const CartItemRow: React.FC<CartItemRowProps> = ({
   item,
+  canEditPrices,
   removeFromCart,
   updateCartItemQuantity,
+  updateCartItemPrice,
+  resetCartItemPrice,
   toggleCartItemSelected,
 }) => {
   const isSelected = item.selected !== false;
+  const [isEditingPrice, setIsEditingPrice] = useState(false);
+  const [priceDraft, setPriceDraft] = useState<string>(() =>
+    String(Number(item.netPrice.toFixed(2)))
+  );
+
+  useEffect(() => {
+    if (!isEditingPrice) {
+      setPriceDraft(String(Number(item.netPrice.toFixed(2))));
+    }
+  }, [item.netPrice, isEditingPrice]);
+
+  const commitPriceChange = () => {
+    const parsed = parseFloat(priceDraft.replace(',', '.').trim());
+    if (Number.isFinite(parsed) && parsed > 0) {
+      updateCartItemPrice(item.productId, parsed);
+    } else {
+      setPriceDraft(String(Number(item.netPrice.toFixed(2))));
+    }
+    setIsEditingPrice(false);
+  };
 
   const imageUrl = getProductImageUrl(
     item.productName,
@@ -175,6 +204,25 @@ const CartItemRow: React.FC<CartItemRowProps> = ({
                     {formatCurrency(item.netPrice)}
                   </strong>
                 </span>
+              ) : item.isCustomPrice ? (
+                <>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[10px] font-extrabold">
+                    <Pencil className="w-2.5 h-2.5 shrink-0" />
+                    <span>Özel Fiyat</span>
+                  </span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+                    Birim:{' '}
+                    {item.originalUnitPrice &&
+                      Math.abs(item.originalUnitPrice - item.netPrice) >= 0.01 && (
+                        <span className="line-through text-slate-400 dark:text-slate-500 mr-1.5 font-normal">
+                          {formatCurrency(item.originalUnitPrice)}
+                        </span>
+                      )}
+                    <strong className="font-extrabold text-amber-600 dark:text-amber-400">
+                      {formatCurrency(item.netPrice)}
+                    </strong>
+                  </span>
+                </>
               ) : (
                 <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
                   Birim Fiyatı:{' '}
@@ -182,6 +230,78 @@ const CartItemRow: React.FC<CartItemRowProps> = ({
                     {formatCurrency(item.unitPrice)}
                   </strong>
                 </span>
+              )}
+
+              {/* Yetkili Plasiyer / Yönetici İçin Sepette Birim Fiyat Değiştirme Kontrolü */}
+              {canEditPrices && !item.isGift && !isEditingPrice && (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPriceDraft(String(Number(item.netPrice.toFixed(2))));
+                      setIsEditingPrice(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/70 text-amber-700 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700/70 text-[11px] font-extrabold transition active:scale-95"
+                    title="Sipariş birim fiyatını değiştir"
+                  >
+                    <Pencil className="w-3 h-3 shrink-0" />
+                    <span>Fiyat Değiştir</span>
+                  </button>
+
+                  {item.isCustomPrice && (
+                    <button
+                      type="button"
+                      onClick={() => resetCartItemPrice(item.productId)}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] font-bold transition active:scale-95"
+                      title="Liste / anlaşma fiyatına geri döndür"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      <span>Sıfırla</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {canEditPrices && !item.isGift && isEditingPrice && (
+                <div className="w-full mt-1 p-2 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/80 flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-extrabold text-amber-800 dark:text-amber-200 shrink-0">
+                    Yeni Fiyat (₺):
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    data-no-autoscroll="true"
+                    autoFocus
+                    value={priceDraft}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setPriceDraft(e.target.value.replace(/[^0-9.,]/g, ''))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitPriceChange();
+                      } else if (e.key === 'Escape') {
+                        setIsEditingPrice(false);
+                      }
+                    }}
+                    className="w-24 sm:w-28 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-400 dark:border-amber-600 text-xs sm:text-sm font-black text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={commitPriceChange}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition active:scale-95"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>Uygula</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingPrice(false)}
+                    className="p-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:text-slate-300"
+                    title="Vazgeç"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               )}
 
               {/* Telefon ekranında (Görsel-2) satır toplam tutarını burada kalın puntoyla göster */}
@@ -289,6 +409,7 @@ const CartItemRow: React.FC<CartItemRowProps> = ({
 export const CartPage: React.FC = () => {
   const { 
     userRole,
+    canEditPrices,
     currentCustomerUser,
     selectedCustomer, 
     selectCustomer,
@@ -296,6 +417,8 @@ export const CartPage: React.FC = () => {
     cart, 
     cartSummary, 
     updateCartItemQuantity, 
+    updateCartItemPrice,
+    resetCartItemPrice,
     toggleCartItemSelected,
     setAllCartItemsSelected,
     removeFromCart, 
@@ -743,8 +866,11 @@ export const CartPage: React.FC = () => {
           <CartItemRow
             key={item.productId}
             item={item}
+            canEditPrices={canEditPrices}
             removeFromCart={removeFromCart}
             updateCartItemQuantity={updateCartItemQuantity}
+            updateCartItemPrice={updateCartItemPrice}
+            resetCartItemPrice={resetCartItemPrice}
             toggleCartItemSelected={toggleCartItemSelected}
           />
         ))}

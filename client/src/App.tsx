@@ -138,6 +138,10 @@ const AppContent: React.FC = () => {
   const isReelsCustomersView = activeTab === 'customers' && userRole !== 'customer';
 
   React.useEffect(() => {
+    // Sekme geçişlerinde açık kalmış olabilecek modal scroll kilitlerini temizle
+    document.documentElement.classList.remove('modal-scroll-lock');
+    document.documentElement.style.overflow = '';
+    document.body.style.overflow = '';
     window.scrollTo(0, 0);
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
@@ -167,7 +171,7 @@ const AppContent: React.FC = () => {
       <div
         className={`flex-1 flex flex-col min-w-0 bg-slate-50 dark:bg-slate-950 safe-top md:pt-0 ${
           isReelsCustomersView
-            ? 'fixed inset-0 md:static md:h-[100dvh] overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom,0px))] md:pb-0'
+            ? 'h-[100dvh] max-h-[100dvh] overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom,0px))] md:pb-0'
             : 'min-h-screen relative'
         }`}
       >

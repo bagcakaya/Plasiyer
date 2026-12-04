@@ -185,6 +185,10 @@ export const LoginPage: React.FC = () => {
           acc.accountRole === 'manager'
             ? acc.canSellOutOfStock ?? true
             : Boolean(acc.canSellOutOfStock),
+        canEditPrices:
+          acc.accountRole === 'manager'
+            ? acc.canEditPrices ?? true
+            : Boolean(acc.canEditPrices),
       };
 
       login(authUser);

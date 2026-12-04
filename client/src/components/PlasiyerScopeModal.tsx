@@ -13,6 +13,7 @@ import {
   Truck,
   CheckCircle2,
   FileCheck,
+  Tag,
 } from 'lucide-react';
 import { db } from '../db';
 import type { Customer, PlasiyerAccount, Product, ServerConfig } from '../types';
@@ -55,6 +56,7 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
   const [selectedStockGroups, setSelectedStockGroups] = useState<string[]>([]);
   const [canEditDocs, setCanEditDocs] = useState<boolean>(false);
   const [canSellOutOfStock, setCanSellOutOfStock] = useState<boolean>(false);
+  const [canEditPrices, setCanEditPrices] = useState<boolean>(false);
 
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -98,6 +100,11 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
       account.accountRole === 'manager'
         ? account.canSellOutOfStock ?? true
         : Boolean(account.canSellOutOfStock)
+    );
+    setCanEditPrices(
+      account.accountRole === 'manager'
+        ? account.canEditPrices ?? true
+        : Boolean(account.canEditPrices)
     );
 
     // Eğer yerel IndexedDB'de cari/stok yoksa veya başka firma düzenleniyorsa canlı API'den çek
@@ -253,6 +260,7 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
             : selectedStockGroups,
           canEditDocs,
           canSellOutOfStock,
+          canEditPrices,
         },
         resolvedConfig
       );
@@ -451,6 +459,80 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
                     Yönetici yetkisiyle plasiyer stokta bulunmayan (0 / Tükendi) ürünleri sepete ekleyip sipariş, fiş veya fatura kesebilir.
+                  </p>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* BÖLÜM 0C: SEPETTE SİPARİŞ FİYATI DEĞİŞTİRME YETKİSİ */}
+          <div className="rounded-2xl border border-amber-200 dark:border-amber-900/60 p-4 space-y-3 bg-amber-50/40 dark:bg-amber-950/20">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Tag className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                  Sepette Sipariş Fiyatı Değiştirme Yetkisi
+                </h4>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  canEditPrices
+                    ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-700 dark:text-amber-300'
+                    : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {canEditPrices ? 'Yetki Açık: Fiyat Değiştirebilir' : 'Yetki Kapalı: Sabit Fiyat'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setCanEditPrices(false)}
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
+                  !canEditPrices
+                    ? 'bg-slate-100 dark:bg-slate-800/90 border-slate-500 ring-2 ring-slate-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                }`}
+              >
+                <Lock
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    !canEditPrices ? 'text-slate-700 dark:text-slate-200' : 'text-slate-400'
+                  }`}
+                />
+                <div>
+                  <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <span>Fiyat Değiştiremez</span>
+                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-black">
+                      VARSAYILAN
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    Plasiyer sepetteyken ürünlerin liste veya anlaşmalı birim fiyatlarını değiştiremez.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCanEditPrices(true)}
+                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
+                  canEditPrices
+                    ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-500 ring-2 ring-amber-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                }`}
+              >
+                <Tag
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    canEditPrices ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'
+                  }`}
+                />
+                <div>
+                  <div className="font-extrabold text-slate-900 dark:text-white">
+                    Sipariş Fiyatı Değiştirir
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    Yönetici yetkisiyle plasiyer sepetteyken ürünlerin sipariş birim fiyatını manuel değiştirebilir.
                   </p>
                 </div>
               </button>

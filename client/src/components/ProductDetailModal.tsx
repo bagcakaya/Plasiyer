@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  X, ShoppingBag, Plus, Minus, Check, TrendingDown, Barcode, Camera, Maximize2, FileSignature, RotateCcw 
+  X, ShoppingBag, Plus, Minus, Check, TrendingDown, Barcode, Camera, Maximize2, FileSignature, RotateCcw, MapPin 
 } from 'lucide-react';
 import type { Product, Customer } from '../types';
 import { useApp } from '../context/AppContext';
@@ -218,6 +218,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   const lineTotal = effectiveUnitPrice * effectiveQty;
 
+  const locationStockEntries: Array<[string, number]> = (() => {
+    if (product.locationStocks && Object.keys(product.locationStocks).length > 0) {
+      return Object.entries(product.locationStocks)
+        .map(([locName, qty]) => [locName.trim(), Number(qty || 0)] as [string, number])
+        .filter(([locName]) => Boolean(locName))
+        .sort((a, b) => {
+          const aMerkez = a[0].toLocaleUpperCase('tr-TR') === 'MERKEZ' ? -1 : 0;
+          const bMerkez = b[0].toLocaleUpperCase('tr-TR') === 'MERKEZ' ? -1 : 0;
+          if (aMerkez !== bMerkez) return aMerkez - bMerkez;
+          if (b[1] !== a[1]) return b[1] - a[1];
+          return a[0].localeCompare(b[0], 'tr-TR');
+        });
+    }
+    return [['Merkez', Number(product.stockQuantity || 0)]];
+  })();
+
   const modalContent = (
     <div className="fixed inset-0 z-[100] bg-slate-950 sm:bg-black/75 sm:backdrop-blur-sm flex items-stretch sm:items-center justify-center p-0 sm:p-4 overscroll-none animate-in fade-in">
       <div className="bg-white dark:bg-slate-900 w-full sm:max-w-md h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[92vh] rounded-none sm:rounded-3xl shadow-2xl border-0 sm:border border-slate-200 dark:border-slate-800 overflow-hidden overscroll-none flex flex-col">
@@ -327,6 +343,57 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               {product.name}
             </h2>
           </div>
+
+          {/* Lokasyon Bazlı Stok Dağılımı (Görsel-2 Boşluk Alanı) */}
+          {userRole !== 'customer' && locationStockEntries.length > 0 && (
+            <div className="p-2.5 sm:p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-800/55 border border-slate-200/90 dark:border-slate-700/80 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                  <MapPin className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>Lokasyon Bazlı Stok Durumu</span>
+                </span>
+                <span className="text-[10px] font-bold text-slate-400 dark:text-slate-400">
+                  Toplam: {Number(product.stockQuantity || 0).toLocaleString('tr-TR')} {product.unit}
+                </span>
+              </div>
+
+              <div
+                className={`grid ${
+                  locationStockEntries.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                } gap-1.5 max-h-28 overflow-y-auto pr-0.5`}
+              >
+                {locationStockEntries.map(([locName, qty]) => {
+                  const hasStock = qty > 0;
+                  return (
+                    <div
+                      key={locName}
+                      className={`px-2.5 py-1.5 rounded-xl border flex items-center justify-between gap-1.5 text-xs ${
+                        hasStock
+                          ? 'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200/90 dark:border-emerald-800/60'
+                          : 'bg-white dark:bg-slate-900/70 border-slate-200/80 dark:border-slate-800'
+                      }`}
+                    >
+                      <span
+                        className="font-bold text-[11px] text-slate-700 dark:text-slate-200 truncate"
+                        title={locName}
+                      >
+                        {locName}
+                      </span>
+                      <span
+                        className={`font-black text-[11px] sm:text-xs shrink-0 ${
+                          hasStock
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-rose-500 dark:text-rose-400'
+                        }`}
+                      >
+                        {qty.toLocaleString('tr-TR')} {product.unit}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Fiyat Kartı (Teklif Modunda Düzenlenebilir Özel Fiyat & İskonto) */}
           {isQuotePricingEnabled ? (

@@ -1331,32 +1331,31 @@ export const erpQueries = {
       }
     }
 
-    // Ürünlerin lokasyon bazlı stoklarını (STOK_MIKTAR / STOK_LOKASYON_BULUNURLUK),
+    // Ürünlerin lokasyon bazlı stoklarını (STOK_MIKTAR ve varsa STOK_LOKASYON_BULUNURLUK),
     // rut stoklarını (CARI_ROOT_STOK) ve plasiyer satılamaz kısıtlarını (CARI_SATILAMAZ_*) paralel çek
-    const [locStockRows, routeStockRows, forbiddenProdRows] = await Promise.all([
+    const [locQtyRows, locAvailRows, routeStockRows, forbiddenProdRows] = await Promise.all([
       executeJsonQuery(`
         SELECT
-          X.stokId,
-          X.locationName,
-          SUM(X.qty) AS qty
-        FROM (
-          SELECT
-            SM.STOK AS stokId,
-            LTRIM(RTRIM(L.AD)) AS locationName,
-            ISNULL(SM.MIKTAR, 0) AS qty
-          FROM STOK_MIKTAR SM WITH(NOLOCK)
-          INNER JOIN LOKASYON L WITH(NOLOCK) ON L.ID = SM.LOKASYON
-          WHERE L.AKTIF = 1 AND LTRIM(RTRIM(ISNULL(L.AD, ''))) <> ''
-          UNION ALL
-          SELECT
+          SM.STOK AS stokId,
+          LTRIM(RTRIM(L.AD)) AS locationName,
+          SUM(ISNULL(SM.MIKTAR, 0)) AS qty
+        FROM STOK_MIKTAR SM WITH(NOLOCK)
+        INNER JOIN LOKASYON L WITH(NOLOCK) ON L.ID = SM.LOKASYON
+        WHERE ISNULL(L.AKTIF, 1) = 1 AND LTRIM(RTRIM(ISNULL(L.AD, ''))) <> ''
+        GROUP BY SM.STOK, LTRIM(RTRIM(L.AD))
+      `).catch(() => []),
+      executeJsonQuery(`
+        IF OBJECT_ID('dbo.STOK_LOKASYON_BULUNURLUK', 'U') IS NOT NULL
+        BEGIN
+          SELECT DISTINCT
             SLB.STOK AS stokId,
-            LTRIM(RTRIM(L.AD)) AS locationName,
-            CAST(0 AS float) AS qty
+            LTRIM(RTRIM(L.AD)) AS locationName
           FROM STOK_LOKASYON_BULUNURLUK SLB WITH(NOLOCK)
           INNER JOIN LOKASYON L WITH(NOLOCK) ON L.ID = SLB.LOKASYON
-          WHERE L.AKTIF = 1 AND ISNULL(SLB.BULUNUR_MU, 1) = 1 AND LTRIM(RTRIM(ISNULL(L.AD, ''))) <> ''
-        ) X
-        GROUP BY X.stokId, X.locationName
+          WHERE ISNULL(L.AKTIF, 1) = 1
+            AND ISNULL(SLB.BULUNUR_MU, 1) = 1
+            AND LTRIM(RTRIM(ISNULL(L.AD, ''))) <> ''
+        END
       `).catch(() => []),
       executeJsonQuery(`
         SELECT DISTINCT
@@ -1378,8 +1377,19 @@ export const erpQueries = {
     ]);
 
     const locStocksByStokId = new Map();
-    if (Array.isArray(locStockRows)) {
-      for (const lr of locStockRows) {
+    if (Array.isArray(locAvailRows)) {
+      for (const ar of locAvailRows) {
+        const sid = String(ar.stokId || '').trim();
+        const locName = String(ar.locationName || '').trim();
+        if (!sid || !locName) continue;
+        if (!locStocksByStokId.has(sid)) locStocksByStokId.set(sid, {});
+        if (locStocksByStokId.get(sid)[locName] === undefined) {
+          locStocksByStokId.get(sid)[locName] = 0;
+        }
+      }
+    }
+    if (Array.isArray(locQtyRows)) {
+      for (const lr of locQtyRows) {
         const sid = String(lr.stokId || '').trim();
         const locName = String(lr.locationName || '').trim();
         if (!sid || !locName) continue;
@@ -1771,7 +1781,33 @@ export const erpQueries = {
       ? (' [Kampanya: ' + order.appliedCampaigns.map(c => c.campaignTitle).join(', ') + ']')
       : '';
     const safeCampaignNotes = campaignNotes.trim().replace(/'/g, "''");
-    const combinedExtraNotes = [safeNotes, safeCampaignNotes].filter(Boolean).join(' ');
+    const PLASIYER_ORDER_COMPLETION_NOTE = 'Plasiyer tarafından Sipariş tamamlandı';
+    const orderDocKind =
+      order.documentType === 'receipt' || String(order.tempId || '').startsWith('FIS-')
+        ? 'receipt'
+        : order.documentType === 'invoice' || String(order.tempId || '').startsWith('FTR-')
+        ? 'invoice'
+        : 'order';
+    const isPlasiyerOrderActor =
+      orderDocKind === 'order' &&
+      safeSalesRepCode !== '' &&
+      safeSalesRepCode !== '0' &&
+      safeSalesRepCode.toUpperCase() !== 'YONETICI' &&
+      !['YONETICI', 'YÖNETİCİ', 'FIRMA YETKILISI', 'FİRMA YETKİLİSİ'].includes(
+        String(order.salesRepName || '').trim().toLocaleUpperCase('tr-TR')
+      );
+    const rawUserOrderNotes = String(order.notes || '')
+      .replace(/^Plasiyer tarafından Sipariş tamamlandı\s*-?\s*/i, '')
+      .trim()
+      .replace(/'/g, "''");
+    const combinedExtraNotes = isPlasiyerOrderActor
+      ? [
+          PLASIYER_ORDER_COMPLETION_NOTE,
+          [rawUserOrderNotes, safeCampaignNotes].filter(Boolean).join(' '),
+        ]
+          .filter(Boolean)
+          .join(' - ')
+      : [safeNotes, safeCampaignNotes].filter(Boolean).join(' ');
 
     // ERP12'de STOK_VARSAYILAN_FIYAT (katalog fiyatları) KDV_DAHILMI = 1 (KDV Dahil) olduğundan,
     // her kalemin DAHIL_FIYAT'ı katalog birim fiyatıdır; KDV hariç FIYAT = DAHIL_FIYAT / (1 + KDV/100) olarak ayrıştırılır.
@@ -1951,6 +1987,7 @@ export const erpQueries = {
 
         DECLARE @aciklamaText nvarchar(500);
         SET @aciklamaText = CASE
+          WHEN ${isPlasiyerOrderActor ? '1 = 1' : '1 = 0'} THEN N'${combinedExtraNotes}'
           WHEN @personelAdSoyad <> N'' AND N'${combinedExtraNotes}' <> N'' THEN @personelAdSoyad + N' - ' + N'${combinedExtraNotes}'
           WHEN @personelAdSoyad <> N'' THEN @personelAdSoyad
           WHEN N'${combinedExtraNotes}' <> N'' THEN N'${combinedExtraNotes}'
@@ -3778,6 +3815,7 @@ export const erpQueries = {
           IZINLI_STOK_GRUPLARI nvarchar(max) NULL,
           BELGE_DUZENLEME_YETKISI bit NOT NULL DEFAULT 0,
           STOKSUZ_SATIS_YETKISI bit NOT NULL DEFAULT 0,
+          SIPARIS_FIYAT_DEGISTIRME_YETKISI bit NOT NULL DEFAULT 0,
           AKTIF bit NOT NULL DEFAULT 1,
           GUNCELLEME_TARIHI datetime NOT NULL DEFAULT GETDATE()
         );
@@ -3798,6 +3836,8 @@ export const erpQueries = {
           ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD BELGE_DUZENLEME_YETKISI bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_BELGEDUZ DEFAULT 0;
         IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'STOKSUZ_SATIS_YETKISI') IS NULL
           ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD STOKSUZ_SATIS_YETKISI bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_STOKSUZ DEFAULT 0;
+        IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'SIPARIS_FIYAT_DEGISTIRME_YETKISI') IS NULL
+          ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD SIPARIS_FIYAT_DEGISTIRME_YETKISI bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_FIYATDEG DEFAULT 0;
       END
       SELECT 1 AS ok;
     `;
@@ -4061,6 +4101,7 @@ export const erpQueries = {
           IZINLI_STOK_GRUPLARI AS allowedStockGroupsJson,
           ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs,
           ISNULL(STOKSUZ_SATIS_YETKISI, 0) AS canSellOutOfStock,
+          ISNULL(SIPARIS_FIYAT_DEGISTIRME_YETKISI, 0) AS canEditPrices,
           CONVERT(varchar(19), GUNCELLEME_TARIHI, 120) AS updatedAt
         FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
         WHERE AKTIF = 1 ${filterSql}
@@ -4091,6 +4132,7 @@ export const erpQueries = {
               allowedStockGroups: parseJsonStringArray(r.allowedStockGroupsJson),
               canEditDocs: role === 'manager' ? true : Boolean(r.canEditDocs),
               canSellOutOfStock: role === 'manager' ? true : Boolean(r.canSellOutOfStock),
+              canEditPrices: role === 'manager' ? true : Boolean(r.canEditPrices),
               updatedAt: String(r.updatedAt || ''),
             };
           });
@@ -4120,6 +4162,7 @@ export const erpQueries = {
         allowedStockGroups: customAcc?.allowedStockGroups ?? undefined,
         canEditDocs: effRole === 'manager' ? true : Boolean(customAcc?.canEditDocs),
         canSellOutOfStock: effRole === 'manager' ? true : Boolean(customAcc?.canSellOutOfStock),
+        canEditPrices: effRole === 'manager' ? true : Boolean(customAcc?.canEditPrices),
       });
     }
     return Array.from(merged.values());
@@ -4138,6 +4181,7 @@ export const erpQueries = {
     allowedStockGroups,
     canEditDocs,
     canSellOutOfStock,
+    canEditPrices,
   }) {
     const esc = (v) => String(v ?? '').replace(/'/g, "''").trim();
     const cCode = esc(companyCode).toUpperCase();
@@ -4171,6 +4215,10 @@ export const erpQueries = {
     const canSellOutOfStockBit =
       roleVal === 'manager' ? (canSellOutOfStock === false ? 0 : 1) : (canSellOutOfStock ? 1 : 0);
 
+    const hasCanEditPrices = typeof canEditPrices === 'boolean';
+    const canEditPricesBit =
+      roleVal === 'manager' ? (canEditPrices === false ? 0 : 1) : (canEditPrices ? 1 : 0);
+
     await this.ensurePlasiyerAccountsTable();
     await executeJsonQuery(`
       IF EXISTS (
@@ -4189,6 +4237,7 @@ export const erpQueries = {
             ${hasAllowedStocks ? `IZINLI_STOK_GRUPLARI = ${allowedStocksSql},` : ''}
             ${hasCanEditDocs ? `BELGE_DUZENLEME_YETKISI = ${canEditDocsBit},` : ''}
             ${hasCanSellOutOfStock ? `STOKSUZ_SATIS_YETKISI = ${canSellOutOfStockBit},` : ''}
+            ${hasCanEditPrices ? `SIPARIS_FIYAT_DEGISTIRME_YETKISI = ${canEditPricesBit},` : ''}
             AKTIF = 1,
             GUNCELLEME_TARIHI = GETDATE()
         WHERE UPPER(FIRMA_KODU) = N'${cCode}' AND UPPER(PLASIYER_KODU) = N'${rCode}';
@@ -4198,12 +4247,12 @@ export const erpQueries = {
         INSERT INTO dbo.ERP12_MOBIL_PLASIYER (
           FIRMA_KODU, PLASIYER_KODU, AD, SOYAD, SIFRE, YETKI_ROLU,
           TUM_RUTLARI_GORUR, IZINLI_RUT_BOLGELERI, TUM_STOKLARI_GORUR, IZINLI_STOK_GRUPLARI,
-          BELGE_DUZENLEME_YETKISI, STOKSUZ_SATIS_YETKISI, AKTIF, GUNCELLEME_TARIHI
+          BELGE_DUZENLEME_YETKISI, STOKSUZ_SATIS_YETKISI, SIPARIS_FIYAT_DEGISTIRME_YETKISI, AKTIF, GUNCELLEME_TARIHI
         )
         VALUES (
           N'${cCode}', N'${rCode}', N'${fName}', N'${lName}', N'${pwd}', N'${roleVal}',
           ${viewAllRoutesBit}, ${allowedRoutesSql}, ${viewAllStocksBit}, ${allowedStocksSql},
-          ${canEditDocsBit}, ${canSellOutOfStockBit}, 1, GETDATE()
+          ${canEditDocsBit}, ${canSellOutOfStockBit}, ${canEditPricesBit}, 1, GETDATE()
         );
       END
       SELECT 1 AS ok;
@@ -4223,6 +4272,7 @@ export const erpQueries = {
       allowedStockGroups: Array.isArray(allowedStockGroups) ? allowedStockGroups : undefined,
       canEditDocs: Boolean(canEditDocsBit),
       canSellOutOfStock: Boolean(canSellOutOfStockBit),
+      canEditPrices: Boolean(canEditPricesBit),
     };
   },
 
@@ -4285,7 +4335,8 @@ export const erpQueries = {
           ISNULL(TUM_STOKLARI_GORUR, 0) AS viewAllStocks,
           IZINLI_STOK_GRUPLARI AS allowedStockGroupsJson,
           ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs,
-          ISNULL(STOKSUZ_SATIS_YETKISI, 0) AS canSellOutOfStock
+          ISNULL(STOKSUZ_SATIS_YETKISI, 0) AS canSellOutOfStock,
+          ISNULL(SIPARIS_FIYAT_DEGISTIRME_YETKISI, 0) AS canEditPrices
         FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
         WHERE AKTIF = 1
           AND UPPER(FIRMA_KODU) = N'${cCode}'
@@ -4323,6 +4374,7 @@ export const erpQueries = {
           allowedStockGroups: parseJsonStringArray(row.allowedStockGroupsJson),
           canEditDocs: effRole === 'manager' ? true : Boolean(row.canEditDocs),
           canSellOutOfStock: effRole === 'manager' ? true : Boolean(row.canSellOutOfStock),
+          canEditPrices: effRole === 'manager' ? true : Boolean(row.canEditPrices),
         },
       };
     } catch (err) {

@@ -72,6 +72,7 @@ interface AppContextType {
   isCompanyManager: boolean;
   canEditDocs: boolean;
   canSellOutOfStock: boolean;
+  canEditPrices: boolean;
   login: (user: AuthUser) => void;
   logout: () => void;
   userRole: UserRole;
@@ -115,6 +116,7 @@ interface AppContextType {
   updateCartItemDiscount: (productId: string, discountPercent: number) => void;
   updateCartItemVatRate: (productId: string, vatRate: number) => void;
   updateCartItemPrice: (productId: string, unitPrice: number) => void;
+  resetCartItemPrice: (productId: string) => void;
   updateCartItemNetTotal: (productId: string, netTotal: number) => void;
   updateCartItemGrandTotal: (productId: string, grandTotal: number) => void;
   toggleCartItemSelected: (productId: string) => void;
@@ -653,6 +655,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return Boolean(matched?.canSellOutOfStock ?? currentUser.canSellOutOfStock ?? false);
   }, [currentUser, isCompanyManager]);
 
+  const canEditPrices = useMemo(() => {
+    if (!currentUser) return false;
+    if (currentUser.role === 'admin') return true;
+    if (currentUser.role !== 'plasiyer') return false;
+    const cCode = (currentUser.companyCode || '').trim().toUpperCase();
+    const rCode = (currentUser.salesRepCode || currentUser.code || '').trim().toUpperCase();
+    const matched = plasiyerAuthService
+      .getLocalAccounts()
+      .find(
+        (a) =>
+          (!cCode || a.companyCode.toUpperCase() === cCode) &&
+          a.repCode.toUpperCase() === rCode
+      );
+    if (isCompanyManager) {
+      return matched?.canEditPrices ?? currentUser.canEditPrices ?? true;
+    }
+    return Boolean(matched?.canEditPrices ?? currentUser.canEditPrices ?? false);
+  }, [currentUser, isCompanyManager]);
+
   // Plasiyer / Yönetici oturumu açıkken yetki bayraklarını (canEditDocs, canSellOutOfStock, Rut, Stok) açılışta sunucuyla sessizce eşitle
   useEffect(() => {
     if (!currentUser || currentUser.role !== 'plasiyer' || !isOnline) return;
@@ -681,9 +702,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           matchedAcc.accountRole === 'manager'
             ? matchedAcc.canSellOutOfStock ?? true
             : Boolean(matchedAcc.canSellOutOfStock);
+        const nextCanEditPrices =
+          matchedAcc.accountRole === 'manager'
+            ? matchedAcc.canEditPrices ?? true
+            : Boolean(matchedAcc.canEditPrices);
         if (
           currentUser.canEditDocs !== nextCanEdit ||
           currentUser.canSellOutOfStock !== nextCanSellOutOfStock ||
+          currentUser.canEditPrices !== nextCanEditPrices ||
           Boolean(currentUser.viewAllRoutes) !== Boolean(matchedAcc.viewAllRoutes) ||
           Boolean(currentUser.viewAllStocks) !== Boolean(matchedAcc.viewAllStocks)
         ) {
@@ -699,6 +725,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             erpForbiddenStockGroups: matchedAcc.erpForbiddenStockGroups,
             canEditDocs: nextCanEdit,
             canSellOutOfStock: nextCanSellOutOfStock,
+            canEditPrices: nextCanEditPrices,
           };
           setCurrentUser(updatedUser);
           localStorage.setItem('plasiyer_auth_user', JSON.stringify(updatedUser));
@@ -1336,6 +1363,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 myAcc.accountRole === 'manager'
                   ? myAcc.canSellOutOfStock ?? true
                   : Boolean(myAcc.canSellOutOfStock),
+              canEditPrices:
+                myAcc.accountRole === 'manager'
+                  ? myAcc.canEditPrices ?? true
+                  : Boolean(myAcc.canEditPrices),
             };
             const prevJson = JSON.stringify(prev);
             const nextJson = JSON.stringify(nextUser);
@@ -1997,7 +2028,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (prev.length === 0) return prev;
       let changed = false;
       const next = prev.map((item) => {
-        if (item.isGift) return item;
+        if (item.isGift || item.isCustomPrice) return item;
         const matchedProd = dbProducts.find(
           (p) => p.id === item.productId || p.code === item.productCode
         );
@@ -2377,22 +2408,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateCartItemPrice = (productId: string, unitPrice: number) => {
-    const safePrice = Math.max(0, unitPrice);
+    const safePrice = Math.max(0, Number(unitPrice.toFixed(4)));
     setRawCart((prev) =>
       prev.map((item) => {
         if (item.productId === productId && !item.isGift) {
-          const rawDisc = item.discountPercent || 0;
-          const safeDisc = rawDisc > 0 && rawDisc < 100 ? rawDisc : 0;
+          const preservedOriginal =
+            item.originalUnitPrice && item.originalUnitPrice > 0
+              ? item.originalUnitPrice
+              : item.unitPrice;
           const vatMult = 1 + (item.vatRate || 0) / 100;
-          const netPrice = safePrice * (1 - safeDisc / 100);
+          const netPrice = safePrice;
           const netInclVat = Number((netPrice * item.quantity).toFixed(2));
           const netExclVat = netInclVat / vatMult;
           const vatAmount = Number((netInclVat - netExclVat).toFixed(2));
           return {
             ...item,
             unitPrice: safePrice,
-            originalUnitPrice: safePrice,
-            discountPercent: safeDisc,
+            originalUnitPrice: preservedOriginal,
+            discountPercent: 0,
+            discountFormula: undefined,
+            isAgreedPrice: false,
+            isCustomPrice: true,
+            agreementPriceExclVat: undefined,
+            agreementDetailId: undefined,
             netPrice,
             totalAmount: netInclVat,
             vatAmount,
@@ -2400,6 +2438,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         }
         return item;
+      })
+    );
+  };
+
+  const resetCartItemPrice = (productId: string) => {
+    const activeCust = userRole === 'customer' ? currentCustomerUser : selectedCustomer;
+    setRawCart((prev) =>
+      prev.map((item) => {
+        if (item.productId !== productId || item.isGift) return item;
+        const matchedProd = dbProducts.find(
+          (p) => p.id === item.productId || p.code === item.productCode
+        );
+        const vatRate = item.vatRate ?? matchedProd?.vatRate ?? 20;
+        const vatMult = 1 + vatRate / 100;
+        const resolved = resolveLinePricingForCustomer(
+          matchedProd,
+          item.originalUnitPrice || matchedProd?.price1 || item.unitPrice,
+          item.productId,
+          item.productCode,
+          vatRate,
+          activeCust,
+          isAgreementPricingEnabled,
+          customerAgreements
+        );
+        const netInclVat = Number((resolved.netPrice * item.quantity).toFixed(2));
+        const netExclVat = netInclVat / vatMult;
+        const vatAmount = Number((netInclVat - netExclVat).toFixed(2));
+        return {
+          ...item,
+          unitPrice: resolved.unitPrice,
+          originalUnitPrice: resolved.normalCatalogPrice,
+          discountPercent: resolved.discountPercent,
+          discountFormula: resolved.discountFormula,
+          netPrice: resolved.netPrice,
+          totalAmount: netInclVat,
+          vatAmount,
+          grandTotal: netInclVat,
+          isAgreedPrice: resolved.isAgreedPrice,
+          isCustomPrice: false,
+          agreementPriceExclVat: resolved.agreementPriceExclVat,
+          agreementDetailId: resolved.agreementDetailId,
+        };
       })
     );
   };
@@ -2537,6 +2617,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : undefined
           : undefined;
 
+      const cleanInputNotes = (notes || '')
+        .replace(/^Plasiyer tarafından Sipariş tamamlandı\s*-?\s*/i, '')
+        .trim();
+      const effectiveOrderNotes =
+        documentType === 'order' && userRole === 'plasiyer' && !isManagerActor
+          ? cleanInputNotes
+            ? `Plasiyer tarafından Sipariş tamamlandı - ${cleanInputNotes}`
+            : 'Plasiyer tarafından Sipariş tamamlandı'
+          : notes || '';
+
       const newOrder: Order = {
         tempId,
         documentType,
@@ -2550,7 +2640,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         salesRepName: activeRepName || undefined,
         orderDate: now.toISOString(),
         deliveryDate: deliveryDate || new Date(Date.now() + 86400000).toISOString().slice(0, 10),
-        notes: notes || '',
+        notes: effectiveOrderNotes,
         items: selectedCartItems.map(({ image: _img, ...it }) => ({
           ...it,
           saleType: effectiveOrderSaleType,
@@ -3168,6 +3258,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isCompanyManager,
         canEditDocs,
         canSellOutOfStock,
+        canEditPrices,
         login,
         logout,
         userRole,
@@ -3199,6 +3290,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateCartItemDiscount,
         updateCartItemVatRate,
         updateCartItemPrice,
+        resetCartItemPrice,
         updateCartItemNetTotal,
         updateCartItemGrandTotal,
         toggleCartItemSelected,

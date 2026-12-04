@@ -453,6 +453,7 @@ export const plasiyerAuthService = {
     erpForbiddenStockGroups?: string[];
     canEditDocs?: boolean;
     canSellOutOfStock?: boolean;
+    canEditPrices?: boolean;
     boundDeviceId?: string;
     boundDeviceLabel?: string;
     boundAt?: string;
@@ -519,6 +520,12 @@ export const plasiyerAuthService = {
           : resolvedRole === 'manager'
           ? existing?.canSellOutOfStock ?? true
           : Boolean(existing?.canSellOutOfStock),
+      canEditPrices:
+        input.canEditPrices !== undefined
+          ? input.canEditPrices
+          : resolvedRole === 'manager'
+          ? existing?.canEditPrices ?? true
+          : Boolean(existing?.canEditPrices),
       boundDeviceId:
         resolvedRole === 'manager'
           ? undefined
@@ -567,6 +574,7 @@ export const plasiyerAuthService = {
       allowedStockGroups?: string[];
       canEditDocs?: boolean;
       canSellOutOfStock?: boolean;
+      canEditPrices?: boolean;
     },
     serverConfig?: ServerConfig
   ): Promise<PlasiyerAccount> {
@@ -585,6 +593,7 @@ export const plasiyerAuthService = {
       allowedStockGroups: savedLocal.allowedStockGroups,
       canEditDocs: Boolean(savedLocal.canEditDocs),
       canSellOutOfStock: Boolean(savedLocal.canSellOutOfStock),
+      canEditPrices: Boolean(savedLocal.canEditPrices),
     };
 
     // 1. Merkezi bulut kaydına (ve buluttan erişilebiliyorsa SQL'e) yaz
@@ -744,6 +753,10 @@ export const plasiyerAuthService = {
             remote.accountRole === 'manager'
               ? remote.canSellOutOfStock ?? prev?.canSellOutOfStock ?? true
               : Boolean(remote.canSellOutOfStock ?? prev?.canSellOutOfStock),
+          canEditPrices:
+            remote.accountRole === 'manager'
+              ? remote.canEditPrices ?? prev?.canEditPrices ?? true
+              : Boolean(remote.canEditPrices ?? prev?.canEditPrices),
           boundDeviceId: remote.boundDeviceId || undefined,
           boundDeviceLabel: remote.boundDeviceLabel || undefined,
           boundAt: remote.boundAt || undefined,
@@ -1485,6 +1498,10 @@ export const plasiyerAuthService = {
                 cloudData.account.accountRole === 'manager'
                   ? cloudData.account.canSellOutOfStock ?? true
                   : Boolean(cloudData.account.canSellOutOfStock),
+              canEditPrices:
+                cloudData.account.accountRole === 'manager'
+                  ? cloudData.account.canEditPrices ?? true
+                  : Boolean(cloudData.account.canEditPrices),
               boundDeviceId: cloudData.account.boundDeviceId,
               boundDeviceLabel: cloudData.account.boundDeviceLabel,
               boundAt: cloudData.account.boundAt,
@@ -1612,6 +1629,10 @@ export const plasiyerAuthService = {
                 data.account.accountRole === 'manager'
                   ? data.account.canSellOutOfStock ?? true
                   : Boolean(data.account.canSellOutOfStock),
+              canEditPrices:
+                data.account.accountRole === 'manager'
+                  ? data.account.canEditPrices ?? true
+                  : Boolean(data.account.canEditPrices),
               boundDeviceId: data.account.boundDeviceId,
               boundDeviceLabel: data.account.boundDeviceLabel,
               boundAt: data.account.boundAt,

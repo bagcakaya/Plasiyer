@@ -32,6 +32,15 @@ import { CustomerStatementModal } from '../components/CustomerStatementModal';
 import { CustomerHistoryModal } from '../components/CustomerHistoryModal';
 import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 
+type CustomerSelectColor = 'green' | 'red' | 'gray';
+
+const getCustomerSelectColor = (cust: Customer): CustomerSelectColor => {
+  const rounded = Math.round((Number(cust.balance) || 0) * 100) / 100;
+  if (rounded > 0) return 'red';
+  if (rounded < 0) return 'green';
+  return 'gray';
+};
+
 export const CustomersPage: React.FC = () => {
   const { 
     currentUser,
@@ -48,6 +57,7 @@ export const CustomersPage: React.FC = () => {
   } = useApp();
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [selectedColors, setSelectedColors] = useState<CustomerSelectColor[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null);
   const [updateToast, setUpdateToast] = useState<{ message: string; success: boolean } | null>(null);
@@ -62,75 +72,186 @@ export const CustomersPage: React.FC = () => {
   const [historyModalCustomer, setHistoryModalCustomer] = useState<Customer | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Cari listesi dikey mouse sürükleme ile kaydırma
-  const [isListMouseDown, setIsListMouseDown] = useState(false);
-  const [listStartY, setListStartY] = useState(0);
-  const [listScrollTopStart, setListScrollTopStart] = useState(0);
-  const [isListDragging, setIsListDragging] = useState(false);
+  // Sadece masaüstü fare sürüklemesi için state-bağımsız (re-render ve kilitlenme yapmayan) ref
+  const dragStateRef = useRef<{
+    isDown: boolean;
+    moved: boolean;
+    startY: number;
+    scrollTopStart: number;
+  }>({
+    isDown: false,
+    moved: false,
+    startY: 0,
+    scrollTopStart: 0,
+  });
+
+  // Sayfa açıldığında veya tüm alt modallar kapandığında olası scroll kilidini temizle
+  const hasAnySubModalOpen = Boolean(
+    receiptsModalCustomer ||
+      invoicesModalCustomer ||
+      ordersModalCustomer ||
+      statementCustomer ||
+      historyModalCustomer
+  );
+
+  useEffect(() => {
+    if (!hasAnySubModalOpen && typeof document !== 'undefined') {
+      document.documentElement.classList.remove('modal-scroll-lock');
+      document.documentElement.style.overflow = '';
+      document.body.style.overflow = '';
+    }
+  }, [hasAnySubModalOpen]);
+
+  useEffect(() => {
+    const resetDrag = () => {
+      dragStateRef.current.isDown = false;
+      setTimeout(() => {
+        dragStateRef.current.moved = false;
+      }, 40);
+    };
+    window.addEventListener('mouseup', resetDrag);
+    window.addEventListener('blur', resetDrag);
+    return () => {
+      window.removeEventListener('mouseup', resetDrag);
+      window.removeEventListener('blur', resetDrag);
+    };
+  }, []);
 
   // IndexedDB'den canlı carileri çek ve plasiyerin tanımlı Rut Bölgeleri yetkisine göre filtrele
-  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []);
+  const isLoadingCustomers = rawCustomers === undefined;
+
   const customers = useMemo(
-    () => filterCustomersForPlasiyer(rawCustomers, currentUser, isCompanyManager),
+    () => filterCustomersForPlasiyer(rawCustomers || [], currentUser, isCompanyManager),
     [rawCustomers, currentUser, isCompanyManager]
   );
 
-  // Arama filtreleme
-  const filteredCustomers = useMemo(() => {
-    if (!searchTerm.trim()) return customers;
-    const q = searchTerm.toLowerCase();
-    return customers.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.code.toLowerCase().includes(q) ||
-        c.city.toLowerCase().includes(q) ||
-        c.district.toLowerCase().includes(q) ||
-        (c.regionCode && c.regionCode.toLowerCase().includes(q)) ||
-        (c.taxNumber && c.taxNumber.includes(q))
-    );
-  }, [customers, searchTerm]);
+  // Donma/kasma önlemi: Arama metnini ve Seç butonu rengini her cari için tek seferde önbellekle
+  const indexedCustomers = useMemo(
+    () =>
+      customers.map((c) => ({
+        customer: c,
+        selectColor: getCustomerSelectColor(c),
+        searchKey: [
+          c.name || '',
+          c.code || '',
+          c.city || '',
+          c.district || '',
+          c.regionCode || '',
+          c.taxNumber || '',
+        ]
+          .join(' ')
+          .toLocaleLowerCase('tr-TR'),
+      })),
+    [customers]
+  );
 
-  // Arama değiştiğinde başa sar
+  // Arama terimine uyan cariler (Renk butonlarındaki canlı sayaçlar için)
+  const searchMatchedItems = useMemo(() => {
+    const q = searchTerm.trim().toLocaleLowerCase('tr-TR');
+    if (!q) return indexedCustomers;
+    return indexedCustomers.filter((item) => item.searchKey.includes(q));
+  }, [indexedCustomers, searchTerm]);
+
+  const colorCounts = useMemo(() => {
+    let green = 0;
+    let red = 0;
+    let gray = 0;
+    for (const item of searchMatchedItems) {
+      if (item.selectColor === 'green') green++;
+      else if (item.selectColor === 'red') red++;
+      else gray++;
+    }
+    return { green, red, gray };
+  }, [searchMatchedItems]);
+
+  // Arama + Çoklu Renk (Yeşil / Kırmızı / Gri) Filtreleme
+  const filteredCustomers = useMemo(() => {
+    if (selectedColors.length === 0) {
+      return searchMatchedItems.map((item) => item.customer);
+    }
+    const colorSet = new Set<CustomerSelectColor>(selectedColors);
+    return searchMatchedItems
+      .filter((item) => colorSet.has(item.selectColor))
+      .map((item) => item.customer);
+  }, [searchMatchedItems, selectedColors]);
+
+  const toggleColorFilter = (color: CustomerSelectColor) => {
+    setSelectedColors((prev) =>
+      prev.includes(color) ? prev.filter((c) => c !== color) : [...prev, color]
+    );
+  };
+
+  // Arama veya renk filtresi değiştiğinde anında (smooth animasyon kilidi olmadan) başa sar
   useEffect(() => {
     setActiveIndex(0);
     setVisibleCustomerCount(CUSTOMERS_PAGE_SIZE);
     if (containerRef.current) {
-      containerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      containerRef.current.scrollTop = 0;
     }
-  }, [searchTerm]);
+  }, [searchTerm, selectedColors]);
 
   const visibleCustomers = useMemo(
     () => filteredCustomers.slice(0, visibleCustomerCount),
     [filteredCustomers, visibleCustomerCount]
   );
 
-  // Cari listesi dikey mouse sürükleme
+  // Alt kısma yaklaşıldığında IntersectionObserver ile de kademeli yüklemeyi garanti altına al
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    const rootEl = containerRef.current;
+    if (!sentinel || !rootEl || visibleCustomerCount >= filteredCustomers.length) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCustomerCount((prev) =>
+            Math.min(prev + CUSTOMERS_PAGE_SIZE, filteredCustomers.length)
+          );
+        }
+      },
+      { root: rootEl, rootMargin: '320px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleCustomerCount, filteredCustomers.length]);
+
+  // Yalnızca masaüstü fare ile sürükleme (Dokunmatik ekranlarda doğal kaydırmayı asla engellemez)
   const handleListMouseDown = (e: React.MouseEvent) => {
-    if (!containerRef.current) return;
+    if (e.button !== 0 || !containerRef.current) return;
+    if (typeof window !== 'undefined' && !window.matchMedia('(pointer: fine)').matches) return;
+    const targetTag = (e.target as HTMLElement | null)?.tagName || '';
+    if (targetTag === 'BUTTON' || targetTag === 'A' || targetTag === 'INPUT') return;
+
     const rect = containerRef.current.getBoundingClientRect();
-    // Sağdaki dikey kaydırma çubuğuna (scrollbar) tıklandığında tarayıcının doğal sürüklemesini bozma
     if (e.clientX >= rect.left + containerRef.current.clientWidth) return;
-    setIsListMouseDown(true);
-    setIsListDragging(false);
-    setListStartY(e.pageY - rect.top);
-    setListScrollTopStart(containerRef.current.scrollTop);
+    dragStateRef.current.isDown = true;
+    dragStateRef.current.moved = false;
+    dragStateRef.current.startY = e.pageY - rect.top;
+    dragStateRef.current.scrollTopStart = containerRef.current.scrollTop;
   };
 
   const handleListMouseMove = (e: React.MouseEvent) => {
-    if (!isListMouseDown || !containerRef.current) return;
+    if (!dragStateRef.current.isDown || !containerRef.current) return;
     const y = e.pageY - containerRef.current.getBoundingClientRect().top;
-    const dist = y - listStartY;
-    if (Math.abs(dist) > 6) {
-      setIsListDragging(true);
+    const dist = y - dragStateRef.current.startY;
+    if (Math.abs(dist) > 8) {
+      dragStateRef.current.moved = true;
     }
-    containerRef.current.scrollTop = listScrollTopStart - dist;
+    if (dragStateRef.current.moved) {
+      containerRef.current.scrollTop = dragStateRef.current.scrollTopStart - dist;
+    }
   };
 
   const handleListMouseUpOrLeave = () => {
-    setIsListMouseDown(false);
-    setTimeout(() => setIsListDragging(false), 60);
+    dragStateRef.current.isDown = false;
+    setTimeout(() => {
+      dragStateRef.current.moved = false;
+    }, 40);
   };
 
   // Kaydırma olayını dinleyip kademeli yükle
@@ -150,7 +271,7 @@ export const CustomersPage: React.FC = () => {
   };
 
   const handleToggleDrawer = (cust: Customer, idx: number) => {
-    if (isListDragging) return;
+    if (dragStateRef.current.moved) return;
     setActiveIndex(idx);
     setExpandedCustomerId((prev) => {
       const next = prev === cust.id ? null : cust.id;
@@ -315,31 +436,154 @@ export const CustomersPage: React.FC = () => {
               <span>{isSyncing ? 'Alınıyor...' : 'Güncelle'}</span>
             </button>
           </div>
+
+          {/* Görsel-5: Çoklu Seçimli Yeşil / Kırmızı / Gri "Seç" Rengi Filtre Çubuğu */}
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2 mt-2">
+            {/* YEŞİL (Alacaklı Cariler) */}
+            {(() => {
+              const active = selectedColors.includes('green');
+              return (
+                <button
+                  type="button"
+                  onClick={() => toggleColorFilter('green')}
+                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-xs font-extrabold transition active:scale-95 cursor-pointer select-none ${
+                    active
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-sm shadow-emerald-500/30 ring-2 ring-emerald-500/25'
+                      : 'bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800/80 shadow-2xs'
+                  }`}
+                  title="Seç butonu Yeşil olan (Alacaklı) carileri filtrele"
+                >
+                  <span
+                    className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${
+                      active
+                        ? 'bg-white text-emerald-600 border-white'
+                        : 'bg-emerald-500 border-emerald-600 text-transparent'
+                    }`}
+                  >
+                    <Check className="w-3 h-3 stroke-[3]" />
+                  </span>
+                  <span className="truncate">Yeşil</span>
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {colorCounts.green}
+                  </span>
+                </button>
+              );
+            })()}
+
+            {/* KIRMIZI (Borçlu Cariler) */}
+            {(() => {
+              const active = selectedColors.includes('red');
+              return (
+                <button
+                  type="button"
+                  onClick={() => toggleColorFilter('red')}
+                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-xs font-extrabold transition active:scale-95 cursor-pointer select-none ${
+                    active
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-sm shadow-rose-500/30 ring-2 ring-rose-500/25'
+                      : 'bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800/80 shadow-2xs'
+                  }`}
+                  title="Seç butonu Kırmızı olan (Borçlu) carileri filtrele"
+                >
+                  <span
+                    className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${
+                      active
+                        ? 'bg-white text-rose-600 border-white'
+                        : 'bg-rose-500 border-rose-600 text-transparent'
+                    }`}
+                  >
+                    <Check className="w-3 h-3 stroke-[3]" />
+                  </span>
+                  <span className="truncate">Kırmızı</span>
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {colorCounts.red}
+                  </span>
+                </button>
+              );
+            })()}
+
+            {/* GRİ (Bakiyesiz Cariler) */}
+            {(() => {
+              const active = selectedColors.includes('gray');
+              return (
+                <button
+                  type="button"
+                  onClick={() => toggleColorFilter('gray')}
+                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-xs font-extrabold transition active:scale-95 cursor-pointer select-none ${
+                    active
+                      ? 'bg-slate-600 hover:bg-slate-700 text-white border-slate-600 shadow-sm shadow-slate-500/30 ring-2 ring-slate-500/25'
+                      : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 shadow-2xs'
+                  }`}
+                  title="Seç butonu Gri olan (Bakiyesiz) carileri filtrele"
+                >
+                  <span
+                    className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${
+                      active
+                        ? 'bg-white text-slate-700 border-white'
+                        : 'bg-slate-500 border-slate-600 text-transparent'
+                    }`}
+                  >
+                    <Check className="w-3 h-3 stroke-[3]" />
+                  </span>
+                  <span className="truncate">Gri</span>
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {colorCounts.gray}
+                  </span>
+                </button>
+              );
+            })()}
+          </div>
         </div>
       </div>
 
-      {/* 2. Çekmece (Drawer) Tarzı Kaydırmalı Cari Kartları (Görsel-2: Kapalıyken Sadece Başlık & Adres, Görsel-1: Açılınca Finans & İşlem Butonları) */}
-      {filteredCustomers.length === 0 ? (
+      {/* 2. Çekmece (Drawer) Tarzı Kaydırmalı Cari Kartları */}
+      {isLoadingCustomers ? (
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center p-6 text-slate-400">
+          <div className="w-8 h-8 border-4 border-blue-600 dark:border-blue-400 border-t-transparent rounded-full animate-spin mb-3" />
+          <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+            Cariler yükleniyor...
+          </p>
+        </div>
+      ) : filteredCustomers.length === 0 ? (
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center p-6 text-slate-400">
           <Building className="w-12 h-12 mb-3 text-slate-300 dark:text-slate-700 animate-pulse" />
           <p className="text-sm font-bold">Aradığınız kriterde cari hesap bulunamadı.</p>
-          <p className="text-xs text-slate-500 mt-1">Lütfen arama terimini kontrol ediniz.</p>
+          <p className="text-xs text-slate-500 mt-1">
+            {selectedColors.length > 0
+              ? 'Seçili renk filtresinde cari bulunmuyor; tüm carileri görmek için renk seçimini kaldırabilirsiniz.'
+              : 'Lütfen arama terimini kontrol ediniz.'}
+          </p>
         </div>
       ) : (
-        <div className="relative flex-1 min-h-0 w-full overflow-hidden">
-          <div
-            ref={containerRef}
-            onScroll={handleScroll}
-            onMouseDown={handleListMouseDown}
-            onMouseMove={handleListMouseMove}
-            onMouseUp={handleListMouseUpOrLeave}
-            onMouseLeave={handleListMouseUpOrLeave}
-            className={`absolute inset-0 w-full overflow-y-scroll px-2 sm:px-3 py-1 pb-6 ${
-              isListMouseDown ? 'cursor-grabbing select-none' : ''
-            }`}
-          >
-            <div className="w-full max-w-xl mx-auto space-y-2.5">
-              {visibleCustomers.map((cust, idx) => {
+        <div
+          ref={containerRef}
+          onScroll={handleScroll}
+          onMouseDown={handleListMouseDown}
+          onMouseMove={handleListMouseMove}
+          onMouseUp={handleListMouseUpOrLeave}
+          onMouseLeave={handleListMouseUpOrLeave}
+          style={{ WebkitOverflowScrolling: 'touch' }}
+          className="flex-1 min-h-0 w-full overflow-y-scroll overscroll-y-contain px-2 sm:px-3 py-1 pb-6"
+        >
+          <div className="w-full max-w-xl mx-auto space-y-2.5">
+            {visibleCustomers.map((cust, idx) => {
               const initials = getInitials(cust.name);
               const isSelected = selectedCustomer?.id === cust.id;
               const isExpanded = expandedCustomerId === cust.id;
@@ -605,7 +849,11 @@ export const CustomersPage: React.FC = () => {
                 </div>
               );
             })}
-            </div>
+            {visibleCustomerCount < filteredCustomers.length && (
+              <div ref={loadMoreSentinelRef} className="h-8 flex items-center justify-center text-[11px] text-slate-400 font-semibold">
+                Daha fazla cari yükleniyor ({visibleCustomerCount}/{filteredCustomers.length})...
+              </div>
+            )}
           </div>
         </div>
       )}

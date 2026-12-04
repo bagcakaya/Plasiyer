@@ -2108,6 +2108,10 @@ app.get('/api/plasiyers', async (req, res) => {
           (acc.accountRole || prev?.accountRole) === 'manager'
             ? acc.canSellOutOfStock ?? prev?.canSellOutOfStock ?? true
             : Boolean(acc.canSellOutOfStock ?? prev?.canSellOutOfStock),
+        canEditPrices:
+          (acc.accountRole || prev?.accountRole) === 'manager'
+            ? acc.canEditPrices ?? prev?.canEditPrices ?? true
+            : Boolean(acc.canEditPrices ?? prev?.canEditPrices),
       });
     }
 
@@ -2213,6 +2217,7 @@ app.post('/api/plasiyers', async (req, res) => {
       allowedStockGroups,
       canEditDocs,
       canSellOutOfStock,
+      canEditPrices,
     } = req.body || {};
     if (!companyCode || !repCode || !password) {
       return res.status(400).json({
@@ -2253,6 +2258,7 @@ app.post('/api/plasiyers', async (req, res) => {
       allowedStockGroups,
       canEditDocs,
       canSellOutOfStock,
+      canEditPrices,
     });
     const cloudSaved = regRes.account;
 
@@ -2275,6 +2281,7 @@ app.post('/api/plasiyers', async (req, res) => {
           allowedStockGroups: cloudSaved?.allowedStockGroups,
           canEditDocs: cloudSaved?.canEditDocs ?? canEditDocs,
           canSellOutOfStock: cloudSaved?.canSellOutOfStock ?? canSellOutOfStock,
+          canEditPrices: cloudSaved?.canEditPrices ?? canEditPrices,
         });
       sqlSaved =
         companySqlCfg && companySqlCfg.sqlHost

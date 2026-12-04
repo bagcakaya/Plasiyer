@@ -34,6 +34,7 @@ import {
   MapPin,
   Package,
   FileCheck,
+  Tag,
   Lock,
   Unlock,
   Clock,
@@ -1210,6 +1211,25 @@ export const SettingsPage: React.FC = () => {
                             </span>
                           </span>
 
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold max-w-full ${
+                              acc.canEditPrices
+                                ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
+                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {acc.canEditPrices ? (
+                              <Tag className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <Lock className="w-3 h-3 shrink-0" />
+                            )}
+                            <span className="truncate">
+                              {acc.canEditPrices
+                                ? 'Sipariş Fiyatı: Açık'
+                                : 'Sipariş Fiyatı: Kapalı'}
+                            </span>
+                          </span>
+
                           {isCompanyDeviceLockActive(
                             acc.companyCode,
                             serverConfig.deviceLockEnabled
@@ -1243,7 +1263,7 @@ export const SettingsPage: React.FC = () => {
                       </div>
 
                       <div
-                        className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 w-full min-w-0 pt-2 border-t border-slate-200/70 dark:border-slate-800"
+                        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 w-full min-w-0 pt-2 border-t border-slate-200/70 dark:border-slate-800"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
@@ -1264,6 +1284,7 @@ export const SettingsPage: React.FC = () => {
                                 allowedStockGroups: acc.allowedStockGroups,
                                 canEditDocs: nextVal,
                                 canSellOutOfStock: Boolean(acc.canSellOutOfStock),
+                                canEditPrices: Boolean(acc.canEditPrices),
                               },
                               serverConfig
                             );
@@ -1300,6 +1321,7 @@ export const SettingsPage: React.FC = () => {
                                 allowedStockGroups: acc.allowedStockGroups,
                                 canEditDocs: Boolean(acc.canEditDocs),
                                 canSellOutOfStock: nextVal,
+                                canEditPrices: Boolean(acc.canEditPrices),
                               },
                               serverConfig
                             );
@@ -1317,6 +1339,45 @@ export const SettingsPage: React.FC = () => {
                             {acc.canSellOutOfStock
                               ? 'Stoksuz Satış Açık ✓'
                               : 'Stoksuz Satış Yetkisi'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextVal = !Boolean(acc.canEditPrices);
+                            await plasiyerAuthService.upsertAccount(
+                              {
+                                companyCode: acc.companyCode,
+                                repCode: acc.repCode,
+                                firstName: acc.firstName,
+                                lastName: acc.lastName,
+                                password: acc.password,
+                                accountRole: acc.accountRole || 'plasiyer',
+                                viewAllRoutes: acc.viewAllRoutes,
+                                allowedRouteRegions: acc.allowedRouteRegions,
+                                viewAllStocks: acc.viewAllStocks,
+                                allowedStockGroups: acc.allowedStockGroups,
+                                canEditDocs: Boolean(acc.canEditDocs),
+                                canSellOutOfStock: Boolean(acc.canSellOutOfStock),
+                                canEditPrices: nextVal,
+                              },
+                              serverConfig
+                            );
+                            setPlasiyerAccounts(plasiyerAuthService.getLocalAccounts());
+                          }}
+                          className={`w-full min-w-0 px-2 py-2 rounded-lg text-[11px] font-extrabold flex items-center justify-center gap-1 shadow-2xs transition active:scale-95 border ${
+                            acc.canEditPrices
+                              ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600'
+                              : 'bg-white dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                          }`}
+                          title="Bu plasiyere Sepetteyken ürün sipariş fiyatını değiştirme yetkisi ver / kaldır"
+                        >
+                          <Tag className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {acc.canEditPrices
+                              ? 'Sipariş Fiyatı Açık ✓'
+                              : 'Sipariş Fiyatı Değiştirir'}
                           </span>
                         </button>
 
@@ -2288,6 +2349,18 @@ export const SettingsPage: React.FC = () => {
                               {acc.canSellOutOfStock ? 'Stoksuz Satış Açık' : 'Stoksuz Satış Kapalı'}
                             </span>
                           </span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold max-w-full ${
+                              acc.canEditPrices
+                                ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
+                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            <Tag className="w-2.5 h-2.5 shrink-0" />
+                            <span className="truncate">
+                              {acc.canEditPrices ? 'Sipariş Fiyatı Açık' : 'Sipariş Fiyatı Kapalı'}
+                            </span>
+                          </span>
 
                           {isCompanyDeviceLockActive(acc.companyCode) &&
                             (acc.boundDeviceId ? (
@@ -2321,7 +2394,7 @@ export const SettingsPage: React.FC = () => {
 
                     <div
                       className={`grid grid-cols-2 ${
-                        acc.accountRole !== 'manager' ? 'lg:grid-cols-4' : 'sm:grid-cols-3'
+                        acc.accountRole !== 'manager' ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-4'
                       } gap-1.5 w-full min-w-0 pt-2 border-t border-slate-200/70 dark:border-slate-800`}
                       onClick={(e) => e.stopPropagation()}
                     >
@@ -2336,6 +2409,10 @@ export const SettingsPage: React.FC = () => {
                             acc.accountRole === 'manager'
                               ? acc.canSellOutOfStock ?? true
                               : Boolean(acc.canSellOutOfStock);
+                          const currentEditPricesVal =
+                            acc.accountRole === 'manager'
+                              ? acc.canEditPrices ?? true
+                              : Boolean(acc.canEditPrices);
                           const cfgForAcc =
                             plasiyerAuthService.findServerConfigByCompanyCode(acc.companyCode) ||
                             serverConfig;
@@ -2353,6 +2430,7 @@ export const SettingsPage: React.FC = () => {
                               allowedStockGroups: acc.allowedStockGroups,
                               canEditDocs: !currentVal,
                               canSellOutOfStock: currentOutOfStockVal,
+                              canEditPrices: currentEditPricesVal,
                             },
                             cfgForAcc
                           );
@@ -2384,6 +2462,10 @@ export const SettingsPage: React.FC = () => {
                             acc.accountRole === 'manager'
                               ? acc.canSellOutOfStock ?? true
                               : Boolean(acc.canSellOutOfStock);
+                          const currentEditPricesVal =
+                            acc.accountRole === 'manager'
+                              ? acc.canEditPrices ?? true
+                              : Boolean(acc.canEditPrices);
                           const cfgForAcc =
                             plasiyerAuthService.findServerConfigByCompanyCode(acc.companyCode) ||
                             serverConfig;
@@ -2401,6 +2483,7 @@ export const SettingsPage: React.FC = () => {
                               allowedStockGroups: acc.allowedStockGroups,
                               canEditDocs: currentEditVal,
                               canSellOutOfStock: !currentOutOfStockVal,
+                              canEditPrices: currentEditPricesVal,
                             },
                             cfgForAcc
                           );
@@ -2422,6 +2505,63 @@ export const SettingsPage: React.FC = () => {
                             : Boolean(acc.canSellOutOfStock))
                             ? 'Stoksuz Satış Açık ✓'
                             : 'Stoksuz Satış Yetkisi'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const currentEditVal =
+                            acc.accountRole === 'manager'
+                              ? acc.canEditDocs ?? true
+                              : Boolean(acc.canEditDocs);
+                          const currentOutOfStockVal =
+                            acc.accountRole === 'manager'
+                              ? acc.canSellOutOfStock ?? true
+                              : Boolean(acc.canSellOutOfStock);
+                          const currentEditPricesVal =
+                            acc.accountRole === 'manager'
+                              ? acc.canEditPrices ?? true
+                              : Boolean(acc.canEditPrices);
+                          const cfgForAcc =
+                            plasiyerAuthService.findServerConfigByCompanyCode(acc.companyCode) ||
+                            serverConfig;
+                          await plasiyerAuthService.upsertAccount(
+                            {
+                              companyCode: acc.companyCode,
+                              repCode: acc.repCode,
+                              firstName: acc.firstName,
+                              lastName: acc.lastName,
+                              password: acc.password,
+                              accountRole: acc.accountRole || 'plasiyer',
+                              viewAllRoutes: acc.viewAllRoutes,
+                              allowedRouteRegions: acc.allowedRouteRegions,
+                              viewAllStocks: acc.viewAllStocks,
+                              allowedStockGroups: acc.allowedStockGroups,
+                              canEditDocs: currentEditVal,
+                              canSellOutOfStock: currentOutOfStockVal,
+                              canEditPrices: !currentEditPricesVal,
+                            },
+                            cfgForAcc
+                          );
+                          setPlasiyerAccounts(plasiyerAuthService.getLocalAccounts());
+                        }}
+                        className={`w-full min-w-0 px-2 py-1.5 rounded-lg text-[10px] font-extrabold flex items-center justify-center gap-1 transition border ${
+                          (acc.accountRole === 'manager'
+                            ? acc.canEditPrices ?? true
+                            : Boolean(acc.canEditPrices))
+                            ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600'
+                            : 'bg-white dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-slate-700 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        }`}
+                        title="Sepetteyken ürün sipariş fiyatını değiştirme yetkisini aç / kapat"
+                      >
+                        <Tag className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
+                          {(acc.accountRole === 'manager'
+                            ? acc.canEditPrices ?? true
+                            : Boolean(acc.canEditPrices))
+                            ? 'Sipariş Fiyatı Açık ✓'
+                            : 'Sipariş Fiyatı Değiştirir'}
                         </span>
                       </button>
 
