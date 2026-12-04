@@ -206,7 +206,7 @@ export const OrdersQueuePage: React.FC = () => {
     >();
 
     for (const acc of firmAccounts) {
-      if (acc.isDefaultSeed || acc.accountRole === 'manager') continue;
+      if (acc.isDefaultSeed) continue;
       if (
         activeCompanyCode &&
         activeCompanyCode !== 'POLATLAR' &&

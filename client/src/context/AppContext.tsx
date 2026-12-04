@@ -2590,15 +2590,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .catch(() => {});
       }
 
-      const activeRepCode = isManagerActor
-        ? 'YONETICI'
-        : (currentUser?.salesRepCode || currentUser?.code || salesRep.code || '').trim() ||
-          (activeCust?.salesRepCode && activeCust.salesRepCode !== '0'
+      const loggedInRepCode = (
+        currentUser?.salesRepCode ||
+        currentUser?.code ||
+        salesRep.code ||
+        ''
+      ).trim();
+      const loggedInRepName = (
+        [currentUser?.firstName, currentUser?.lastName].filter(Boolean).join(' ').trim() ||
+        currentUser?.name ||
+        [salesRep.firstName, salesRep.lastName].filter(Boolean).join(' ').trim() ||
+        salesRep.name ||
+        ''
+      ).trim();
+
+      const activeRepCode =
+        userRole === 'customer'
+          ? activeCust?.salesRepCode && activeCust.salesRepCode !== '0'
             ? activeCust.salesRepCode
-            : '');
-      const activeRepName = isManagerActor
-        ? 'Firma Yetkilisi'
-        : (currentUser?.name || salesRep.name || '').trim();
+            : ''
+          : loggedInRepCode ||
+            (activeCust?.salesRepCode && activeCust.salesRepCode !== '0'
+              ? activeCust.salesRepCode
+              : '');
+      const activeRepName = userRole === 'customer' ? '' : loggedInRepName;
 
       const customerLoc = [activeCust?.district, activeCust?.city].filter(Boolean).join(' / ');
       const customerFullAddress = [activeCust?.address, customerLoc].filter(Boolean).join(' • ');
@@ -2639,6 +2654,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         customerAddress: customerFullAddress || undefined,
         salesRepCode: activeRepCode,
         salesRepName: activeRepName || undefined,
+        actorRole: isManagerActor ? 'manager' : 'plasiyer',
         orderDate: now.toISOString(),
         deliveryDate: deliveryDate || new Date(Date.now() + 86400000).toISOString().slice(0, 10),
         notes: effectiveOrderNotes,
@@ -2765,16 +2781,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const tempId = `THS-${dateStr}-${randomSuffix}`;
       const receiptNo = `MAK-${dateStr.slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-      const isManagerActor =
-        isCompanyManager ||
-        (currentUser?.code || '').trim().toUpperCase() === 'YONETICI' ||
-        (currentUser?.salesRepCode || '').trim().toUpperCase() === 'YONETICI';
-      const activeRepCode = isManagerActor
-        ? 'YONETICI'
-        : (currentUser?.salesRepCode || currentUser?.code || salesRep.code || '').trim();
-      const activeRepName = isManagerActor
-        ? 'Firma Yetkilisi'
-        : (currentUser?.name || salesRep.name || '').trim();
+      const activeRepCode = (
+        currentUser?.salesRepCode ||
+        currentUser?.code ||
+        salesRep.code ||
+        ''
+      ).trim();
+      const activeRepName = (
+        [currentUser?.firstName, currentUser?.lastName].filter(Boolean).join(' ').trim() ||
+        currentUser?.name ||
+        [salesRep.firstName, salesRep.lastName].filter(Boolean).join(' ').trim() ||
+        salesRep.name ||
+        ''
+      ).trim();
 
       const newCollection: CollectionRecord = {
         tempId,
@@ -2960,14 +2979,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const tempId = `IAD-${dateStr}-${randomSuffix}`;
       const receiptNo = `İAD-${dateStr.slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`;
 
+      const activeReturnRepCode = (
+        currentUser?.salesRepCode ||
+        currentUser?.code ||
+        salesRep.code ||
+        ''
+      ).trim();
+      const activeReturnRepName = (
+        [currentUser?.firstName, currentUser?.lastName].filter(Boolean).join(' ').trim() ||
+        currentUser?.name ||
+        [salesRep.firstName, salesRep.lastName].filter(Boolean).join(' ').trim() ||
+        salesRep.name ||
+        ''
+      ).trim();
+
       const newReturn: ReturnRecord = {
         tempId,
         receiptNo,
         customerId: params.customerId,
         customerCode: params.customerCode,
         customerName: params.customerName,
-        salesRepCode: salesRep.code,
-        salesRepName: salesRep.name,
+        salesRepCode: activeReturnRepCode,
+        salesRepName: activeReturnRepName,
         items: params.items,
         subtotal: params.subtotal,
         totalVat: params.totalVat,

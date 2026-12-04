@@ -769,7 +769,7 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
       customerPhone: customerPhone.trim() || undefined,
       customerAddress: customerAddress.trim() || undefined,
       customerTaxInfo: customerTaxInfo.trim() || undefined,
-      salesRepCode: salesRep.code || currentUser?.code || '',
+      salesRepCode: currentUser?.salesRepCode || currentUser?.code || salesRep.code || '',
       preparedBy: preparedBy.trim(),
       items: recalculated.items.filter(
         (it, idx, arr) => it.productName.trim().length > 0 || arr.length === 1 || idx === 0

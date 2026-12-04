@@ -20,6 +20,7 @@ const memCache = {
   resimCaps: new Map(),           // `${dbKey}::${dbPrefix}` -> { hasTable, hasLink, hasSira, hasTarih, expiresAt }
   tableSchemas: new Map(),        // `${hostKey}::${dbKey}` -> { tables, expiresAt }
   mobilBelgeReady: new Map(),     // `${hostKey}::${dbKey}` -> expiresAt
+  personnelCards: new Map(),      // `${hostKey}::${dbKey}::${code}::${name}` -> { data, expiresAt }
 };
 
 function parseOptionalCoordinate(rawVal, minVal, maxVal) {
@@ -156,7 +157,8 @@ async function getErpWriteSchemas() {
       WHERE UPPER(t.name) IN (
         'FIS', 'FIS_DETAY', 'FIS_DETAY_BELGE_DETAY',
         'SIPARIS', 'SIPARIS_DETAY',
-        'FINANS', 'FINANS_DETAY'
+        'FINANS', 'FINANS_DETAY',
+        'CARI', 'CARI_PERSONEL'
       )
     `);
   } catch {
@@ -182,6 +184,249 @@ async function getErpWriteSchemas() {
     });
   }
   return tables;
+}
+
+function isGenericPlaceholderRepLabel(val = '') {
+  const up = String(val || '').trim().toLocaleUpperCase('tr-TR');
+  return (
+    !up ||
+    up === '0' ||
+    up === 'YONETICI' ||
+    up === 'YÖNETİCİ' ||
+    up === 'FIRMA YETKILISI' ||
+    up === 'FİRMA YETKİLİSİ' ||
+    up === 'ADMIN'
+  );
+}
+
+async function ensureErpPersonnelCard({ companyCode = '', repCode = '', repName = '', writeSchemas }) {
+  const esc = (v) => String(v ?? '').replace(/[\0']/g, (m) => (m === "'" ? "''" : '')).trim();
+  const safeComp = esc(companyCode).toUpperCase();
+  const rawCode = isGenericPlaceholderRepLabel(repCode) ? '' : esc(repCode);
+  const cleanName = isGenericPlaceholderRepLabel(repName) ? '' : esc(repName);
+
+  if (!rawCode && !cleanName) {
+    return {
+      cariPersonelId: 0,
+      personelAdSoyad: '',
+      personelLokId: null,
+      personelKasaId: null,
+      personelProjeId: null,
+      isManagerRole: false,
+    };
+  }
+
+  const hostKey = getActiveHostKey();
+  const dbKey = getActiveDbKey();
+  const cacheKey = `${hostKey}::${dbKey}::${rawCode.toUpperCase()}::${cleanName.toLocaleUpperCase('tr-TR')}`;
+  const now = Date.now();
+  const cached = memCache.personnelCards.get(cacheKey);
+  if (cached && cached.expiresAt > now && cached.data?.cariPersonelId > 0) {
+    return cached.data;
+  }
+
+  let lookupRow = null;
+  try {
+    const rows = await executeJsonQuery(`
+      DECLARE @mpFullName nvarchar(200) = N'';
+      DECLARE @mpRole nvarchar(40) = N'';
+
+      IF OBJECT_ID('dbo.ERP12_MOBIL_PLASIYER', 'U') IS NOT NULL AND N'${rawCode}' <> N''
+      BEGIN
+        SELECT TOP 1
+          @mpFullName = LTRIM(RTRIM(ISNULL(AD, N'') + N' ' + ISNULL(SOYAD, N''))),
+          @mpRole = LOWER(LTRIM(RTRIM(ISNULL(YETKI_ROLU, N''))))
+        FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
+        WHERE AKTIF = 1
+          AND UPPER(LTRIM(RTRIM(PLASIYER_KODU))) = UPPER(N'${rawCode}')
+          AND (N'${safeComp}' = N'' OR UPPER(LTRIM(RTRIM(FIRMA_KODU))) = N'${safeComp}');
+      END;
+
+      DECLARE @effName nvarchar(200) = COALESCE(NULLIF(N'${cleanName}', N''), NULLIF(@mpFullName, N''), N'${rawCode}');
+      DECLARE @foundCariId bigint = 0;
+      DECLARE @foundAd nvarchar(200) = N'';
+      DECLARE @foundLokId bigint = NULL;
+      DECLARE @foundKasaId bigint = NULL;
+      DECLARE @foundProjeId bigint = NULL;
+
+      IF N'${rawCode}' <> N''
+      BEGIN
+        SELECT TOP 1
+          @foundCariId = C.ID,
+          @foundAd = LTRIM(RTRIM(ISNULL(NULLIF(LTRIM(RTRIM(C.AD)), N''), @effName))),
+          @foundLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
+          @foundKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
+          @foundProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
+        FROM CARI C WITH(NOLOCK)
+        LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
+        WHERE C.CARI_TUR = 2
+          AND (
+            CAST(CP.PERSONEL_NO AS nvarchar(50)) = N'${rawCode}'
+            OR UPPER(LTRIM(RTRIM(ISNULL(C.KOD, N'')))) = UPPER(N'${rawCode}')
+            OR UPPER(LTRIM(RTRIM(ISNULL(C.KOD, N'')))) = UPPER(N'PRS-${rawCode}')
+            OR CAST(C.ID AS nvarchar(50)) = N'${rawCode}'
+          )
+        ORDER BY ISNULL(C.AKTIF, 1) DESC, CASE WHEN CP.ID IS NOT NULL THEN 0 ELSE 1 END ASC, C.ID ASC;
+      END;
+
+      IF (@foundCariId IS NULL OR @foundCariId = 0) AND @effName <> N''
+      BEGIN
+        SELECT TOP 1
+          @foundCariId = C.ID,
+          @foundAd = LTRIM(RTRIM(ISNULL(NULLIF(LTRIM(RTRIM(C.AD)), N''), @effName))),
+          @foundLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
+          @foundKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
+          @foundProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
+        FROM CARI C WITH(NOLOCK)
+        LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
+        WHERE C.CARI_TUR = 2
+          AND (
+            LTRIM(RTRIM(C.AD)) COLLATE Turkish_CI_AI = @effName COLLATE Turkish_CI_AI
+            OR REPLACE(LTRIM(RTRIM(C.AD)), N' ', N'') COLLATE Turkish_CI_AI = REPLACE(@effName, N' ', N'') COLLATE Turkish_CI_AI
+          )
+        ORDER BY ISNULL(C.AKTIF, 1) DESC, CASE WHEN CP.ID IS NOT NULL THEN 0 ELSE 1 END ASC, C.ID ASC;
+      END;
+
+      SELECT
+        ISNULL(@foundCariId, 0) AS cariPersonelId,
+        COALESCE(NULLIF(@foundAd, N''), @effName) AS personelAdSoyad,
+        @foundLokId AS personelLokId,
+        @foundKasaId AS personelKasaId,
+        @foundProjeId AS personelProjeId,
+        CASE WHEN @mpRole = N'manager' THEN 1 ELSE 0 END AS isManagerRole;
+    `);
+    lookupRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  } catch (err) {
+    console.warn('ERP12 personel kartı sorgulama uyarısı:', err.message);
+  }
+
+  let cariPersonelId = Number(lookupRow?.cariPersonelId) || 0;
+  const personelAdSoyad = String(lookupRow?.personelAdSoyad || cleanName || rawCode || '').trim();
+  const personelLokId = Number(lookupRow?.personelLokId) > 0 ? Number(lookupRow.personelLokId) : null;
+  const personelKasaId = Number(lookupRow?.personelKasaId) > 0 ? Number(lookupRow.personelKasaId) : null;
+  const personelProjeId = Number(lookupRow?.personelProjeId) > 0 ? Number(lookupRow.personelProjeId) : null;
+  const isManagerRole = Boolean(lookupRow?.isManagerRole);
+
+  // Eğer giriş yapan kullanıcının (örn. portal üzerinden açılan MGUNEY / MEHMET GÜNEY vb.)
+  // ERP12'de henüz CARI_TUR = 2 Personel Tanıtım Kartı yoksa otomatik oluştur ki Satış Yapan Personel asla boş kalmasın:
+  if (cariPersonelId <= 0 && personelAdSoyad) {
+    try {
+      const schemas = writeSchemas || (await getErpWriteSchemas());
+      const safeAd = esc(personelAdSoyad);
+      const codeSeed = esc(rawCode || personelAdSoyad.replace(/\s+/g, '').toUpperCase());
+      const cariInsertSql = buildDynamicInsertValuesSql('CARI', schemas, [
+        ['ID', '@newPersCariId'],
+        ['CARI_TUR', '2'],
+        ['KOD', '@newPersKod'],
+        ['AD', `LEFT(N'${safeAd}', 150)`],
+        ['CARI_GRUP', 'ISNULL(@tplCariGrup, 0)'],
+        ['LOKASYON', 'ISNULL(@tplLokId, 0)'],
+        ['DOVIZ_AD', 'ISNULL(@tplDovizId, 1)'],
+        ['AKTIF', '1'],
+      ]);
+      const cariPersInsertSql = buildDynamicInsertValuesSql('CARI_PERSONEL', schemas, [
+        ['ID', '@newPersDetId'],
+        ['CARI', '@newPersCariId'],
+        ['CARI_PERSONEL_TUR', 'ISNULL(@tplPersonelTur, 0)'],
+        ['LOKASYON', 'ISNULL(@tplLokId, 0)'],
+        ['PROJE', 'ISNULL(@tplProjeId, 0)'],
+        ['SIFRE', "N''"],
+        ['AKTIF', '1'],
+      ]);
+
+      const createRows = await executeJsonQuery(`
+        BEGIN TRANSACTION;
+        BEGIN TRY
+          DECLARE @existingId bigint = 0;
+          SELECT TOP 1 @existingId = ID
+          FROM CARI WITH(NOLOCK)
+          WHERE CARI_TUR = 2
+            AND (
+              LTRIM(RTRIM(AD)) COLLATE Turkish_CI_AI = N'${safeAd}' COLLATE Turkish_CI_AI
+              OR UPPER(LTRIM(RTRIM(ISNULL(KOD, N'')))) = UPPER(N'PRS-${codeSeed}')
+            );
+
+          IF @existingId IS NULL OR @existingId = 0
+          BEGIN
+            DECLARE @tplCariGrup bigint = 0;
+            DECLARE @tplLokId bigint = 0;
+            DECLARE @tplDovizId bigint = 1;
+            DECLARE @tplProjeId bigint = 0;
+            DECLARE @tplPersonelTur bigint = 0;
+
+            SELECT TOP 1
+              @tplCariGrup = ISNULL(C.CARI_GRUP, 0),
+              @tplLokId = ISNULL(C.LOKASYON, 0),
+              @tplDovizId = ISNULL(C.DOVIZ_AD, 1),
+              @tplProjeId = ISNULL(CP.PROJE, 0),
+              @tplPersonelTur = ISNULL(CP.CARI_PERSONEL_TUR, 0)
+            FROM CARI C WITH(NOLOCK)
+            LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
+            WHERE C.CARI_TUR = 2
+            ORDER BY ISNULL(C.AKTIF, 1) DESC, C.ID ASC;
+
+            IF @tplLokId = 0
+              SELECT TOP 1 @tplLokId = ID FROM LOKASYON WITH(NOLOCK) WHERE ISNULL(AKTIF, 1) = 1 ORDER BY ID ASC;
+            IF @tplDovizId = 0
+              SELECT TOP 1 @tplDovizId = ID FROM DOVIZ_AD WITH(NOLOCK) ORDER BY ID ASC;
+
+            DECLARE @newPersCariId bigint;
+            SELECT @newPersCariId = ISNULL((
+              SELECT MAX(v) FROM (VALUES
+                (ISNULL((SELECT MAX(ID) FROM SEQUNCES WITH(NOLOCK)), 0)),
+                (ISNULL((SELECT MAX(ID) FROM CARI WITH(NOLOCK)), 100000)),
+                (ISNULL((SELECT MAX(ID) FROM CARI_PERSONEL WITH(NOLOCK)), 100000))
+              ) AS T(v)
+            ), 100000) + 1;
+
+            DECLARE @newPersDetId bigint = @newPersCariId + 1;
+            DECLARE @newPersKod nvarchar(30) = LEFT(N'PRS-${codeSeed}', 30);
+            IF EXISTS (SELECT 1 FROM CARI WITH(NOLOCK) WHERE UPPER(LTRIM(RTRIM(ISNULL(KOD, N'')))) = UPPER(@newPersKod))
+              SET @newPersKod = LEFT(N'PRS-' + CAST(@newPersCariId AS nvarchar(20)), 30);
+
+            ${cariInsertSql};
+            IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @newPersCariId)
+              INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@newPersCariId, 'CARI', 0);
+
+            ${cariPersInsertSql};
+            IF OBJECT_ID('dbo.SEQUNCES', 'U') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM SEQUNCES WHERE ID = @newPersDetId)
+              INSERT INTO SEQUNCES (ID, TABLO, KOD_PC) VALUES (@newPersDetId, 'CARI_PERSONEL', 0);
+
+            SET @existingId = @newPersCariId;
+          END;
+
+          COMMIT TRANSACTION;
+          SELECT @existingId AS createdCariId;
+        END TRY
+        BEGIN CATCH
+          IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+          SELECT CAST(0 AS bigint) AS createdCariId;
+        END CATCH;
+      `);
+      const createdId = Number(createRows?.[0]?.createdCariId) || 0;
+      if (createdId > 0) {
+        cariPersonelId = createdId;
+      }
+    } catch (createErr) {
+      console.warn('ERP12 otomatik personel kartı oluşturma uyarısı:', createErr.message);
+    }
+  }
+
+  const result = {
+    cariPersonelId,
+    personelAdSoyad,
+    personelLokId,
+    personelKasaId,
+    personelProjeId,
+    isManagerRole,
+  };
+  if (cariPersonelId > 0) {
+    memCache.personnelCards.set(cacheKey, {
+      data: result,
+      expiresAt: now + 10 * 60 * 1000,
+    });
+  }
+  return result;
 }
 
 function buildDynamicInsertValuesSql(tableName, tableSchemas, colValuePairs) {
@@ -1775,6 +2020,19 @@ export const erpQueries = {
     const safeTempId = (order.tempId || '').replace(/'/g, "''");
     const safeSalesRepCode = String(order.salesRepCode || '').trim().replace(/'/g, "''");
     const safeSalesRepName = String(order.salesRepName || '').trim().replace(/'/g, "''");
+    const resolvedPers = await ensureErpPersonnelCard({
+      companyCode,
+      repCode: order.salesRepCode,
+      repName: order.salesRepName,
+      writeSchemas,
+    });
+    const resolvedPersNameSafe = String(resolvedPers.personelAdSoyad || order.salesRepName || '')
+      .trim()
+      .replace(/'/g, "''");
+    const isManagerOrderActor =
+      order.actorRole === 'manager' ||
+      resolvedPers.isManagerRole ||
+      safeSalesRepCode.toUpperCase() === 'YONETICI';
     const safeSaleType = String(order.saleType || 'cold').trim().replace(/'/g, "''");
     const safeVanPlate = String(order.vanPlate || '').trim().replace(/'/g, "''");
     const campaignNotes = (order.appliedCampaigns && order.appliedCampaigns.length > 0)
@@ -1790,12 +2048,9 @@ export const erpQueries = {
         : 'order';
     const isPlasiyerOrderActor =
       orderDocKind === 'order' &&
-      safeSalesRepCode !== '' &&
-      safeSalesRepCode !== '0' &&
-      safeSalesRepCode.toUpperCase() !== 'YONETICI' &&
-      !['YONETICI', 'YÖNETİCİ', 'FIRMA YETKILISI', 'FİRMA YETKİLİSİ'].includes(
-        String(order.salesRepName || '').trim().toLocaleUpperCase('tr-TR')
-      );
+      !isManagerOrderActor &&
+      (safeSalesRepCode !== '' || resolvedPersNameSafe !== '') &&
+      safeSalesRepCode !== '0';
     const rawUserOrderNotes = String(order.notes || '')
       .replace(/^Plasiyer tarafından Sipariş tamamlandı\s*-?\s*/i, '')
       .trim()
@@ -1894,48 +2149,17 @@ export const erpQueries = {
         SELECT TOP 1 @dovizId = ID FROM DOVIZ_AD WITH(NOLOCK) WHERE ID = 1;
         IF @dovizId IS NULL SELECT TOP 1 @dovizId = ID FROM DOVIZ_AD WITH(NOLOCK) ORDER BY ID ASC;
 
-        DECLARE @cariPersonelId bigint = 0;
-        DECLARE @personelAdSoyad nvarchar(200) = N'';
-        DECLARE @personelLokId bigint = NULL;
-        DECLARE @personelKasaId bigint = NULL;
-        DECLARE @personelProjeId bigint = NULL;
-
-        IF N'${safeSalesRepCode}' <> N''
-           AND N'${safeSalesRepCode}' <> N'0'
-           AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI'
-        BEGIN
-          SELECT TOP 1
-            @cariPersonelId = C.ID,
-            @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N''))),
-            @personelLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
-            @personelKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
-            @personelProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
-          FROM CARI C WITH(NOLOCK)
-          INNER JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
-          WHERE C.CARI_TUR = 2
-            AND (
-              CAST(CP.PERSONEL_NO AS nvarchar(50)) = N'${safeSalesRepCode}'
-              OR LTRIM(RTRIM(C.KOD)) = N'${safeSalesRepCode}'
-              OR CAST(C.ID AS nvarchar(50)) = N'${safeSalesRepCode}'
-            );
-        END;
-
-        IF (@cariPersonelId IS NULL OR @cariPersonelId = 0)
-           AND N'${safeSalesRepName}' <> N''
-           AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI'
-           AND UPPER(N'${safeSalesRepName}') NOT IN (N'YONETICI', N'YÖNETİCİ', N'FIRMA YETKILISI', N'FİRMA YETKİLİSİ')
-        BEGIN
-          SELECT TOP 1
-            @cariPersonelId = C.ID,
-            @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N''))),
-            @personelLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
-            @personelKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
-            @personelProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
-          FROM CARI C WITH(NOLOCK)
-          LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
-          WHERE C.CARI_TUR = 2
-            AND LTRIM(RTRIM(C.AD)) = N'${safeSalesRepName}';
-        END;
+        DECLARE @cariPersonelId bigint = ${Number(resolvedPers.cariPersonelId) || 0};
+        DECLARE @personelAdSoyad nvarchar(200) = N'${resolvedPersNameSafe}';
+        DECLARE @personelLokId bigint = ${
+          !isManagerOrderActor && resolvedPers.personelLokId ? Number(resolvedPers.personelLokId) : 'NULL'
+        };
+        DECLARE @personelKasaId bigint = ${
+          resolvedPers.personelKasaId ? Number(resolvedPers.personelKasaId) : 'NULL'
+        };
+        DECLARE @personelProjeId bigint = ${
+          resolvedPers.personelProjeId ? Number(resolvedPers.personelProjeId) : 'NULL'
+        };
 
         DECLARE @lokId bigint = NULL;
         -- 1) Plasiyerin ERP12 Personel Kartında (CARI_PERSONEL.LOKASYON) tanımlı lokasyonu varsa doğrudan onu kullan
@@ -1946,7 +2170,7 @@ export const erpQueries = {
         END;
 
         -- 2) Personel kartında lokasyon yoksa ve YONETICI değilse, Sıcak Satış plaka eşleşmesine bak
-        IF @lokId IS NULL AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI' AND N'${safeSaleType}' = N'hot' AND N'${safeVanPlate}' <> N''
+        IF @lokId IS NULL AND ${isManagerOrderActor ? '1 = 0' : '1 = 1'} AND N'${safeSaleType}' = N'hot' AND N'${safeVanPlate}' <> N''
         BEGIN
           SELECT TOP 1 @lokId = ID FROM LOKASYON WITH(NOLOCK)
           WHERE ISNULL(AKTIF, 1) = 1
@@ -2547,6 +2771,17 @@ export const erpQueries = {
     const safePosCardName = String(collection.posCardName || '').trim().replace(/'/g, "''");
     const safeSalesRepCode = String(collection.salesRepCode || '').trim().replace(/'/g, "''");
     const safeSalesRepName = String(collection.salesRepName || '').trim().replace(/'/g, "''");
+    const resolvedColPers = await ensureErpPersonnelCard({
+      companyCode,
+      repCode: collection.salesRepCode,
+      repName: collection.salesRepName,
+      writeSchemas,
+    });
+    const resolvedColPersNameSafe = String(
+      resolvedColPers.personelAdSoyad || collection.salesRepName || ''
+    )
+      .trim()
+      .replace(/'/g, "''");
 
     // ERP12 FINANS_ISLEM_TURU:
     // 1: Nakit tahsilat, 15: POS kartı ile tahsilat, 7: Bankadan havale alma, 20: Cariden çek alma
@@ -2585,44 +2820,18 @@ export const erpQueries = {
         SELECT TOP 1 @cariAdresId = ID FROM CARI_ADRES WITH(NOLOCK) WHERE CARI = @cariId ORDER BY ID ASC;
         IF @cariAdresId IS NULL SET @cariAdresId = 0;
 
-        DECLARE @cariPersonelId bigint = 0;
-        DECLARE @personelLokId bigint = NULL;
-        DECLARE @personelKasaId bigint = NULL;
-        DECLARE @personelProjeId bigint = NULL;
-
-        IF N'${safeSalesRepCode}' <> N''
-           AND N'${safeSalesRepCode}' <> N'0'
-           AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI'
-        BEGIN
-          SELECT TOP 1
-            @cariPersonelId = C.ID,
-            @personelLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
-            @personelKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
-            @personelProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
-          FROM CARI C WITH(NOLOCK)
-          INNER JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
-          WHERE C.CARI_TUR = 2
-            AND (
-              CAST(CP.PERSONEL_NO AS nvarchar(50)) = N'${safeSalesRepCode}'
-              OR LTRIM(RTRIM(C.KOD)) = N'${safeSalesRepCode}'
-              OR CAST(C.ID AS nvarchar(50)) = N'${safeSalesRepCode}'
-            );
-        END;
-        IF (@cariPersonelId IS NULL OR @cariPersonelId = 0)
-           AND N'${safeSalesRepName}' <> N''
-           AND UPPER(N'${safeSalesRepCode}') <> N'YONETICI'
-           AND UPPER(N'${safeSalesRepName}') NOT IN (N'YONETICI', N'YÖNETİCİ', N'FIRMA YETKILISI', N'FİRMA YETKİLİSİ')
-        BEGIN
-          SELECT TOP 1
-            @cariPersonelId = C.ID,
-            @personelLokId = CASE WHEN ISNULL(CP.LOKASYON, 0) > 0 THEN CP.LOKASYON ELSE NULL END,
-            @personelKasaId = CASE WHEN ISNULL(CP.KASA_AD, 0) > 0 THEN CP.KASA_AD ELSE NULL END,
-            @personelProjeId = CASE WHEN ISNULL(CP.PROJE, 0) > 0 THEN CP.PROJE ELSE NULL END
-          FROM CARI C WITH(NOLOCK)
-          LEFT JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
-          WHERE C.CARI_TUR = 2 AND LTRIM(RTRIM(C.AD)) = N'${safeSalesRepName}';
-        END;
-        IF @cariPersonelId IS NULL SET @cariPersonelId = 0;
+        DECLARE @cariPersonelId bigint = ${Number(resolvedColPers.cariPersonelId) || 0};
+        DECLARE @personelLokId bigint = ${
+          !resolvedColPers.isManagerRole && resolvedColPers.personelLokId
+            ? Number(resolvedColPers.personelLokId)
+            : 'NULL'
+        };
+        DECLARE @personelKasaId bigint = ${
+          resolvedColPers.personelKasaId ? Number(resolvedColPers.personelKasaId) : 'NULL'
+        };
+        DECLARE @personelProjeId bigint = ${
+          resolvedColPers.personelProjeId ? Number(resolvedColPers.personelProjeId) : 'NULL'
+        };
 
         DECLARE @finansId bigint;
         SELECT @finansId = ISNULL((
@@ -2755,7 +2964,7 @@ export const erpQueries = {
           LEFT(N'${safeReceiptNo}', 60),
           NULLIF(LEFT(N'${safeTempId}', 80), N''),
           NULLIF(LEFT(N'${safeSalesRepCode}', 50), N''),
-          NULLIF(LEFT(N'${safeSalesRepName}', 150), N'')
+          NULLIF(LEFT(N'${resolvedColPersNameSafe || safeSalesRepName}', 150), N'')
         );
 
         COMMIT TRANSACTION;
@@ -2774,11 +2983,17 @@ export const erpQueries = {
   },
 
   // 5. SİPARİŞİ ERP12'DE ONAYLA & FATURALAŞTIRMAYA SEVK ET (FIS / FIS_DETAY / FINANS OLUŞTUR)
-  async invoiceOrder({ docNo, invoiceNo, notes }) {
+  async invoiceOrder({ docNo, invoiceNo, notes, companyCode, actorRepCode, actorRepName }) {
     await this.ensureMobilBelgeTable();
     const writeSchemas = await getErpWriteSchemas();
     erpQueries.invalidateCustomerCache();
     erpQueries.invalidateProductCache();
+    const fallbackInvPers = await ensureErpPersonnelCard({
+      companyCode,
+      repCode: actorRepCode,
+      repName: actorRepName,
+      writeSchemas,
+    });
     const safeDocNo = (docNo || '').replace(/'/g, "''");
     const safeInvNo = (invoiceNo || '').replace(/'/g, "''");
     const safeNotes = (notes || '').replace(/'/g, "''");
@@ -3045,7 +3260,10 @@ export const erpQueries = {
           @gonderimAdresiId = ISNULL(GONDERIM_ADRESI, CARI_ADRES),
           @projeId = ISNULL(PROJE, 75916),
           @dovizId = ISNULL(DOVIZ_AD, 1),
-          @cariPersonelId = ISNULL(CARI_PERSONEL, 0),
+          @cariPersonelId = CASE
+            WHEN ISNULL(CARI_PERSONEL, 0) > 0 THEN CARI_PERSONEL
+            ELSE ${Number(fallbackInvPers.cariPersonelId) || 0}
+          END,
           @satirToplam = ISNULL(SATIR_TOPLAM, 0),
           @satirIskonto = ISNULL(SATIR_ISKONTO_TOPLAM, 0),
           @kdvToplam = ISNULL(KDV_TOPLAM, 0),
@@ -3346,6 +3564,18 @@ export const erpQueries = {
     const safeReceiptNo = docNo.replace(/'/g, "''");
     const safeTempId = (returnRecord.tempId || docNo).replace(/'/g, "''");
     const safeNotes = (returnRecord.notes || 'Saha İade ve Değişim Fişi').replace(/'/g, "''");
+    const safeRetRepCode = String(returnRecord.salesRepCode || '').trim().replace(/'/g, "''");
+    const resolvedRetPers = await ensureErpPersonnelCard({
+      companyCode,
+      repCode: returnRecord.salesRepCode,
+      repName: returnRecord.salesRepName,
+      writeSchemas,
+    });
+    const safeRetRepName = String(
+      resolvedRetPers.personelAdSoyad || returnRecord.salesRepName || ''
+    )
+      .trim()
+      .replace(/'/g, "''");
 
     const itemCount = returnRecord.items?.length || 0;
     const itemSummary = (returnRecord.items || [])
@@ -3416,6 +3646,7 @@ export const erpQueries = {
           ['KART_ALACAKLI', '@cariId'],
           ['TUTAR', `${safeReturnGrandTotal}`],
           ['SECIM', '0'],
+          ['FK_PERSONEL', `${Number(resolvedRetPers.cariPersonelId) || 0}`],
           ['ACIKLAMA', `LEFT(N'${fullNote}', 250)`],
           ['BELGENO', `'${safeReceiptNo}'`],
           ['ISLEM_TARIHI', 'GETDATE()'],
@@ -3432,8 +3663,8 @@ export const erpQueries = {
           @finansId,
           LEFT(N'${safeReceiptNo}', 60),
           NULLIF(LEFT(N'${safeTempId}', 80), N''),
-          NULL,
-          NULL
+          NULLIF(LEFT(N'${safeRetRepCode}', 50), N''),
+          NULLIF(LEFT(N'${safeRetRepName}', 150), N'')
         );
 
         COMMIT TRANSACTION;
@@ -5133,10 +5364,16 @@ export const erpQueries = {
   },
 
   // 13.B. YETKİLİ KULLANICI TARAFINDAN SATIŞ FİŞİ (FIS_TURU=20) VEYA SATIŞ FATURASINI (FIS_TURU=2) GÜNCELLEME
-  async updateErpDocument({ docNo, order }) {
+  async updateErpDocument({ docNo, order, companyCode }) {
     const writeSchemas = await getErpWriteSchemas();
     erpQueries.invalidateCustomerCache();
     erpQueries.invalidateProductCache();
+    const fallbackUpdPers = await ensureErpPersonnelCard({
+      companyCode,
+      repCode: order?.salesRepCode,
+      repName: order?.salesRepName,
+      writeSchemas,
+    });
 
     const targetDocNo = String(docNo || order?.erp12DocNo || order?.tempId || '').trim();
     const safeDocNo = targetDocNo.replace(/'/g, "''");
@@ -5215,7 +5452,10 @@ export const erpQueries = {
           @fisTuru = ISNULL(FIS_TURU, 20),
           @lokId = ISNULL(LOKASYON, 75919),
           @dovizId = ISNULL(DOVIZ_AD, 1),
-          @cariPersonelId = ISNULL(CARI_PERSONEL, 0),
+          @cariPersonelId = CASE
+            WHEN ISNULL(CARI_PERSONEL, 0) > 0 THEN CARI_PERSONEL
+            ELSE ${Number(fallbackUpdPers.cariPersonelId) || 0}
+          END,
           @existingCariId = CARI,
           @belgeNo = LTRIM(RTRIM(ISNULL(BELGENO, N'${safeDocNo}')))
         FROM FIS WITH(NOLOCK)
@@ -5249,6 +5489,7 @@ export const erpQueries = {
 
         UPDATE FIS
         SET CARI = @cariId,
+            CARI_PERSONEL = ISNULL(@cariPersonelId, 0),
             CARI_ADRES = @cariAdresId,
             GONDERIM_ADRESI = @cariAdresId,
             SATIR_TOPLAM = ${subtotalNum},
@@ -5641,6 +5882,13 @@ export const erpQueries = {
     const custName = esc(quote?.customerName || 'Müşteri');
     const repCode = esc(quote?.salesRepCode || '');
     const preparedBy = esc(quote?.preparedBy || '');
+    const resolvedQuotePers = await ensureErpPersonnelCard({
+      companyCode: quote?.companyCode,
+      repCode: quote?.salesRepCode,
+      repName: quote?.preparedBy,
+      writeSchemas,
+    });
+    const resolvedQuotePersNameSafe = esc(resolvedQuotePers.personelAdSoyad || quote?.preparedBy || '');
     const quoteTitle = esc(quote?.title || '');
     const extraNote = esc(quote?.extraNote || '');
     const currencyRaw = esc(quote?.currency || 'TRY').toUpperCase();
@@ -5759,33 +6007,8 @@ export const erpQueries = {
           SELECT TOP 1 @defaultStokCinsi = ID FROM STOK_CINSI WITH(NOLOCK) ORDER BY ID ASC;
           IF @defaultStokCinsi IS NULL SET @defaultStokCinsi = 1;
 
-          DECLARE @cariPersonelId bigint = 0;
-          DECLARE @personelAdSoyad nvarchar(200) = N'';
-
-          IF N'${repCode}' <> N'' AND N'${repCode}' <> N'0'
-          BEGIN
-            SELECT TOP 1
-              @cariPersonelId = C.ID,
-              @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N'')))
-            FROM CARI C WITH(NOLOCK)
-            INNER JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = C.ID
-            WHERE C.CARI_TUR = 2
-              AND (
-                CAST(CP.PERSONEL_NO AS nvarchar(50)) = N'${repCode}'
-                OR LTRIM(RTRIM(C.KOD)) = N'${repCode}'
-                OR CAST(C.ID AS nvarchar(50)) = N'${repCode}'
-              );
-          END;
-
-          IF (@cariPersonelId IS NULL OR @cariPersonelId = 0) AND N'${preparedBy}' <> N''
-          BEGIN
-            SELECT TOP 1
-              @cariPersonelId = C.ID,
-              @personelAdSoyad = LTRIM(RTRIM(ISNULL(C.AD, N'')))
-            FROM CARI C WITH(NOLOCK)
-            WHERE C.CARI_TUR = 2
-              AND UPPER(LTRIM(RTRIM(C.AD))) = UPPER(N'${preparedBy}');
-          END;
+          DECLARE @cariPersonelId bigint = ${Number(resolvedQuotePers.cariPersonelId) || 0};
+          DECLARE @personelAdSoyad nvarchar(200) = N'${resolvedQuotePersNameSafe}';
 
           DECLARE @noteParts nvarchar(400) = N'';
           IF @matchedExactCari = 0 AND N'${custName}' <> N''

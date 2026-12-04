@@ -144,6 +144,7 @@ export interface Order {
   customerAddress?: string;
   salesRepCode: string;
   salesRepName?: string;
+  actorRole?: FirmAccountRole;
   orderDate: string; // ISO
   deliveryDate?: string;
   notes?: string;
@@ -288,6 +289,7 @@ export interface CollectionRecord {
   customerAddress?: string;
   salesRepCode: string;
   salesRepName?: string;
+  actorRole?: FirmAccountRole;
   amount: number;
   paymentMethod: PaymentMethod;
   notes?: string;
@@ -571,6 +573,7 @@ export interface ReturnRecord {
   customerAddress?: string;
   salesRepCode: string;
   salesRepName?: string;
+  actorRole?: FirmAccountRole;
   items: ReturnItem[];
   subtotal: number;
   totalVat: number;
@@ -767,6 +770,7 @@ export interface VanLoadingRecord {
   vanPlate: string;
   salesRepCode: string;
   salesRepName?: string;
+  actorRole?: FirmAccountRole;
   sourceWarehouse: string; // "Merkez Ana Depo"
   targetVanWarehouse: string; // "02 Araç Deposu (25 AG 123)"
   items: VanLoadingItem[];
@@ -795,6 +799,7 @@ export interface VanAuditRecord {
   vanPlate: string;
   salesRepCode: string;
   salesRepName?: string;
+  actorRole?: FirmAccountRole;
   items: VanAuditItem[];
   totalTheoretical: number;
   totalCounted: number;

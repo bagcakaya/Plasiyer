@@ -138,6 +138,78 @@ function isBlockedCloudSsrfHost(rawHost, req = null) {
   return false;
 }
 
+async function resolveRequestActor(req, fallbackCompanyCode = '') {
+  const cCode = String(fallbackCompanyCode || sqlContext.getStore()?.companyCode || '')
+    .trim()
+    .toUpperCase();
+  let repCode = '';
+  let accountRole = '';
+
+  const rawPlasiyerHeader = req.headers['x-plasiyer-auth'];
+  if (typeof rawPlasiyerHeader === 'string' && rawPlasiyerHeader.trim()) {
+    try {
+      const decoded = Buffer.from(rawPlasiyerHeader.trim(), 'base64').toString('utf8');
+      const parts = decoded.split(':');
+      if (parts.length >= 2) {
+        repCode = String(parts[1] || '').trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!repCode) {
+    const tokenHeader =
+      req.headers['x-auth-token'] ||
+      (typeof req.headers.authorization === 'string' &&
+      req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : '');
+    const verified = tokenHeader ? verifySessionToken(String(tokenHeader)) : null;
+    if (verified?.repCode) {
+      repCode = String(verified.repCode).trim();
+      accountRole = String(verified.accountRole || '').trim();
+    }
+  }
+
+  let fullName = '';
+  if (repCode) {
+    try {
+      const reg = await cloudRegistry.getFullRegistry();
+      const matched = (reg?.accounts || []).find(
+        (a) =>
+          String(a.repCode || '').trim().toUpperCase() === repCode.toUpperCase() &&
+          (!cCode || String(a.companyCode || '').trim().toUpperCase() === cCode)
+      );
+      if (matched) {
+        fullName = [matched.firstName, matched.lastName]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean)
+          .join(' ');
+        if (!accountRole && matched.accountRole) {
+          accountRole = matched.accountRole;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return { repCode, fullName, accountRole };
+}
+
+function isPlaceholderRepValue(val = '') {
+  const up = String(val || '').trim().toLocaleUpperCase('tr-TR');
+  return (
+    !up ||
+    up === '0' ||
+    up === 'YONETICI' ||
+    up === 'YÖNETİCİ' ||
+    up === 'FIRMA YETKILISI' ||
+    up === 'FİRMA YETKİLİSİ'
+  );
+}
+
 // Yazma ve okuma uç noktaları için kriptografik oturum / SQL bağlamı doğrulayıcı (Hem Vercel hem Dış Statik IP Server için zorunlu)
 async function hasValidWriteAuthorization(req) {
   if (verifyAdminAuthHeader(req)) return true;
@@ -2016,6 +2088,13 @@ app.post('/api/quotes', async (req, res) => {
     if (!quote || !quote.quoteNo) {
       return res.status(400).json({ success: false, error: 'Geçersiz teklif verisi.' });
     }
+    const qActor = await resolveRequestActor(req, quote.companyCode);
+    if (isPlaceholderRepValue(quote.salesRepCode) && qActor.repCode) {
+      quote.salesRepCode = qActor.repCode;
+    }
+    if (isPlaceholderRepValue(quote.preparedBy) && qActor.fullName) {
+      quote.preparedBy = qActor.fullName;
+    }
     const result = await withFastCloudTimeout(
       () => erpQueries.upsertQuote(quote),
       8500
@@ -2613,6 +2692,17 @@ app.post('/api/orders', async (req, res) => {
       return res.status(400).json({ error: 'Geçersiz sipariş verisi' });
     }
 
+    const ordActor = await resolveRequestActor(req, companyCode);
+    if (isPlaceholderRepValue(order.salesRepCode) && ordActor.repCode) {
+      order.salesRepCode = ordActor.repCode;
+    }
+    if (isPlaceholderRepValue(order.salesRepName) && ordActor.fullName) {
+      order.salesRepName = ordActor.fullName;
+    }
+    if (!order.actorRole && ordActor.accountRole) {
+      order.actorRole = ordActor.accountRole;
+    }
+
     const result = await withFastCloudTimeout(
       () => erpQueries.createOrder({ companyCode, period, order }),
       8500
@@ -2713,8 +2803,16 @@ app.put('/api/orders/:docNo', async (req, res) => {
       });
     }
 
+    const updActor = await resolveRequestActor(req, targetCompany);
+    if (isPlaceholderRepValue(order.salesRepCode) && updActor.repCode) {
+      order.salesRepCode = updActor.repCode;
+    }
+    if (isPlaceholderRepValue(order.salesRepName) && updActor.fullName) {
+      order.salesRepName = updActor.fullName;
+    }
+
     const result = await withFastCloudTimeout(
-      () => erpQueries.updateErpDocument({ docNo, order }),
+      () => erpQueries.updateErpDocument({ docNo, order, companyCode: targetCompany }),
       10000
     );
 
@@ -2758,6 +2856,14 @@ app.post('/api/collections', async (req, res) => {
     const { companyCode, period, collection } = req.body;
     if (!collection || !collection.customerCode || !collection.amount || collection.amount <= 0) {
       return res.status(400).json({ error: 'Geçersiz tahsilat verisi (Cari veya tutar eksik)' });
+    }
+
+    const colActor = await resolveRequestActor(req, companyCode);
+    if (isPlaceholderRepValue(collection.salesRepCode) && colActor.repCode) {
+      collection.salesRepCode = colActor.repCode;
+    }
+    if (isPlaceholderRepValue(collection.salesRepName) && colActor.fullName) {
+      collection.salesRepName = colActor.fullName;
     }
 
     const result = await withFastCloudTimeout(
@@ -2835,9 +2941,17 @@ app.post('/api/orders/:docNo/invoice', async (req, res) => {
   }
   try {
     const { docNo } = req.params;
-    const { invoiceNo, notes } = req.body || {};
+    const { invoiceNo, notes, companyCode } = req.body || {};
+    const invActor = await resolveRequestActor(req, companyCode);
 
-    const result = await erpQueries.invoiceOrder({ docNo, invoiceNo, notes });
+    const result = await erpQueries.invoiceOrder({
+      docNo,
+      invoiceNo,
+      notes,
+      companyCode,
+      actorRepCode: invActor.repCode,
+      actorRepName: invActor.fullName,
+    });
     console.log(`📄 Sipariş ERP12'de Onaylandı & Faturalaştırıldı: ${docNo} (Fatura: ${result.invoiceNo})`);
 
     // Yetkililere bildirim fırlat
@@ -2872,6 +2986,14 @@ app.post('/api/returns', async (req, res) => {
     const { companyCode, period, returnRecord } = req.body;
     if (!returnRecord || !returnRecord.customerCode || !returnRecord.grandTotal || returnRecord.grandTotal <= 0) {
       return res.status(400).json({ error: 'Geçersiz iade verisi (Cari veya iade tutarı eksik)' });
+    }
+
+    const retActor = await resolveRequestActor(req, companyCode);
+    if (isPlaceholderRepValue(returnRecord.salesRepCode) && retActor.repCode) {
+      returnRecord.salesRepCode = retActor.repCode;
+    }
+    if (isPlaceholderRepValue(returnRecord.salesRepName) && retActor.fullName) {
+      returnRecord.salesRepName = retActor.fullName;
     }
 
     const result = await withFastCloudTimeout(
