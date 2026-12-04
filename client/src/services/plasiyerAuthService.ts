@@ -122,6 +122,15 @@ function readLocalBoundOwner(): LocalBoundOwnerInfo | null {
 function getClientDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Web Tarayıcı';
   const ua = navigator.userAgent || '';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua) && !/Edg\//i.test(ua)
+    ? 'Chrome'
+    : /Firefox\//i.test(ua)
+    ? 'Firefox'
+    : /Safari\//i.test(ua) && !/Chrome\//i.test(ua)
+    ? 'Safari'
+    : '';
   if (
     /Zebra|TC21|TC26|TC52|MC33|Urovo|DT40|DT50|Honeywell|EDA5|CT40|CT60|Newland|NLS-|MT65|MT90|Sunmi|L2s|L2K|CipherLab|Chainway|M3Mobile|PointMobile|Handheld/i.test(
       ua
@@ -130,11 +139,11 @@ function getClientDeviceLabel(): string {
   ) {
     return 'El Terminali';
   }
-  if (/iPhone/i.test(ua)) return 'iPhone';
-  if (/iPad/i.test(ua)) return 'iPad';
-  if (/Android/i.test(ua)) return 'Android Cihaz';
-  if (/Windows/i.test(ua)) return 'Windows Bilgisayar';
-  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac Bilgisayar';
+  if (/iPhone/i.test(ua)) return browser ? `iPhone (${browser})` : 'iPhone';
+  if (/iPad/i.test(ua)) return browser ? `iPad (${browser})` : 'iPad';
+  if (/Android/i.test(ua)) return browser ? `Android Telefon (${browser})` : 'Android Telefon';
+  if (/Windows/i.test(ua)) return browser ? `Windows PC (${browser})` : 'Windows PC';
+  if (/Macintosh|Mac OS X/i.test(ua)) return browser ? `Mac Bilgisayar (${browser})` : 'Mac Bilgisayar';
   return 'Web Tarayıcı';
 }
 
@@ -457,6 +466,8 @@ export const plasiyerAuthService = {
     boundDeviceId?: string;
     boundDeviceLabel?: string;
     boundAt?: string;
+    revokedDeviceIds?: string[];
+    deviceLockUpdatedAt?: string;
     updatedAt?: string;
   }): PlasiyerAccount {
     const companyCode = input.companyCode.trim().toUpperCase();
@@ -544,6 +555,18 @@ export const plasiyerAuthService = {
           : input.boundAt !== undefined
           ? input.boundAt || undefined
           : existing?.boundAt,
+      revokedDeviceIds:
+        resolvedRole === 'manager'
+          ? undefined
+          : input.revokedDeviceIds !== undefined
+          ? input.revokedDeviceIds
+          : existing?.revokedDeviceIds,
+      deviceLockUpdatedAt:
+        resolvedRole === 'manager'
+          ? undefined
+          : input.deviceLockUpdatedAt !== undefined
+          ? input.deviceLockUpdatedAt || undefined
+          : existing?.deviceLockUpdatedAt,
       updatedAt: input.updatedAt || new Date().toISOString(),
     };
 
@@ -760,6 +783,8 @@ export const plasiyerAuthService = {
           boundDeviceId: remote.boundDeviceId || undefined,
           boundDeviceLabel: remote.boundDeviceLabel || undefined,
           boundAt: remote.boundAt || undefined,
+          revokedDeviceIds: remote.revokedDeviceIds || undefined,
+          deviceLockUpdatedAt: remote.deviceLockUpdatedAt || undefined,
           updatedAt: remote.updatedAt || new Date().toISOString(),
         });
       }
@@ -1505,6 +1530,8 @@ export const plasiyerAuthService = {
               boundDeviceId: cloudData.account.boundDeviceId,
               boundDeviceLabel: cloudData.account.boundDeviceLabel,
               boundAt: cloudData.account.boundAt,
+              revokedDeviceIds: cloudData.account.revokedDeviceIds,
+              deviceLockUpdatedAt: cloudData.account.deviceLockUpdatedAt,
               updatedAt: cloudData.account.updatedAt,
             });
 
@@ -1636,6 +1663,8 @@ export const plasiyerAuthService = {
               boundDeviceId: data.account.boundDeviceId,
               boundDeviceLabel: data.account.boundDeviceLabel,
               boundAt: data.account.boundAt,
+              revokedDeviceIds: data.account.revokedDeviceIds,
+              deviceLockUpdatedAt: data.account.deviceLockUpdatedAt,
             });
             if (
               syncedAcc.accountRole !== 'manager' &&
@@ -1678,28 +1707,6 @@ export const plasiyerAuthService = {
     }
 
     // 3. Yerel plasiyer hesaplarından doğrula (Çevrimdışı çalışma desteği + Çevrimdışı Cihaz Kilidi Koruması)
-    const localOwner = readLocalBoundOwner();
-    if (
-      localOwner &&
-      localOwner.deviceId === clientDeviceId &&
-      isCompanyDeviceLockActive(localOwner.companyCode) &&
-      !(localOwner.companyCode === cCode && localOwner.repCode === rCode)
-    ) {
-      const detail = `Kilitli cihazdan başka bir hesapla çevrimdışı giriş denemesi engellendi! Bu cihaz "${localOwner.fullName} (${localOwner.repCode})" plasiyerine kilitlidir; denenen hesap: "${rCode}".`;
-      this.queueOfflineViolationLog({
-        companyCode: localOwner.companyCode,
-        repCode: rCode,
-        fullName: rCode,
-        violationType: 'DEVICE_BOUND_TO_OTHER_USER',
-        violationDetail: detail,
-      });
-      return {
-        success: false,
-        deviceLockedViolation: true,
-        error: `Bu cihaz "${localOwner.fullName} (${localOwner.repCode})" plasiyer hesabına kilitlenmiştir. Kilitlenen cihazdan başka bir hesapla veya başka bir cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına kaydedilmiştir.`,
-      };
-    }
-
     const accounts = this.getLocalAccounts();
     const companyAccounts = accounts.filter((a) => a.companyCode.toUpperCase() === cCode);
     if (companyAccounts.length === 0) {
@@ -1717,32 +1724,80 @@ export const plasiyerAuthService = {
       };
     }
 
-    if (
-      repAccount.accountRole !== 'manager' &&
-      isCompanyDeviceLockActive(cCode, matchedServerConfig?.deviceLockEnabled)
-    ) {
-      if (repAccount.boundDeviceId && repAccount.boundDeviceId !== clientDeviceId) {
-        const fullName = formatFullName(repAccount.firstName, repAccount.lastName) || repAccount.repCode;
-        const lockedLabel = repAccount.boundDeviceLabel || 'Kayıtlı Cihaz';
+    // YÖNETİCİ KİMLİĞİNE SAHİP KULLANICILARDA HİÇBİR CİHAZ KİLİDİ KISITLAMASI YOKTUR
+    const isManagerAttempt = repAccount.accountRole === 'manager' || rCode === 'YONETICI';
+
+    if (!isManagerAttempt) {
+      const localOwner = readLocalBoundOwner();
+      if (
+        localOwner &&
+        localOwner.deviceId === clientDeviceId &&
+        isCompanyDeviceLockActive(localOwner.companyCode) &&
+        !(localOwner.companyCode === cCode && localOwner.repCode === rCode)
+      ) {
+        const detail = `Kilitli cihazdan başka bir plasiyer hesabıyla çevrimdışı giriş denemesi engellendi! Bu cihaz "${localOwner.fullName} (${localOwner.repCode})" plasiyerine kilitlidir; denenen hesap: "${rCode}".`;
         this.queueOfflineViolationLog({
-          companyCode: cCode,
-          repCode: repAccount.repCode,
-          fullName,
-          violationType: 'USER_BOUND_TO_OTHER_DEVICE',
-          violationDetail: `Plasiyer çevrimdışı modda farklı bir cihazdan giriş yapmak istedi ve engellendi! (Kayıtlı Cihaz: ${lockedLabel})`,
+          companyCode: localOwner.companyCode,
+          repCode: rCode,
+          fullName: rCode,
+          violationType: 'DEVICE_BOUND_TO_OTHER_USER',
+          violationDetail: detail,
         });
         return {
           success: false,
           deviceLockedViolation: true,
-          error: `Hesabınız ilk giriş yaptığınız cihaza (${lockedLabel}) kilitlenmiştir. Başka bir cihazla / cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına kaydedilmiştir.`,
+          error: `Bu cihaz "${localOwner.fullName} (${localOwner.repCode})" plasiyer hesabına kilitlenmiştir. Kilitlenen cihazdan başka bir plasiyer hesabıyla veya başka bir cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına kaydedilmiştir.`,
         };
       }
-      if (!repAccount.boundDeviceId) {
-        return {
-          success: false,
-          deviceLockedViolation: true,
-          error: 'İlk girişte cihaz eşleştirmesi ve cihaz kilidi yapılabilmesi için lütfen internet bağlantınızı açınız.',
-        };
+
+      if (isCompanyDeviceLockActive(cCode, matchedServerConfig?.deviceLockEnabled)) {
+        const isRevokedOffline = accounts.some(
+          (a) =>
+            a.accountRole !== 'manager' &&
+            isCompanyDeviceLockActive(a.companyCode) &&
+            Array.isArray(a.revokedDeviceIds) &&
+            a.revokedDeviceIds.includes(clientDeviceId)
+        );
+        if (isRevokedOffline) {
+          const fullName = formatFullName(repAccount.firstName, repAccount.lastName) || repAccount.repCode;
+          this.queueOfflineViolationLog({
+            companyCode: cCode,
+            repCode: repAccount.repCode,
+            fullName,
+            violationType: 'REVOKED_DEVICE_BLOCKED',
+            violationDetail: 'Daha önce kilitlenip sıfırlanan eski cihazdan çevrimdışı giriş denemesi engellendi!',
+          });
+          return {
+            success: false,
+            deviceLockedViolation: true,
+            error:
+              'Bu cihaz daha önce kilitlenip yönetici tarafından sıfırlanmıştır. Daha önce kilitlenen bu cihazdan tekrar giriş yapılamaz; lütfen yeni cihazınızdan giriş yapınız.',
+          };
+        }
+
+        if (repAccount.boundDeviceId && repAccount.boundDeviceId !== clientDeviceId) {
+          const fullName = formatFullName(repAccount.firstName, repAccount.lastName) || repAccount.repCode;
+          const lockedLabel = repAccount.boundDeviceLabel || 'Kayıtlı Cihaz';
+          this.queueOfflineViolationLog({
+            companyCode: cCode,
+            repCode: repAccount.repCode,
+            fullName,
+            violationType: 'USER_BOUND_TO_OTHER_DEVICE',
+            violationDetail: `Plasiyer çevrimdışı modda farklı bir cihazdan giriş yapmak istedi ve engellendi! (Kayıtlı Cihaz: ${lockedLabel})`,
+          });
+          return {
+            success: false,
+            deviceLockedViolation: true,
+            error: `Hesabınız ilk giriş yaptığınız cihaza (${lockedLabel}) kilitlenmiştir. Başka bir cihazla / cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına kaydedilmiştir.`,
+          };
+        }
+        if (!repAccount.boundDeviceId) {
+          return {
+            success: false,
+            deviceLockedViolation: true,
+            error: 'İlk girişte cihaz eşleştirmesi ve cihaz kilidi yapılabilmesi için lütfen internet bağlantınızı açınız.',
+          };
+        }
       }
     }
 
@@ -2007,7 +2062,10 @@ export const plasiyerAuthService = {
     companyCode: string;
     repCode: string;
     fullName: string;
-    violationType: 'USER_BOUND_TO_OTHER_DEVICE' | 'DEVICE_BOUND_TO_OTHER_USER';
+    violationType:
+      | 'USER_BOUND_TO_OTHER_DEVICE'
+      | 'DEVICE_BOUND_TO_OTHER_USER'
+      | 'REVOKED_DEVICE_BLOCKED';
     violationDetail: string;
   }): void {
     if (typeof window === 'undefined') return;
@@ -2081,18 +2139,29 @@ export const plasiyerAuthService = {
           error: data?.error || 'Cihaz kilidi sıfırlanamadı.',
         };
       }
+      const serverAcc = data.account as PlasiyerAccount | undefined;
       const current = this.getLocalAccounts();
-      const updated = current.map((a) =>
-        a.companyCode.toUpperCase() === cleanComp && a.repCode.toUpperCase() === cleanRep
-          ? {
-              ...a,
-              boundDeviceId: undefined,
-              boundDeviceLabel: undefined,
-              boundAt: undefined,
-              updatedAt: new Date().toISOString(),
-            }
-          : a
-      );
+      const updated = current.map((a) => {
+        if (a.companyCode.toUpperCase() === cleanComp && a.repCode.toUpperCase() === cleanRep) {
+          const nextRevoked = Array.from(
+            new Set([
+              ...(Array.isArray(a.revokedDeviceIds) ? a.revokedDeviceIds : []),
+              ...(Array.isArray(serverAcc?.revokedDeviceIds) ? serverAcc!.revokedDeviceIds! : []),
+              ...(a.boundDeviceId ? [a.boundDeviceId] : []),
+            ])
+          );
+          return {
+            ...a,
+            boundDeviceId: undefined,
+            boundDeviceLabel: undefined,
+            boundAt: undefined,
+            revokedDeviceIds: nextRevoked.length > 0 ? nextRevoked : undefined,
+            deviceLockUpdatedAt: serverAcc?.deviceLockUpdatedAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return a;
+      });
       this.saveLocalAccounts(updated);
       const localOwner = readLocalBoundOwner();
       if (localOwner && localOwner.companyCode === cleanComp && localOwner.repCode === cleanRep) {

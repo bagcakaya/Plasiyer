@@ -2072,16 +2072,37 @@ app.get('/api/plasiyers', async (req, res) => {
       }
     }
 
-    const cloudAccounts = await cloudRegistry.getAccountsByCompany(targetCompany);
-
     let sqlAccounts = [];
+    const runCtx = companySqlCfg && companySqlCfg.sqlHost ? companySqlCfg : sqlContext.getStore();
     try {
-      const runCtx = companySqlCfg && companySqlCfg.sqlHost ? companySqlCfg : sqlContext.getStore();
-      sqlAccounts = runCtx && runCtx.sqlHost
-        ? await sqlContext.run(runCtx, () => erpQueries.getPlasiyerAccounts(targetCompany))
-        : await erpQueries.getPlasiyerAccounts(targetCompany);
+      sqlAccounts =
+        runCtx && runCtx.sqlHost
+          ? await sqlContext.run(runCtx, () => erpQueries.getPlasiyerAccounts(targetCompany))
+          : await erpQueries.getPlasiyerAccounts(targetCompany);
     } catch {
       // SQL erişimi yoksa bulut kayıtlarıyla devam et
+    }
+
+    let cloudAccounts = await cloudRegistry.getAccountsByCompany(targetCompany);
+    if (sqlAccounts.length > 0 && targetCompany) {
+      try {
+        const lockSync = await cloudRegistry.syncDeviceLockFromSqlAccounts(
+          targetCompany,
+          sqlAccounts
+        );
+        if (Array.isArray(lockSync?.companyAccounts)) {
+          cloudAccounts = lockSync.companyAccounts;
+        }
+        if (Array.isArray(lockSync?.toWriteBackToSql) && lockSync.toWriteBackToSql.length > 0 && runCtx?.sqlHost) {
+          for (const wb of lockSync.toWriteBackToSql) {
+            await sqlContext
+              .run(runCtx, () => erpQueries.savePlasiyerDeviceLockState(wb))
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // ignore lock sync warning
+      }
     }
 
     const mergedMap = new Map();
@@ -2089,9 +2110,45 @@ app.get('/api/plasiyers', async (req, res) => {
       if (!acc?.companyCode || !acc?.repCode) continue;
       const key = `${acc.companyCode.toUpperCase()}::${acc.repCode.toUpperCase()}`;
       const prev = mergedMap.get(key);
+      const effRole = (acc.accountRole || prev?.accountRole) === 'manager' ? 'manager' : 'plasiyer';
+      const accStamp = String(acc.deviceLockUpdatedAt || acc.boundAt || '');
+      const prevStamp = String(prev?.deviceLockUpdatedAt || prev?.boundAt || '');
+      const pickAccLock =
+        effRole !== 'manager' &&
+        (Boolean(acc.boundDeviceId || acc.revokedDeviceIds?.length || accStamp) &&
+          (!prev || !prevStamp || (accStamp && accStamp >= prevStamp)));
+      const resolvedBoundDeviceId =
+        effRole === 'manager'
+          ? undefined
+          : pickAccLock
+          ? acc.boundDeviceId
+          : prev?.boundDeviceId ?? acc.boundDeviceId;
+      const resolvedBoundDeviceLabel =
+        effRole === 'manager'
+          ? undefined
+          : pickAccLock
+          ? acc.boundDeviceLabel
+          : prev?.boundDeviceLabel ?? acc.boundDeviceLabel;
+      const resolvedBoundAt =
+        effRole === 'manager'
+          ? undefined
+          : pickAccLock
+          ? acc.boundAt
+          : prev?.boundAt ?? acc.boundAt;
+      const resolvedRevokedIds =
+        effRole === 'manager'
+          ? undefined
+          : Array.from(
+              new Set([
+                ...(Array.isArray(prev?.revokedDeviceIds) ? prev.revokedDeviceIds : []),
+                ...(Array.isArray(acc.revokedDeviceIds) ? acc.revokedDeviceIds : []),
+              ])
+            );
+
       mergedMap.set(key, {
         ...prev,
         ...acc,
+        accountRole: effRole,
         erpAssignedRegions: acc.erpAssignedRegions || prev?.erpAssignedRegions,
         erpAssignedStockGroups: acc.erpAssignedStockGroups || prev?.erpAssignedStockGroups,
         erpForbiddenStockGroups: acc.erpForbiddenStockGroups || prev?.erpForbiddenStockGroups,
@@ -2101,17 +2158,23 @@ app.get('/api/plasiyers', async (req, res) => {
         viewAllStocks: Boolean(acc.viewAllStocks ?? prev?.viewAllStocks),
         allowedStockGroups: acc.allowedStockGroups ?? prev?.allowedStockGroups,
         canEditDocs:
-          (acc.accountRole || prev?.accountRole) === 'manager'
+          effRole === 'manager'
             ? acc.canEditDocs ?? prev?.canEditDocs ?? true
             : Boolean(acc.canEditDocs ?? prev?.canEditDocs),
         canSellOutOfStock:
-          (acc.accountRole || prev?.accountRole) === 'manager'
+          effRole === 'manager'
             ? acc.canSellOutOfStock ?? prev?.canSellOutOfStock ?? true
             : Boolean(acc.canSellOutOfStock ?? prev?.canSellOutOfStock),
         canEditPrices:
-          (acc.accountRole || prev?.accountRole) === 'manager'
+          effRole === 'manager'
             ? acc.canEditPrices ?? prev?.canEditPrices ?? true
             : Boolean(acc.canEditPrices ?? prev?.canEditPrices),
+        boundDeviceId: resolvedBoundDeviceId || undefined,
+        boundDeviceLabel: resolvedBoundDeviceLabel || undefined,
+        boundAt: resolvedBoundAt || undefined,
+        revokedDeviceIds:
+          resolvedRevokedIds && resolvedRevokedIds.length > 0 ? resolvedRevokedIds : undefined,
+        deviceLockUpdatedAt: (accStamp >= prevStamp ? accStamp : prevStamp) || undefined,
       });
     }
 
@@ -2365,12 +2428,36 @@ app.post('/api/plasiyers/login', async (req, res) => {
       });
     }
 
+    let sqlLoginAccounts = [];
+    let sqlMatchedLoginAcc = null;
+    try {
+      sqlLoginAccounts = await erpQueries.getPlasiyerAccounts(companyCode);
+      if (Array.isArray(sqlLoginAccounts) && sqlLoginAccounts.length > 0) {
+        const lockSync = await cloudRegistry.syncDeviceLockFromSqlAccounts(
+          companyCode,
+          sqlLoginAccounts
+        );
+        if (Array.isArray(lockSync?.toWriteBackToSql)) {
+          for (const wb of lockSync.toWriteBackToSql) {
+            await erpQueries.savePlasiyerDeviceLockState(wb).catch(() => {});
+          }
+        }
+        sqlMatchedLoginAcc =
+          sqlLoginAccounts.find(
+            (a) => String(a.repCode || '').toUpperCase() === String(repCode || '').trim().toUpperCase()
+          ) || null;
+      }
+    } catch {
+      // ignore SQL pre-sync warning
+    }
+
     const preLock = await cloudRegistry.checkPreAuthDeviceLock({
       companyCode,
       repCode,
       deviceId,
       deviceLabel,
       userAgent: req.headers['user-agent'] || '',
+      sqlMatchedAccount: sqlMatchedLoginAcc,
     });
     if (preLock?.blocked) {
       broadcastNotification({
@@ -2421,6 +2508,23 @@ app.post('/api/plasiyers/login', async (req, res) => {
       }
 
       const finalAcc = postLock?.account || result.account;
+      if (finalAcc?.accountRole !== 'manager' && finalAcc?.boundDeviceId) {
+        await erpQueries
+          .savePlasiyerDeviceLockState({
+            companyCode: finalAcc.companyCode || companyCode,
+            repCode: finalAcc.repCode || repCode,
+            firstName: finalAcc.firstName,
+            lastName: finalAcc.lastName,
+            password: finalAcc.password || password,
+            accountRole: finalAcc.accountRole || 'plasiyer',
+            boundDeviceId: finalAcc.boundDeviceId,
+            boundDeviceLabel: finalAcc.boundDeviceLabel,
+            boundAt: finalAcc.boundAt,
+            revokedDeviceIds: finalAcc.revokedDeviceIds,
+            deviceLockUpdatedAt: finalAcc.deviceLockUpdatedAt,
+          })
+          .catch(() => {});
+      }
       clearAuthFailures(req, rateKey);
       if (!req.body?.skipLoginLog) {
         await cloudRegistry
@@ -2626,14 +2730,47 @@ app.post('/api/registry/authenticate', async (req, res) => {
       });
     }
 
-    // Süper Admin dışındaki girişlerde önce 1'e 1 Cihaz Kilidi ön kontrolünü çalıştır
-    if (String(companyCode).trim().toUpperCase() !== 'POLATLAR') {
+    const cleanUpperCompany = String(companyCode).trim().toUpperCase();
+    let preSqlCfg = null;
+    let sqlMatchedCentralAcc = null;
+    if (cleanUpperCompany && cleanUpperCompany !== 'POLATLAR') {
+      try {
+        preSqlCfg = await cloudRegistry.findCompanyServerConfig(cleanUpperCompany);
+        if (preSqlCfg && preSqlCfg.sqlHost && preSqlCfg.apiUrl !== 'demo') {
+          const sqlAccs = await sqlContext.run(preSqlCfg, () =>
+            erpQueries.getPlasiyerAccounts(cleanUpperCompany)
+          );
+          if (Array.isArray(sqlAccs) && sqlAccs.length > 0) {
+            const lockSync = await cloudRegistry.syncDeviceLockFromSqlAccounts(
+              cleanUpperCompany,
+              sqlAccs
+            );
+            if (Array.isArray(lockSync?.toWriteBackToSql) && lockSync.toWriteBackToSql.length > 0) {
+              for (const wb of lockSync.toWriteBackToSql) {
+                await sqlContext
+                  .run(preSqlCfg, () => erpQueries.savePlasiyerDeviceLockState(wb))
+                  .catch(() => {});
+              }
+            }
+            sqlMatchedCentralAcc =
+              sqlAccs.find(
+                (a) =>
+                  String(a.repCode || '').toUpperCase() ===
+                  String(repCode || '').trim().toUpperCase()
+              ) || null;
+          }
+        }
+      } catch {
+        // SQL ön-senkron uyarısını yoksay
+      }
+
       const preLock = await cloudRegistry.checkPreAuthDeviceLock({
         companyCode,
         repCode,
         deviceId,
         deviceLabel,
         userAgent: req.headers['user-agent'] || '',
+        sqlMatchedAccount: sqlMatchedCentralAcc,
       });
       if (preLock?.blocked) {
         broadcastNotification({
@@ -2709,6 +2846,32 @@ app.post('/api/registry/authenticate', async (req, res) => {
       }
 
       const finalAcc = postLock?.account || central.account;
+      const writeSqlCfg = central.matchedServerConfig || preSqlCfg;
+      if (
+        finalAcc?.accountRole !== 'manager' &&
+        finalAcc?.boundDeviceId &&
+        writeSqlCfg &&
+        writeSqlCfg.sqlHost &&
+        writeSqlCfg.apiUrl !== 'demo'
+      ) {
+        await sqlContext
+          .run(writeSqlCfg, () =>
+            erpQueries.savePlasiyerDeviceLockState({
+              companyCode: finalAcc.companyCode || companyCode,
+              repCode: finalAcc.repCode || repCode,
+              firstName: finalAcc.firstName,
+              lastName: finalAcc.lastName,
+              password: finalAcc.password || password,
+              accountRole: finalAcc.accountRole || 'plasiyer',
+              boundDeviceId: finalAcc.boundDeviceId,
+              boundDeviceLabel: finalAcc.boundDeviceLabel,
+              boundAt: finalAcc.boundAt,
+              revokedDeviceIds: finalAcc.revokedDeviceIds,
+              deviceLockUpdatedAt: finalAcc.deviceLockUpdatedAt,
+            })
+          )
+          .catch(() => {});
+      }
       clearAuthFailures(req, rateKey);
       if (!req.body?.skipLoginLog) {
         await cloudRegistry
@@ -2780,6 +2943,25 @@ app.post('/api/registry/authenticate', async (req, res) => {
             });
           }
           const finalSyncedAcc = postLock?.account || synced.account;
+          if (finalSyncedAcc?.accountRole !== 'manager' && finalSyncedAcc?.boundDeviceId) {
+            await sqlContext
+              .run(sqlCfg, () =>
+                erpQueries.savePlasiyerDeviceLockState({
+                  companyCode: finalSyncedAcc.companyCode || companyCode,
+                  repCode: finalSyncedAcc.repCode || repCode,
+                  firstName: finalSyncedAcc.firstName,
+                  lastName: finalSyncedAcc.lastName,
+                  password: finalSyncedAcc.password || password,
+                  accountRole: finalSyncedAcc.accountRole || 'plasiyer',
+                  boundDeviceId: finalSyncedAcc.boundDeviceId,
+                  boundDeviceLabel: finalSyncedAcc.boundDeviceLabel,
+                  boundAt: finalSyncedAcc.boundAt,
+                  revokedDeviceIds: finalSyncedAcc.revokedDeviceIds,
+                  deviceLockUpdatedAt: finalSyncedAcc.deviceLockUpdatedAt,
+                })
+              )
+              .catch(() => {});
+          }
           if (!req.body?.skipLoginLog) {
             await cloudRegistry
               .recordLoginLog({
@@ -2922,11 +3104,56 @@ app.post('/api/registry/reset-device-lock', async (req, res) => {
       });
     }
     const resetBy = auth.isAdmin ? 'POLATLAR YÖNETİM' : auth.repCode || 'YONETICI';
+    const companySqlCfg =
+      (await cloudRegistry.findCompanyServerConfig(requestedCompany)) || sqlContext.getStore();
+
+    let sqlTargetAcc = null;
+    if (companySqlCfg && companySqlCfg.sqlHost && companySqlCfg.apiUrl !== 'demo') {
+      try {
+        const sqlAccs = await sqlContext.run(companySqlCfg, () =>
+          erpQueries.getPlasiyerAccounts(requestedCompany)
+        );
+        sqlTargetAcc =
+          (sqlAccs || []).find(
+            (a) => String(a.repCode || '').toUpperCase() === targetRepCode
+          ) || null;
+        if (sqlTargetAcc) {
+          await cloudRegistry.syncDeviceLockFromSqlAccounts(requestedCompany, sqlAccs);
+        }
+      } catch {
+        // ignore SQL lookup warning
+      }
+    }
+
     const result = await cloudRegistry.resetAccountDeviceLock({
       companyCode: requestedCompany,
       repCode: targetRepCode,
       resetBy,
+      fallbackBoundDeviceId: sqlTargetAcc?.boundDeviceId || '',
+      fallbackBoundDeviceLabel: sqlTargetAcc?.boundDeviceLabel || '',
+      fallbackRevokedDeviceIds: sqlTargetAcc?.revokedDeviceIds || [],
     });
+
+    if (companySqlCfg && companySqlCfg.sqlHost && companySqlCfg.apiUrl !== 'demo') {
+      await sqlContext
+        .run(companySqlCfg, () =>
+          erpQueries.savePlasiyerDeviceLockState({
+            companyCode: requestedCompany,
+            repCode: targetRepCode,
+            firstName: result.account?.firstName || sqlTargetAcc?.firstName || '',
+            lastName: result.account?.lastName || sqlTargetAcc?.lastName || '',
+            password: result.account?.password || sqlTargetAcc?.password || '',
+            accountRole: result.account?.accountRole || 'plasiyer',
+            boundDeviceId: undefined,
+            boundDeviceLabel: undefined,
+            boundAt: undefined,
+            revokedDeviceIds: result.account?.revokedDeviceIds || [],
+            deviceLockUpdatedAt: result.account?.deviceLockUpdatedAt || new Date().toISOString(),
+          })
+        )
+        .catch(() => {});
+    }
+
     return res.json({
       success: true,
       account: result.account,

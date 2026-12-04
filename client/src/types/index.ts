@@ -200,6 +200,8 @@ export interface PlasiyerAccount {
   boundDeviceId?: string;
   boundDeviceLabel?: string;
   boundAt?: string;
+  revokedDeviceIds?: string[];
+  deviceLockUpdatedAt?: string;
   updatedAt?: string;
 }
 
@@ -938,7 +940,10 @@ export interface PlasiyerLoginLogEntry {
   loginSequence?: number;
   status?: LoginLogStatus;
   eventType?: LoginLogEventType;
-  violationType?: 'USER_BOUND_TO_OTHER_DEVICE' | 'DEVICE_BOUND_TO_OTHER_USER';
+  violationType?:
+    | 'USER_BOUND_TO_OTHER_DEVICE'
+    | 'DEVICE_BOUND_TO_OTHER_USER'
+    | 'REVOKED_DEVICE_BLOCKED';
   violationDetail?: string;
 }
 

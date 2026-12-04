@@ -36,7 +36,6 @@ import {
   FileCheck,
   Tag,
   Lock,
-  Unlock,
   Clock,
 } from 'lucide-react';
 import type { PlasiyerAccount, ServerConfig } from '../types';
@@ -170,7 +169,7 @@ export const SettingsPage: React.FC = () => {
     plasiyerAuthService.syncAccountsFromSql(serverConfig).then((synced) => {
       setPlasiyerAccounts(synced);
     });
-  }, [serverConfig]);
+  }, [serverConfig, isSyncing]);
 
   const persistCurrentPlasiyer = async (cfgToUse: ServerConfig): Promise<boolean> => {
     const cleanCompany = (repCompanyCode.trim() || cfgToUse.companyCode || '01').toUpperCase();
@@ -270,9 +269,10 @@ export const SettingsPage: React.FC = () => {
 
   const handleResetAccountDeviceLock = async (acc: PlasiyerAccount) => {
     const fullName = formatFullName(acc.firstName, acc.lastName) || acc.repCode;
+    const prevDevice = acc.boundDeviceLabel || 'Kayıtlı Cihaz';
     if (
       !window.confirm(
-        `"${acc.repCode}" (${fullName}) plasiyerinin cihaz kilidini sıfırlamak istediğinize emin misiniz?\n\nSıfırlandıktan sonra plasiyer yeni cihazından ilk giriş yaptığında otomatik olarak o cihaza yeniden kilitlenecektir.`
+        `"${acc.repCode}" (${fullName}) plasiyerinin kilitli cihazını (${prevDevice}) sıfırlamak istediğinize emin misiniz?\n\n• Daha önce kilitlenen bu cihazdan (${prevDevice}) bir daha plasiyer girişi yapılamayacaktır.\n• Plasiyer yeni bir cihazdan giriş yapabilecek ve ilk girişinde yeni cihazına otomatik kilitlenecektir.`
       )
     ) {
       return;
@@ -285,12 +285,15 @@ export const SettingsPage: React.FC = () => {
       });
       return;
     }
-    setPlasiyerAccounts(plasiyerAuthService.getLocalAccounts());
+    const refreshed = await plasiyerAuthService
+      .syncAccountsFromSql(serverConfig)
+      .catch(() => plasiyerAuthService.getLocalAccounts());
+    setPlasiyerAccounts(refreshed);
     setRepNotice({
       type: 'success',
-      text: `"${acc.repCode}" (${fullName}) plasiyerinin cihaz kilidi sıfırlandı. Yeni cihazından ilk giriş yaptığında otomatik kilitlenecektir.`,
+      text: `"${acc.repCode}" (${fullName}) plasiyerinin cihazı sıfırlandı. Eski cihaz (${prevDevice}) kalıcı olarak engellendi; plasiyer yeni cihazından ilk giriş yaptığında o cihaza kilitlenecektir.`,
     });
-    setTimeout(() => setRepNotice(null), 5000);
+    setTimeout(() => setRepNotice(null), 6000);
   };
 
   const formatCurrency = (val: number) => {
@@ -1066,9 +1069,24 @@ export const SettingsPage: React.FC = () => {
 
           {/* Firmaya Kayıtlı Plasiyerler Listesi */}
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
-            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
               <span>Saha Plasiyerleri ({firmPlasiyerAccounts.length})</span>
-              <span>Düzenlemek için satıra tıklayın</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    plasiyerAuthService.syncAccountsFromSql(serverConfig).then((synced) => {
+                      setPlasiyerAccounts(synced);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400 font-bold text-[10px] transition active:scale-95"
+                  title="Plasiyer cihaz kilidi ve yetki durumlarını sunucudan yenile"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Cihazları Yenile</span>
+                </button>
+                <span className="hidden sm:inline">Düzenlemek için satıra tıklayın</span>
+              </div>
             </div>
 
             {firmPlasiyerAccounts.length === 0 ? (
@@ -1229,37 +1247,71 @@ export const SettingsPage: React.FC = () => {
                                 : 'Sipariş Fiyatı: Kapalı'}
                             </span>
                           </span>
-
-                          {isCompanyDeviceLockActive(
-                            acc.companyCode,
-                            serverConfig.deviceLockEnabled
-                          ) &&
-                            (acc.boundDeviceId ? (
-                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-bold bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 max-w-full">
-                                <Lock className="w-3 h-3 shrink-0" />
-                                <span className="truncate">
-                                  Cihaz Kilitli ({acc.boundDeviceLabel || 'Kayıtlı Cihaz'})
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleResetAccountDeviceLock(acc);
-                                  }}
-                                  className="ml-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-rose-600 hover:text-white text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 text-[9px] font-extrabold inline-flex items-center gap-0.5 transition shrink-0"
-                                  title="Telefon değişikliği durumunda plasiyerin cihaz kilidini sıfırla"
-                                >
-                                  <Unlock className="w-2.5 h-2.5" />
-                                  <span>Kilidi Sıfırla</span>
-                                </button>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 max-w-full">
-                                <Smartphone className="w-3 h-3 shrink-0" />
-                                <span className="truncate">İlk Girişte Cihaza Kilitlenecek</span>
-                              </span>
-                            ))}
                         </div>
+
+                        {/* Plasiyer Kilitli Cihaz Adı & Yönetici Cihaz Sıfırlama Satırı (Görsel-2) */}
+                        {isCompanyDeviceLockActive(
+                          acc.companyCode,
+                          serverConfig.deviceLockEnabled
+                        ) && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className={`mt-1 p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                              acc.boundDeviceId
+                                ? 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/70'
+                                : 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-200/80 dark:border-sky-800/60'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {acc.boundDeviceId ? (
+                                <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                              ) : (
+                                <Smartphone className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                {acc.boundDeviceId ? (
+                                  <>
+                                    <span className="block text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wide">
+                                      Kilitli Cihaz Adı
+                                    </span>
+                                    <span className="block text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                      {acc.boundDeviceLabel || 'Kayıtlı Cihaz'}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="block text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                                      {(acc.revokedDeviceIds?.length || 0) > 0
+                                        ? 'Cihaz Sıfırlandı • Yeni Cihazda İlk Girişte Kilitlenecek'
+                                        : 'Henüz Cihaz Kilitlenmedi • İlk Girişte Kilitlenecek'}
+                                    </span>
+                                    {(acc.revokedDeviceIds?.length || 0) > 0 && (
+                                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                                        Daha önce kilitlenen {acc.revokedDeviceIds!.length} eski cihaz girişe kapatıldı
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            {acc.boundDeviceId ? (
+                              <button
+                                type="button"
+                                onClick={() => handleResetAccountDeviceLock(acc)}
+                                className="shrink-0 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-xs transition active:scale-95 cursor-pointer"
+                                title="Mevcut cihazı kalıcı engelleyip plasiyerin yeni bir cihazdan giriş yapmasına izin ver"
+                              >
+                                <RotateCcw className="w-3 h-3 shrink-0" />
+                                <span>Cihazı Sıfırla</span>
+                              </button>
+                            ) : (
+                              <span className="shrink-0 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-400 select-none">
+                                Cihaz Açık
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div
@@ -2361,33 +2413,42 @@ export const SettingsPage: React.FC = () => {
                               {acc.canEditPrices ? 'Sipariş Fiyatı Açık' : 'Sipariş Fiyatı Kapalı'}
                             </span>
                           </span>
+                        </div>
+                      )}
 
-                          {isCompanyDeviceLockActive(acc.companyCode) &&
-                            (acc.boundDeviceId ? (
-                              <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded font-bold bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 max-w-full">
-                                <Lock className="w-2.5 h-2.5 shrink-0" />
-                                <span className="truncate">
-                                  Kilitli ({acc.boundDeviceLabel || 'Cihaz'})
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleResetAccountDeviceLock(acc);
-                                  }}
-                                  className="ml-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-rose-600 hover:text-white text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 text-[9px] font-extrabold inline-flex items-center gap-0.5 transition shrink-0"
-                                  title="Plasiyerin cihaz kilidini sıfırla"
-                                >
-                                  <Unlock className="w-2.5 h-2.5" />
-                                  <span>Sıfırla</span>
-                                </button>
-                              </span>
+                      {acc.accountRole !== 'manager' && isCompanyDeviceLockActive(acc.companyCode) && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={`mt-1 p-2 rounded-xl border flex items-center justify-between gap-2 ${
+                            acc.boundDeviceId
+                              ? 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/70'
+                              : 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-200/80 dark:border-sky-800/60'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {acc.boundDeviceId ? (
+                              <Lock className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0" />
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 max-w-full">
-                                <Smartphone className="w-2.5 h-2.5 shrink-0" />
-                                <span className="truncate">İlk Girişte Kilitlenecek</span>
-                              </span>
-                            ))}
+                              <Smartphone className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                            )}
+                            <span className="text-[11px] font-extrabold text-slate-900 dark:text-white truncate">
+                              {acc.boundDeviceId
+                                ? `Kilitli Cihaz: ${acc.boundDeviceLabel || 'Kayıtlı Cihaz'}`
+                                : (acc.revokedDeviceIds?.length || 0) > 0
+                                ? `Sıfırlandı • Yeni Cihazda Kilitlenecek (${acc.revokedDeviceIds!.length} eski cihaz engelli)`
+                                : 'İlk Girişte Cihaza Kilitlenecek'}
+                            </span>
+                          </div>
+                          {acc.boundDeviceId && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetAccountDeviceLock(acc)}
+                              className="shrink-0 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-extrabold inline-flex items-center gap-1 transition active:scale-95"
+                            >
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              <span>Cihazı Sıfırla</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

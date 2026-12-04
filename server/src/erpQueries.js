@@ -3816,6 +3816,11 @@ export const erpQueries = {
           BELGE_DUZENLEME_YETKISI bit NOT NULL DEFAULT 0,
           STOKSUZ_SATIS_YETKISI bit NOT NULL DEFAULT 0,
           SIPARIS_FIYAT_DEGISTIRME_YETKISI bit NOT NULL DEFAULT 0,
+          KILITLI_CIHAZ_ID nvarchar(120) NULL,
+          KILITLI_CIHAZ_ADI nvarchar(150) NULL,
+          KILIT_TARIHI nvarchar(40) NULL,
+          ENGELLI_CIHAZLAR nvarchar(max) NULL,
+          KILIT_GUNCELLEME_TARIHI nvarchar(40) NULL,
           AKTIF bit NOT NULL DEFAULT 1,
           GUNCELLEME_TARIHI datetime NOT NULL DEFAULT GETDATE()
         );
@@ -3838,6 +3843,16 @@ export const erpQueries = {
           ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD STOKSUZ_SATIS_YETKISI bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_STOKSUZ DEFAULT 0;
         IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'SIPARIS_FIYAT_DEGISTIRME_YETKISI') IS NULL
           ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD SIPARIS_FIYAT_DEGISTIRME_YETKISI bit NOT NULL CONSTRAINT DF_ERP12_MOBIL_PLASIYER_FIYATDEG DEFAULT 0;
+        IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'KILITLI_CIHAZ_ID') IS NULL
+          ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD KILITLI_CIHAZ_ID nvarchar(120) NULL;
+        IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'KILITLI_CIHAZ_ADI') IS NULL
+          ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD KILITLI_CIHAZ_ADI nvarchar(150) NULL;
+        IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'KILIT_TARIHI') IS NULL
+          ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD KILIT_TARIHI nvarchar(40) NULL;
+        IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'ENGELLI_CIHAZLAR') IS NULL
+          ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD ENGELLI_CIHAZLAR nvarchar(max) NULL;
+        IF COL_LENGTH('dbo.ERP12_MOBIL_PLASIYER', 'KILIT_GUNCELLEME_TARIHI') IS NULL
+          ALTER TABLE dbo.ERP12_MOBIL_PLASIYER ADD KILIT_GUNCELLEME_TARIHI nvarchar(40) NULL;
       END
       SELECT 1 AS ok;
     `;
@@ -4102,6 +4117,11 @@ export const erpQueries = {
           ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs,
           ISNULL(STOKSUZ_SATIS_YETKISI, 0) AS canSellOutOfStock,
           ISNULL(SIPARIS_FIYAT_DEGISTIRME_YETKISI, 0) AS canEditPrices,
+          KILITLI_CIHAZ_ID AS boundDeviceId,
+          KILITLI_CIHAZ_ADI AS boundDeviceLabel,
+          KILIT_TARIHI AS boundAt,
+          ENGELLI_CIHAZLAR AS revokedDeviceIdsJson,
+          KILIT_GUNCELLEME_TARIHI AS deviceLockUpdatedAt,
           CONVERT(varchar(19), GUNCELLEME_TARIHI, 120) AS updatedAt
         FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
         WHERE AKTIF = 1 ${filterSql}
@@ -4133,6 +4153,17 @@ export const erpQueries = {
               canEditDocs: role === 'manager' ? true : Boolean(r.canEditDocs),
               canSellOutOfStock: role === 'manager' ? true : Boolean(r.canSellOutOfStock),
               canEditPrices: role === 'manager' ? true : Boolean(r.canEditPrices),
+              boundDeviceId:
+                role === 'manager' ? undefined : String(r.boundDeviceId || '').trim() || undefined,
+              boundDeviceLabel:
+                role === 'manager' ? undefined : String(r.boundDeviceLabel || '').trim() || undefined,
+              boundAt: role === 'manager' ? undefined : String(r.boundAt || '').trim() || undefined,
+              revokedDeviceIds:
+                role === 'manager' ? undefined : parseJsonStringArray(r.revokedDeviceIdsJson),
+              deviceLockUpdatedAt:
+                role === 'manager'
+                  ? undefined
+                  : String(r.deviceLockUpdatedAt || '').trim() || undefined,
               updatedAt: String(r.updatedAt || ''),
             };
           });
@@ -4163,6 +4194,11 @@ export const erpQueries = {
         canEditDocs: effRole === 'manager' ? true : Boolean(customAcc?.canEditDocs),
         canSellOutOfStock: effRole === 'manager' ? true : Boolean(customAcc?.canSellOutOfStock),
         canEditPrices: effRole === 'manager' ? true : Boolean(customAcc?.canEditPrices),
+        boundDeviceId: effRole === 'manager' ? undefined : customAcc?.boundDeviceId,
+        boundDeviceLabel: effRole === 'manager' ? undefined : customAcc?.boundDeviceLabel,
+        boundAt: effRole === 'manager' ? undefined : customAcc?.boundAt,
+        revokedDeviceIds: effRole === 'manager' ? undefined : customAcc?.revokedDeviceIds,
+        deviceLockUpdatedAt: effRole === 'manager' ? undefined : customAcc?.deviceLockUpdatedAt,
       });
     }
     return Array.from(merged.values());
@@ -4276,6 +4312,67 @@ export const erpQueries = {
     };
   },
 
+  async savePlasiyerDeviceLockState({
+    companyCode,
+    repCode,
+    firstName = '',
+    lastName = '',
+    password = '',
+    accountRole = 'plasiyer',
+    boundDeviceId,
+    boundDeviceLabel,
+    boundAt,
+    revokedDeviceIds,
+    deviceLockUpdatedAt,
+  }) {
+    const esc = (v) => String(v ?? '').replace(/'/g, "''").trim();
+    const cCode = esc(companyCode).toUpperCase();
+    const rCode = esc(repCode).toUpperCase();
+    if (!cCode || !rCode) return;
+
+    const boundIdSql = boundDeviceId ? `N'${esc(boundDeviceId)}'` : 'NULL';
+    const boundLabelSql = boundDeviceLabel ? `N'${esc(boundDeviceLabel)}'` : 'NULL';
+    const boundAtSql = boundAt ? `N'${esc(boundAt)}'` : 'NULL';
+    const revokedSql =
+      Array.isArray(revokedDeviceIds) && revokedDeviceIds.length > 0
+        ? `N'${esc(JSON.stringify(revokedDeviceIds))}'`
+        : 'NULL';
+    const stampSql = `N'${esc(deviceLockUpdatedAt || new Date().toISOString())}'`;
+
+    await this.ensurePlasiyerAccountsTable();
+    await executeJsonQuery(`
+      IF EXISTS (
+        SELECT 1 FROM dbo.ERP12_MOBIL_PLASIYER
+        WHERE UPPER(FIRMA_KODU) = N'${cCode}' AND UPPER(PLASIYER_KODU) = N'${rCode}'
+      )
+      BEGIN
+        UPDATE dbo.ERP12_MOBIL_PLASIYER
+        SET KILITLI_CIHAZ_ID = ${boundIdSql},
+            KILITLI_CIHAZ_ADI = ${boundLabelSql},
+            KILIT_TARIHI = ${boundAtSql},
+            ENGELLI_CIHAZLAR = ${revokedSql},
+            KILIT_GUNCELLEME_TARIHI = ${stampSql},
+            AKTIF = 1,
+            GUNCELLEME_TARIHI = GETDATE()
+        WHERE UPPER(FIRMA_KODU) = N'${cCode}' AND UPPER(PLASIYER_KODU) = N'${rCode}';
+      END
+      ELSE
+      BEGIN
+        INSERT INTO dbo.ERP12_MOBIL_PLASIYER (
+          FIRMA_KODU, PLASIYER_KODU, AD, SOYAD, SIFRE, YETKI_ROLU,
+          KILITLI_CIHAZ_ID, KILITLI_CIHAZ_ADI, KILIT_TARIHI, ENGELLI_CIHAZLAR, KILIT_GUNCELLEME_TARIHI,
+          AKTIF, GUNCELLEME_TARIHI
+        )
+        VALUES (
+          N'${cCode}', N'${rCode}', N'${esc(firstName)}', N'${esc(lastName)}', N'${String(password ?? '').replace(/'/g, "''")}', N'${accountRole === 'manager' ? 'manager' : 'plasiyer'}',
+          ${boundIdSql}, ${boundLabelSql}, ${boundAtSql}, ${revokedSql}, ${stampSql},
+          1, GETDATE()
+        );
+      END
+      SELECT 1 AS ok;
+    `);
+  },
+
   async deletePlasiyerAccount({ companyCode, repCode }) {
     const esc = (v) => String(v ?? '').replace(/'/g, "''").trim();
     const cCode = esc(companyCode).toUpperCase();
@@ -4336,7 +4433,12 @@ export const erpQueries = {
           IZINLI_STOK_GRUPLARI AS allowedStockGroupsJson,
           ISNULL(BELGE_DUZENLEME_YETKISI, 0) AS canEditDocs,
           ISNULL(STOKSUZ_SATIS_YETKISI, 0) AS canSellOutOfStock,
-          ISNULL(SIPARIS_FIYAT_DEGISTIRME_YETKISI, 0) AS canEditPrices
+          ISNULL(SIPARIS_FIYAT_DEGISTIRME_YETKISI, 0) AS canEditPrices,
+          KILITLI_CIHAZ_ID AS boundDeviceId,
+          KILITLI_CIHAZ_ADI AS boundDeviceLabel,
+          KILIT_TARIHI AS boundAt,
+          ENGELLI_CIHAZLAR AS revokedDeviceIdsJson,
+          KILIT_GUNCELLEME_TARIHI AS deviceLockUpdatedAt
         FROM dbo.ERP12_MOBIL_PLASIYER WITH(NOLOCK)
         WHERE AKTIF = 1
           AND UPPER(FIRMA_KODU) = N'${cCode}'
@@ -4375,6 +4477,19 @@ export const erpQueries = {
           canEditDocs: effRole === 'manager' ? true : Boolean(row.canEditDocs),
           canSellOutOfStock: effRole === 'manager' ? true : Boolean(row.canSellOutOfStock),
           canEditPrices: effRole === 'manager' ? true : Boolean(row.canEditPrices),
+          boundDeviceId:
+            effRole === 'manager' ? undefined : String(row.boundDeviceId || '').trim() || undefined,
+          boundDeviceLabel:
+            effRole === 'manager'
+              ? undefined
+              : String(row.boundDeviceLabel || '').trim() || undefined,
+          boundAt: effRole === 'manager' ? undefined : String(row.boundAt || '').trim() || undefined,
+          revokedDeviceIds:
+            effRole === 'manager' ? undefined : parseJsonStringArray(row.revokedDeviceIdsJson),
+          deviceLockUpdatedAt:
+            effRole === 'manager'
+              ? undefined
+              : String(row.deviceLockUpdatedAt || '').trim() || undefined,
         },
       };
     } catch (err) {
