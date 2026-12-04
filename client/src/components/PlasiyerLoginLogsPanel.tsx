@@ -11,6 +11,9 @@ import {
   Filter,
   Calendar,
   ShieldCheck,
+  ShieldAlert,
+  Lock,
+  Unlock,
   X,
 } from 'lucide-react';
 import type { PlasiyerLoginLogEntry } from '../types';
@@ -31,7 +34,7 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const [roleFilter, setRoleFilter] = useState<'all' | 'plasiyer'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'plasiyer' | 'violations'>('all');
   const [dateFilter, setDateFilter] = useState<'all' | 'today'>('all');
   const [selectedRepCode, setSelectedRepCode] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -81,16 +84,37 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
     }
   }, []);
 
-  // Rol filtresine göre baz liste
+  const totalViolationCount = useMemo(
+    () => entries.filter((e) => e.status === 'blocked').length,
+    [entries]
+  );
+
+  // Rol / İhlal filtresine göre baz liste
   const roleScopedEntries = useMemo(() => {
+    if (roleFilter === 'violations') {
+      return entries.filter((e) => e.status === 'blocked');
+    }
     if (roleFilter === 'plasiyer') {
       return entries.filter((e) => e.accountRole !== 'manager');
     }
     return entries;
   }, [entries, roleFilter]);
 
-  // Her plasiyerin toplam kaç kere ve bugün kaç kere giriş yaptığı özeti
+  const successScopedEntries = useMemo(
+    () =>
+      roleScopedEntries.filter(
+        (e) => e.status !== 'blocked' && e.eventType !== 'device_reset'
+      ),
+    [roleScopedEntries]
+  );
+
+  // Her plasiyerin toplam kaç kere giriş yaptığı ve kaç ihlal denemesi engellendiği özeti
   const repSummaries = useMemo(() => {
+    const sourceList =
+      roleFilter === 'plasiyer'
+        ? entries.filter((e) => e.accountRole !== 'manager')
+        : entries;
+
     const map = new Map<
       string,
       {
@@ -99,6 +123,8 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
         accountRole: 'plasiyer' | 'manager';
         totalLogins: number;
         todayLogins: number;
+        blockedAttempts: number;
+        hasSuccessLogin: boolean;
         lastDateTR: string;
         lastTimeTR: string;
         lastLoggedAt: string;
@@ -106,7 +132,7 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
       }
     >();
 
-    for (const item of roleScopedEntries) {
+    for (const item of sourceList) {
       let cur = map.get(item.repCode);
       if (!cur) {
         cur = {
@@ -115,6 +141,8 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
           accountRole: item.accountRole === 'manager' ? 'manager' : 'plasiyer',
           totalLogins: 0,
           todayLogins: 0,
+          blockedAttempts: 0,
+          hasSuccessLogin: false,
           lastDateTR: item.dateTR,
           lastTimeTR: item.timeTR,
           lastLoggedAt: item.loggedAt,
@@ -122,26 +150,44 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
         };
         map.set(item.repCode, cur);
       }
-      cur.totalLogins += 1;
-      if (item.isoDate === todayIso) {
-        cur.todayLogins += 1;
-      }
-      if (item.loggedAt > cur.lastLoggedAt) {
-        cur.lastLoggedAt = item.loggedAt;
-        cur.lastDateTR = item.dateTR;
-        cur.lastTimeTR = item.timeTR;
-        cur.lastDeviceLabel = item.deviceLabel || 'Web Tarayıcı';
+
+      if (item.status === 'blocked') {
+        cur.blockedAttempts += 1;
+        if (!cur.hasSuccessLogin && item.loggedAt >= cur.lastLoggedAt) {
+          cur.lastLoggedAt = item.loggedAt;
+          cur.lastDateTR = item.dateTR;
+          cur.lastTimeTR = item.timeTR;
+          cur.lastDeviceLabel = item.deviceLabel || 'Web Tarayıcı';
+        }
+      } else if (item.eventType !== 'device_reset') {
+        cur.totalLogins += 1;
+        if (item.isoDate === todayIso) {
+          cur.todayLogins += 1;
+        }
+        if (!cur.hasSuccessLogin || item.loggedAt >= cur.lastLoggedAt) {
+          cur.hasSuccessLogin = true;
+          cur.lastLoggedAt = item.loggedAt;
+          cur.lastDateTR = item.dateTR;
+          cur.lastTimeTR = item.timeTR;
+          cur.lastDeviceLabel = item.deviceLabel || 'Web Tarayıcı';
+        }
       }
     }
 
-    return Array.from(map.values()).sort((a, b) =>
-      b.totalLogins !== a.totalLogins
-        ? b.totalLogins - a.totalLogins
-        : a.lastLoggedAt < b.lastLoggedAt
-          ? 1
-          : -1
+    const list = Array.from(map.values()).filter((r) =>
+      roleFilter === 'violations' ? r.blockedAttempts > 0 : true
     );
-  }, [roleScopedEntries, todayIso]);
+
+    return list.sort((a, b) =>
+      roleFilter === 'violations' && b.blockedAttempts !== a.blockedAttempts
+        ? b.blockedAttempts - a.blockedAttempts
+        : b.totalLogins !== a.totalLogins
+          ? b.totalLogins - a.totalLogins
+          : a.lastLoggedAt < b.lastLoggedAt
+            ? 1
+            : -1
+    );
+  }, [entries, roleFilter, todayIso]);
 
   // Saat saat kronolojik liste (arama + tarih + seçili plasiyer filtreli)
   const filteredEntries = useMemo(() => {
@@ -154,6 +200,7 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
         item.fullName.toLocaleLowerCase('tr-TR').includes(q) ||
         item.repCode.toLocaleLowerCase('tr-TR').includes(q) ||
         (item.deviceLabel || '').toLocaleLowerCase('tr-TR').includes(q) ||
+        (item.violationDetail || '').toLocaleLowerCase('tr-TR').includes(q) ||
         item.dateTR.includes(q) ||
         item.timeTR.includes(q)
       );
@@ -215,8 +262,8 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
   };
 
   const todayTotalCount = useMemo(
-    () => roleScopedEntries.filter((e) => e.isoDate === todayIso).length,
-    [roleScopedEntries, todayIso]
+    () => successScopedEntries.filter((e) => e.isoDate === todayIso).length,
+    [successScopedEntries, todayIso]
   );
 
   return (
@@ -322,15 +369,15 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
         )}
 
         {/* ÖZET KUTUCUKLARI */}
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 min-w-0">
             <span className="block text-[10px] sm:text-[11px] font-bold text-slate-400 truncate">
               TOPLAM GİRİŞ
             </span>
             <span className="text-base sm:text-xl font-black text-slate-900 dark:text-white">
-              {roleScopedEntries.length}
+              {successScopedEntries.length}
             </span>
-            <span className="block text-[10px] text-slate-400 mt-0.5 truncate">kayıtlı oturum</span>
+            <span className="block text-[10px] text-slate-400 mt-0.5 truncate">başarılı oturum</span>
           </div>
 
           <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 p-3 min-w-0">
@@ -341,7 +388,7 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
               {todayTotalCount}
             </span>
             <span className="block text-[10px] text-emerald-600/80 dark:text-emerald-400/70 mt-0.5 truncate">
-              bugünkü toplam
+              bugünkü başarılı
             </span>
           </div>
 
@@ -356,12 +403,78 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
               farklı kullanıcı
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setRoleFilter((prev) => (prev === 'violations' ? 'all' : 'violations'))
+            }
+            className={`text-left rounded-xl border p-3 min-w-0 transition ${
+              totalViolationCount > 0
+                ? 'border-rose-300 dark:border-rose-700/80 bg-rose-50/80 dark:bg-rose-950/35 hover:bg-rose-100/80 dark:hover:bg-rose-950/50'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50'
+            }`}
+          >
+            <span
+              className={`block text-[10px] sm:text-[11px] font-bold truncate ${
+                totalViolationCount > 0
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-slate-400'
+              }`}
+            >
+              ENGELLENEN İHLAL
+            </span>
+            <span
+              className={`text-base sm:text-xl font-black ${
+                totalViolationCount > 0
+                  ? 'text-rose-700 dark:text-rose-300'
+                  : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              {totalViolationCount}
+            </span>
+            <span
+              className={`block text-[10px] mt-0.5 truncate ${
+                totalViolationCount > 0
+                  ? 'text-rose-600/80 dark:text-rose-400/80 font-semibold'
+                  : 'text-slate-400'
+              }`}
+            >
+              cihaz kilidi ihlali
+            </span>
+          </button>
         </div>
+
+        {/* CİHAZ KİLİDİ GÜVENLİK İHLALİ UYARI BANDI */}
+        {totalViolationCount > 0 && (
+          <div className="rounded-2xl border-2 border-rose-500/60 bg-rose-50/90 dark:bg-rose-950/40 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-rose-900 dark:text-rose-100 min-w-0">
+              <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold">
+                  Cihaz Kilidi İhlal Tespiti ({totalViolationCount} Engellenen Deneme)
+                </p>
+                <p className="text-[11px] text-rose-800/90 dark:text-rose-200/85 mt-0.5">
+                  Farklı bir cihazdan giriş yapmaya çalışan plasiyer veya kilitli bir plasiyer cihazından farklı hesapla yapılan giriş denemeleri engellendi.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setRoleFilter((prev) => (prev === 'violations' ? 'all' : 'violations'))
+              }
+              className="shrink-0 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[11px] transition active:scale-95"
+            >
+              {roleFilter === 'violations' ? 'Tüm Logları Göster' : 'Sadece İhlalleri Göster'}
+            </button>
+          </div>
+        )}
 
         {/* FİLTRE VE ARAMA ÇUBUĞU */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700">
+            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 flex-wrap">
               <button
                 type="button"
                 onClick={() => setRoleFilter('all')}
@@ -383,6 +496,20 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
                 }`}
               >
                 Sadece Plasiyerler
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoleFilter('violations')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition inline-flex items-center gap-1 ${
+                  roleFilter === 'violations'
+                    ? 'bg-rose-600 text-white shadow-2xs'
+                    : totalViolationCount > 0
+                      ? 'text-rose-600 dark:text-rose-400 font-extrabold'
+                      : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <ShieldAlert className="w-3 h-3" />
+                <span>İhlaller ({totalViolationCount})</span>
               </button>
             </div>
 
@@ -506,14 +633,28 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
                             <span>Yönetici</span>
                           </span>
                         )}
+                        {rep.blockedAttempts > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-rose-600 text-white">
+                            <ShieldAlert className="w-2.5 h-2.5" />
+                            <span>{rep.blockedAttempts} İhlal Engellendi</span>
+                          </span>
+                        )}
                       </div>
 
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        Son Giriş:{' '}
-                        <strong className="text-slate-700 dark:text-slate-200">
-                          {rep.lastDateTR} • {rep.lastTimeTR}
-                        </strong>{' '}
-                        ({rep.lastDeviceLabel})
+                        {rep.hasSuccessLogin ? (
+                          <>
+                            Son Giriş:{' '}
+                            <strong className="text-slate-700 dark:text-slate-200">
+                              {rep.lastDateTR} • {rep.lastTimeTR}
+                            </strong>{' '}
+                            ({rep.lastDeviceLabel})
+                          </>
+                        ) : (
+                          <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                            Son Engellenen Deneme: {rep.lastDateTR} • {rep.lastTimeTR} ({rep.lastDeviceLabel})
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -554,54 +695,122 @@ export const PlasiyerLoginLogsPanel: React.FC<PlasiyerLoginLogsPanelProps> = ({
                       <span>
                         {group.isToday ? `Bugün — ${group.dateTR}` : group.dateTR}
                       </span>
-                      <span className="text-indigo-600 dark:text-indigo-400">
-                        {group.items.length} Giriş
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {group.items.some((x) => x.status === 'blocked') && (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold">
+                            {group.items.filter((x) => x.status === 'blocked').length} İhlal
+                          </span>
+                        )}
+                        <span className="text-indigo-600 dark:text-indigo-400">
+                          {group.items.length} Kayıt
+                        </span>
+                      </div>
                     </div>
 
                     <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                      {group.items.map((item) => (
-                        <div
-                          key={item.id}
-                          className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition"
-                        >
-                          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                            {/* Saat Kutusu */}
-                            <div className="shrink-0 px-2.5 py-1.5 rounded-xl bg-slate-900 dark:bg-indigo-950/90 text-white dark:text-indigo-200 border border-slate-800 dark:border-indigo-800/60 font-mono text-xs sm:text-sm font-black tracking-tight">
-                              {item.timeTR}
-                            </div>
+                      {group.items.map((item) => {
+                        const isBlocked = item.status === 'blocked';
+                        const isReset = item.eventType === 'device_reset';
+                        const isFirstBind = item.eventType === 'device_bound';
 
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
-                                  {item.fullName}
-                                </span>
-                                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                  {item.repCode}
-                                </span>
-                                {item.accountRole === 'manager' && (
-                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                                    Yönetici
+                        return (
+                          <div
+                            key={item.id}
+                            className={`px-3 sm:px-4 py-2.5 flex flex-col gap-2 transition ${
+                              isBlocked
+                                ? 'bg-rose-50/90 dark:bg-rose-950/35 border-l-4 border-l-rose-600'
+                                : isReset
+                                  ? 'bg-amber-50/70 dark:bg-amber-950/25 border-l-4 border-l-amber-500'
+                                  : 'bg-white dark:bg-slate-900 hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2.5">
+                              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                                {/* Saat Kutusu */}
+                                <div
+                                  className={`shrink-0 px-2.5 py-1.5 rounded-xl font-mono text-xs sm:text-sm font-black tracking-tight border ${
+                                    isBlocked
+                                      ? 'bg-rose-600 text-white border-rose-700'
+                                      : isReset
+                                        ? 'bg-amber-600 text-white border-amber-700'
+                                        : 'bg-slate-900 dark:bg-indigo-950/90 text-white dark:text-indigo-200 border-slate-800 dark:border-indigo-800/60'
+                                  }`}
+                                >
+                                  {item.timeTR}
+                                </div>
+
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                                      {item.fullName}
+                                    </span>
+                                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                      {item.repCode}
+                                    </span>
+                                    {item.accountRole === 'manager' && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                        Yönetici
+                                      </span>
+                                    )}
+                                    {isFirstBind && !isBlocked && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                        <Lock className="w-2.5 h-2.5" />
+                                        <span>İlk Cihaz Kilidi Tanımlandı</span>
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    <Smartphone className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">{item.deviceLabel || 'Web Tarayıcı'}</span>
+                                    <span>•</span>
+                                    <span>{item.dateTR}</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="shrink-0 text-right">
+                                {isBlocked ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white font-extrabold text-[10px] sm:text-[11px] shadow-2xs">
+                                    <ShieldAlert className="w-3 h-3 shrink-0" />
+                                    <span>ENGELLENDİ</span>
+                                  </span>
+                                ) : isReset ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-800 dark:text-amber-200 font-extrabold text-[10px] sm:text-[11px]">
+                                    <Unlock className="w-3 h-3 shrink-0" />
+                                    <span>KİLİT SIFIRLANDI</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-block px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 font-extrabold text-[11px]">
+                                    #{item.loginSequence || 1}. Giriş
                                   </span>
                                 )}
                               </div>
-
-                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                <Smartphone className="w-3 h-3 shrink-0" />
-                                <span className="truncate">{item.deviceLabel || 'Web Tarayıcı'}</span>
-                                <span>•</span>
-                                <span>{item.dateTR}</span>
-                              </div>
                             </div>
-                          </div>
 
-                          <div className="shrink-0 text-right">
-                            <span className="inline-block px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 font-extrabold text-[11px]">
-                              #{item.loginSequence || 1}. Giriş
-                            </span>
+                            {item.violationDetail && (isBlocked || isReset || isFirstBind) && (
+                              <div
+                                className={`rounded-xl px-3 py-2 text-[11px] leading-snug font-semibold flex items-start gap-2 ${
+                                  isBlocked
+                                    ? 'bg-rose-100/90 dark:bg-rose-950/70 text-rose-900 dark:text-rose-100 border border-rose-300 dark:border-rose-800/80'
+                                    : isReset
+                                      ? 'bg-amber-100/70 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 border border-amber-300/70 dark:border-amber-800/60'
+                                      : 'bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 border border-indigo-200/70 dark:border-indigo-800/60'
+                                }`}
+                              >
+                                {isBlocked ? (
+                                  <ShieldAlert className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                                ) : isReset ? (
+                                  <Unlock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                                )}
+                                <span>{item.violationDetail}</span>
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 ))}

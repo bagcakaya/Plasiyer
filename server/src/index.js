@@ -2330,7 +2330,7 @@ app.delete('/api/plasiyers', async (req, res) => {
 
 app.post('/api/plasiyers/login', async (req, res) => {
   try {
-    const { companyCode, repCode, password } = req.body || {};
+    const { companyCode, repCode, password, deviceId, deviceLabel } = req.body || {};
     if (!companyCode || !repCode || !password) {
       return res.status(400).json({
         success: false,
@@ -2357,29 +2357,87 @@ app.post('/api/plasiyers/login', async (req, res) => {
         error: lic.error,
       });
     }
+
+    const preLock = await cloudRegistry.checkPreAuthDeviceLock({
+      companyCode,
+      repCode,
+      deviceId,
+      deviceLabel,
+      userAgent: req.headers['user-agent'] || '',
+    });
+    if (preLock?.blocked) {
+      broadcastNotification({
+        id: 'notif-devlock-' + Date.now(),
+        type: 'system',
+        title: '🚨 Cihaz Kilidi İhlali Engellendi!',
+        message: preLock.detailMsg || preLock.error,
+        timestamp: new Date().toISOString(),
+        read: false,
+      });
+      return res.json({
+        success: true,
+        found: true,
+        authenticated: false,
+        deviceLockedViolation: true,
+        violationType: preLock.violationType,
+        error: preLock.error,
+      });
+    }
+
     const result = await erpQueries.authenticatePlasiyer({ companyCode, repCode, password });
     if (result?.authenticated && result?.account) {
+      const postLock = await cloudRegistry.verifyAndBindPlasiyerDevice({
+        companyCode: result.account.companyCode || companyCode,
+        repCode: result.account.repCode || repCode,
+        verifiedAccount: result.account,
+        deviceId,
+        deviceLabel,
+        userAgent: req.headers['user-agent'] || '',
+      });
+      if (postLock?.blocked) {
+        broadcastNotification({
+          id: 'notif-devlock-' + Date.now(),
+          type: 'system',
+          title: '🚨 Cihaz Kilidi İhlali Engellendi!',
+          message: postLock.error,
+          timestamp: new Date().toISOString(),
+          read: false,
+        });
+        return res.json({
+          success: true,
+          found: true,
+          authenticated: false,
+          deviceLockedViolation: true,
+          violationType: postLock.violationType,
+          error: postLock.error,
+        });
+      }
+
+      const finalAcc = postLock?.account || result.account;
       clearAuthFailures(req, rateKey);
       if (!req.body?.skipLoginLog) {
         await cloudRegistry
           .recordLoginLog({
-            companyCode: result.account.companyCode || companyCode,
-            repCode: result.account.repCode || repCode,
-            firstName: result.account.firstName,
-            lastName: result.account.lastName,
-            accountRole: result.account.accountRole || 'plasiyer',
+            companyCode: finalAcc.companyCode || companyCode,
+            repCode: finalAcc.repCode || repCode,
+            firstName: finalAcc.firstName,
+            lastName: finalAcc.lastName,
+            accountRole: finalAcc.accountRole || 'plasiyer',
             userAgent: req.headers['user-agent'] || '',
-            deviceLabel: req.body?.deviceLabel || '',
+            deviceLabel: deviceLabel || '',
+            deviceId: deviceId || '',
+            status: 'success',
+            eventType: postLock?.newlyBound ? 'device_bound' : 'login',
           })
           .catch(() => {});
       }
       const authToken = issueSessionToken({
         role: 'plasiyer',
         companyCode,
-        repCode: result.account.repCode || repCode,
-        accountRole: result.account.accountRole || 'plasiyer',
+        repCode: finalAcc.repCode || repCode,
+        accountRole: finalAcc.accountRole || 'plasiyer',
       });
-      return res.json({ success: true, ...result, authToken });
+      return res.json({ success: true, ...result, account: finalAcc, authToken });
     }
     recordAuthFailure(req, rateKey);
     res.json({ success: true, ...result });
@@ -2543,7 +2601,7 @@ app.get('/api/registry/license-status', async (req, res) => {
 
 app.post('/api/registry/authenticate', async (req, res) => {
   try {
-    const { companyCode, repCode, password } = req.body || {};
+    const { companyCode, repCode, password, deviceId, deviceLabel } = req.body || {};
     if (!companyCode || !repCode || !password) {
       return res.status(400).json({
         success: false,
@@ -2559,6 +2617,35 @@ app.post('/api/registry/authenticate', async (req, res) => {
         authenticated: false,
         error: 'Çok fazla başarısız giriş denemesi yapıldı. Lütfen 5 dakika sonra tekrar deneyiniz.',
       });
+    }
+
+    // Süper Admin dışındaki girişlerde önce 1'e 1 Cihaz Kilidi ön kontrolünü çalıştır
+    if (String(companyCode).trim().toUpperCase() !== 'POLATLAR') {
+      const preLock = await cloudRegistry.checkPreAuthDeviceLock({
+        companyCode,
+        repCode,
+        deviceId,
+        deviceLabel,
+        userAgent: req.headers['user-agent'] || '',
+      });
+      if (preLock?.blocked) {
+        broadcastNotification({
+          id: 'notif-devlock-' + Date.now(),
+          type: 'system',
+          title: '🚨 Cihaz Kilidi İhlali Engellendi!',
+          message: preLock.detailMsg || preLock.error,
+          timestamp: new Date().toISOString(),
+          read: false,
+        });
+        return res.json({
+          success: true,
+          found: true,
+          authenticated: false,
+          deviceLockedViolation: true,
+          violationType: preLock.violationType,
+          error: preLock.error,
+        });
+      }
     }
 
     const central = await cloudRegistry.authenticateCentral({ companyCode, repCode, password });
@@ -2587,17 +2674,48 @@ app.post('/api/registry/authenticate', async (req, res) => {
     }
 
     if (central.authenticated && central.account) {
+      const postLock = await cloudRegistry.verifyAndBindPlasiyerDevice({
+        companyCode: central.account.companyCode || companyCode,
+        repCode: central.account.repCode || repCode,
+        verifiedAccount: central.account,
+        deviceId,
+        deviceLabel,
+        userAgent: req.headers['user-agent'] || '',
+      });
+      if (postLock?.blocked) {
+        broadcastNotification({
+          id: 'notif-devlock-' + Date.now(),
+          type: 'system',
+          title: '🚨 Cihaz Kilidi İhlali Engellendi!',
+          message: postLock.error,
+          timestamp: new Date().toISOString(),
+          read: false,
+        });
+        return res.json({
+          success: true,
+          found: true,
+          authenticated: false,
+          deviceLockedViolation: true,
+          violationType: postLock.violationType,
+          error: postLock.error,
+        });
+      }
+
+      const finalAcc = postLock?.account || central.account;
       clearAuthFailures(req, rateKey);
       if (!req.body?.skipLoginLog) {
         await cloudRegistry
           .recordLoginLog({
-            companyCode: central.account.companyCode || companyCode,
-            repCode: central.account.repCode || repCode,
-            firstName: central.account.firstName,
-            lastName: central.account.lastName,
-            accountRole: central.account.accountRole || 'plasiyer',
+            companyCode: finalAcc.companyCode || companyCode,
+            repCode: finalAcc.repCode || repCode,
+            firstName: finalAcc.firstName,
+            lastName: finalAcc.lastName,
+            accountRole: finalAcc.accountRole || 'plasiyer',
             userAgent: req.headers['user-agent'] || '',
-            deviceLabel: req.body?.deviceLabel || '',
+            deviceLabel: deviceLabel || '',
+            deviceId: deviceId || '',
+            status: 'success',
+            eventType: postLock?.newlyBound ? 'device_bound' : 'login',
           })
           .catch(() => {});
       }
@@ -2606,7 +2724,7 @@ app.post('/api/registry/authenticate', async (req, res) => {
         found: true,
         authenticated: true,
         authToken: central.authToken,
-        account: central.account,
+        account: finalAcc,
         matchedServerConfig: protectSqlConfigForClient(central.matchedServerConfig),
       });
     }
@@ -2628,31 +2746,61 @@ app.post('/api/registry/authenticate', async (req, res) => {
             password,
             accountRole: sqlAuth.account.accountRole,
           });
+          const postLock = await cloudRegistry.verifyAndBindPlasiyerDevice({
+            companyCode: synced.account.companyCode || companyCode,
+            repCode: synced.account.repCode || repCode,
+            verifiedAccount: synced.account,
+            deviceId,
+            deviceLabel,
+            userAgent: req.headers['user-agent'] || '',
+          });
+          if (postLock?.blocked) {
+            broadcastNotification({
+              id: 'notif-devlock-' + Date.now(),
+              type: 'system',
+              title: '🚨 Cihaz Kilidi İhlali Engellendi!',
+              message: postLock.error,
+              timestamp: new Date().toISOString(),
+              read: false,
+            });
+            return res.json({
+              success: true,
+              found: true,
+              authenticated: false,
+              deviceLockedViolation: true,
+              violationType: postLock.violationType,
+              error: postLock.error,
+            });
+          }
+          const finalSyncedAcc = postLock?.account || synced.account;
           if (!req.body?.skipLoginLog) {
             await cloudRegistry
               .recordLoginLog({
-                companyCode: synced.account.companyCode || companyCode,
-                repCode: synced.account.repCode || repCode,
-                firstName: synced.account.firstName,
-                lastName: synced.account.lastName,
-                accountRole: synced.account.accountRole || 'plasiyer',
+                companyCode: finalSyncedAcc.companyCode || companyCode,
+                repCode: finalSyncedAcc.repCode || repCode,
+                firstName: finalSyncedAcc.firstName,
+                lastName: finalSyncedAcc.lastName,
+                accountRole: finalSyncedAcc.accountRole || 'plasiyer',
                 userAgent: req.headers['user-agent'] || '',
-                deviceLabel: req.body?.deviceLabel || '',
+                deviceLabel: deviceLabel || '',
+                deviceId: deviceId || '',
+                status: 'success',
+                eventType: postLock?.newlyBound ? 'device_bound' : 'login',
               })
               .catch(() => {});
           }
           const authToken = issueSessionToken({
             role: 'plasiyer',
-            companyCode: sqlAuth.account.companyCode || companyCode,
-            repCode: sqlAuth.account.repCode || repCode,
-            accountRole: sqlAuth.account.accountRole || 'plasiyer',
+            companyCode: finalSyncedAcc.companyCode || companyCode,
+            repCode: finalSyncedAcc.repCode || repCode,
+            accountRole: finalSyncedAcc.accountRole || 'plasiyer',
           });
           return res.json({
             success: true,
             found: true,
             authenticated: true,
             authToken,
-            account: synced.account,
+            account: finalSyncedAcc,
             matchedServerConfig: protectSqlConfigForClient(sqlCfg),
           });
         }
@@ -2739,9 +2887,44 @@ app.post('/api/registry/login-logs', async (req, res) => {
         loggedAt: item.loggedAt,
         userAgent: req.headers['user-agent'] || '',
         deviceLabel: item.deviceLabel || '',
+        deviceId: item.deviceId || '',
+        status: item.status || 'success',
+        eventType: item.eventType,
+        violationType: item.violationType,
+        violationDetail: item.violationDetail,
       });
     }
     return res.json({ success: true });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/registry/reset-device-lock', async (req, res) => {
+  try {
+    const requestedCompany = String(req.body?.companyCode || '').trim().toUpperCase();
+    const targetRepCode = String(req.body?.repCode || '').trim().toUpperCase();
+    if (!requestedCompany || !targetRepCode) {
+      return res.status(400).json({ success: false, error: 'Firma kodu ve plasiyer kodu zorunludur.' });
+    }
+    const auth = await verifyFirmOrAdminAuth(req, requestedCompany);
+    if (!auth.authorized || (!auth.isAdmin && !auth.isCompanyManager && auth.accountRole !== 'manager')) {
+      return res.status(403).json({
+        success: false,
+        error: 'Cihaz kilidini yalnızca Yönetici yetkisine sahip kullanıcılar sıfırlayabilir.',
+      });
+    }
+    const resetBy = auth.isAdmin ? 'POLATLAR YÖNETİM' : auth.repCode || 'YONETICI';
+    const result = await cloudRegistry.resetAccountDeviceLock({
+      companyCode: requestedCompany,
+      repCode: targetRepCode,
+      resetBy,
+    });
+    return res.json({
+      success: true,
+      account: result.account,
+      companyAccounts: result.companyAccounts,
+    });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }

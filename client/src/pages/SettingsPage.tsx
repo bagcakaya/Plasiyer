@@ -35,6 +35,7 @@ import {
   Package,
   FileCheck,
   Lock,
+  Unlock,
   Clock,
 } from 'lucide-react';
 import type { PlasiyerAccount, ServerConfig } from '../types';
@@ -44,6 +45,7 @@ import { PlasiyerScopeModal } from '../components/PlasiyerScopeModal';
 import { PlasiyerLoginLogsPanel } from '../components/PlasiyerLoginLogsPanel';
 import {
   formatFullName,
+  isCompanyDeviceLockActive,
   plasiyerAuthService,
   splitFullName,
 } from '../services/plasiyerAuthService';
@@ -263,6 +265,31 @@ export const SettingsPage: React.FC = () => {
     } catch {
       window.prompt('Plasiyer mobil kurulum bağlantısını kopyalayın:', link);
     }
+  };
+
+  const handleResetAccountDeviceLock = async (acc: PlasiyerAccount) => {
+    const fullName = formatFullName(acc.firstName, acc.lastName) || acc.repCode;
+    if (
+      !window.confirm(
+        `"${acc.repCode}" (${fullName}) plasiyerinin cihaz kilidini sıfırlamak istediğinize emin misiniz?\n\nSıfırlandıktan sonra plasiyer yeni cihazından ilk giriş yaptığında otomatik olarak o cihaza yeniden kilitlenecektir.`
+      )
+    ) {
+      return;
+    }
+    const res = await plasiyerAuthService.resetDeviceLock(acc.companyCode, acc.repCode);
+    if (!res.success) {
+      setRepNotice({
+        type: 'error',
+        text: res.error || 'Cihaz kilidi sıfırlanamadı.',
+      });
+      return;
+    }
+    setPlasiyerAccounts(plasiyerAuthService.getLocalAccounts());
+    setRepNotice({
+      type: 'success',
+      text: `"${acc.repCode}" (${fullName}) plasiyerinin cihaz kilidi sıfırlandı. Yeni cihazından ilk giriş yaptığında otomatik kilitlenecektir.`,
+    });
+    setTimeout(() => setRepNotice(null), 5000);
   };
 
   const formatCurrency = (val: number) => {
@@ -1182,6 +1209,36 @@ export const SettingsPage: React.FC = () => {
                                 : 'Stoksuz Satış: Kapalı'}
                             </span>
                           </span>
+
+                          {isCompanyDeviceLockActive(
+                            acc.companyCode,
+                            serverConfig.deviceLockEnabled
+                          ) &&
+                            (acc.boundDeviceId ? (
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-bold bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 max-w-full">
+                                <Lock className="w-3 h-3 shrink-0" />
+                                <span className="truncate">
+                                  Cihaz Kilitli ({acc.boundDeviceLabel || 'Kayıtlı Cihaz'})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleResetAccountDeviceLock(acc);
+                                  }}
+                                  className="ml-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-rose-600 hover:text-white text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 text-[9px] font-extrabold inline-flex items-center gap-0.5 transition shrink-0"
+                                  title="Telefon değişikliği durumunda plasiyerin cihaz kilidini sıfırla"
+                                >
+                                  <Unlock className="w-2.5 h-2.5" />
+                                  <span>Kilidi Sıfırla</span>
+                                </button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 max-w-full">
+                                <Smartphone className="w-3 h-3 shrink-0" />
+                                <span className="truncate">İlk Girişte Cihaza Kilitlenecek</span>
+                              </span>
+                            ))}
                         </div>
                       </div>
 
@@ -2231,6 +2288,33 @@ export const SettingsPage: React.FC = () => {
                               {acc.canSellOutOfStock ? 'Stoksuz Satış Açık' : 'Stoksuz Satış Kapalı'}
                             </span>
                           </span>
+
+                          {isCompanyDeviceLockActive(acc.companyCode) &&
+                            (acc.boundDeviceId ? (
+                              <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded font-bold bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 max-w-full">
+                                <Lock className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate">
+                                  Kilitli ({acc.boundDeviceLabel || 'Cihaz'})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleResetAccountDeviceLock(acc);
+                                  }}
+                                  className="ml-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 hover:bg-rose-600 hover:text-white text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 text-[9px] font-extrabold inline-flex items-center gap-0.5 transition shrink-0"
+                                  title="Plasiyerin cihaz kilidini sıfırla"
+                                >
+                                  <Unlock className="w-2.5 h-2.5" />
+                                  <span>Sıfırla</span>
+                                </button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 max-w-full">
+                                <Smartphone className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate">İlk Girişte Kilitlenecek</span>
+                              </span>
+                            ))}
                         </div>
                       )}
                     </div>

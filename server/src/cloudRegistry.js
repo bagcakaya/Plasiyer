@@ -25,6 +25,26 @@ let cachedCustomAdminPassword = null;
 export const LICENSE_EXPIRED_MESSAGE =
   'Lisans süreniz dolmuştur. Lütfen servis sağlayıcınız ile görüşünüz';
 
+// GUNEYLERLUKS öncesinde kurulmuş muaf firmalar; GUNEYLERLUKS ve bundan sonra kurulacak TÜM firmalarda 1'e 1 Cihaz Kilidi otomatik aktiftir.
+export const LEGACY_DEVICE_UNLOCKED_COMPANIES = new Set([
+  'POLATLARYAZILIM',
+  'GUNEYLERTOPTAN',
+  '01',
+  '02',
+  ADMIN_COMPANY_CODE,
+]);
+
+export function isCompanyDeviceLockEnabled(companyCode, profile = null) {
+  const cCode = String(companyCode || profile?.code || '').trim().toUpperCase();
+  if (!cCode || LEGACY_DEVICE_UNLOCKED_COMPANIES.has(cCode)) {
+    return false;
+  }
+  if (profile && typeof profile.deviceLockEnabled === 'boolean') {
+    return profile.deviceLockEnabled;
+  }
+  return true;
+}
+
 function getSessionHmacKey() {
   const secret =
     process.env.AUTH_SECRET ||
@@ -145,6 +165,7 @@ function normalizeProfile(p) {
     sqlUser: serverUrl === 'demo' ? '' : String(resolved.sqlUser || '').trim(),
     sqlPassword: serverUrl === 'demo' ? '' : String(resolved.sqlPassword ?? ''),
     licenseExpireDate: String(resolved.licenseExpireDate || '2027-12-31').trim() || '2027-12-31',
+    deviceLockEnabled: isCompanyDeviceLockEnabled(code, p),
     isDefault: Boolean(resolved.isDefault),
     updatedAt: resolved.updatedAt || new Date().toISOString(),
   };
@@ -211,6 +232,24 @@ function normalizeAccount(a) {
     erpForbiddenStockGroups: normalizeStringArray(a.erpForbiddenStockGroups),
     canEditDocs,
     canSellOutOfStock,
+    boundDeviceId:
+      accountRole === 'manager'
+        ? undefined
+        : a.boundDeviceId
+        ? String(a.boundDeviceId).trim()
+        : undefined,
+    boundDeviceLabel:
+      accountRole === 'manager'
+        ? undefined
+        : a.boundDeviceLabel
+        ? String(a.boundDeviceLabel).trim()
+        : undefined,
+    boundAt:
+      accountRole === 'manager'
+        ? undefined
+        : a.boundAt
+        ? String(a.boundAt).trim()
+        : undefined,
     updatedAt: a.updatedAt || new Date().toISOString(),
   };
 }
@@ -228,6 +267,7 @@ function profileToServerConfig(profile) {
     sqlUser: profile.sqlUser || '',
     sqlPassword: profile.sqlPassword || '',
     licenseExpireDate: profile.licenseExpireDate || '2027-12-31',
+    deviceLockEnabled: isCompanyDeviceLockEnabled(profile.code, profile),
   };
 }
 
@@ -476,6 +516,15 @@ function buildLoginLogsPayload(companyKey, rawEntries, companyAccounts = []) {
       const fullName = storedName || known?.fullName || repCode;
       const accountRole =
         e.accountRole === 'manager' || known?.accountRole === 'manager' ? 'manager' : 'plasiyer';
+      const status = e.status === 'blocked' ? 'blocked' : 'success';
+      const eventType =
+        e.eventType === 'device_violation' ||
+        e.eventType === 'device_bound' ||
+        e.eventType === 'device_reset'
+          ? e.eventType
+          : status === 'blocked'
+          ? 'device_violation'
+          : 'login';
       return {
         id: String(e.id || `${repCode}-${parts.iso}`),
         companyCode: companyKey,
@@ -487,17 +536,23 @@ function buildLoginLogsPayload(companyKey, rawEntries, companyAccounts = []) {
         dateTR: parts.dateTR,
         timeTR: parts.timeTR,
         deviceLabel: String(e.deviceLabel || 'Web Tarayıcı'),
+        deviceId: e.deviceId ? String(e.deviceId) : undefined,
+        status,
+        eventType,
+        violationType: e.violationType ? String(e.violationType) : undefined,
+        violationDetail: e.violationDetail ? String(e.violationDetail) : undefined,
       };
     })
     .sort((a, b) => (a.loggedAt < b.loggedAt ? 1 : a.loggedAt > b.loggedAt ? -1 : 0));
 
   const summaryMap = new Map();
-  // Kronolojik sıradan da günlük/toplam sıra numarası hesaplayalım
+  // Kronolojik sıradan da günlük/toplam başarılı giriş sıra numarası hesaplayalım
   const ascEntries = [...normalizedEntries].reverse();
   const runningCountByRep = new Map();
   const loginSeqById = new Map();
 
   for (const item of ascEntries) {
+    if (item.status === 'blocked') continue;
     const nextSeq = (runningCountByRep.get(item.repCode) || 0) + 1;
     runningCountByRep.set(item.repCode, nextSeq);
     loginSeqById.set(item.id, nextSeq);
@@ -505,7 +560,7 @@ function buildLoginLogsPayload(companyKey, rawEntries, companyAccounts = []) {
 
   const enrichedEntries = normalizedEntries.map((item) => ({
     ...item,
-    loginSequence: loginSeqById.get(item.id) || 1,
+    loginSequence: item.status === 'blocked' ? undefined : loginSeqById.get(item.id) || 1,
   }));
 
   for (const item of enrichedEntries) {
@@ -517,6 +572,7 @@ function buildLoginLogsPayload(companyKey, rawEntries, companyAccounts = []) {
         accountRole: item.accountRole,
         totalLogins: 0,
         todayLogins: 0,
+        blockedAttempts: 0,
         lastLoginAt: item.loggedAt,
         lastDateTR: item.dateTR,
         lastTimeTR: item.timeTR,
@@ -525,9 +581,13 @@ function buildLoginLogsPayload(companyKey, rawEntries, companyAccounts = []) {
       };
       summaryMap.set(item.repCode, sum);
     }
-    sum.totalLogins += 1;
-    if (item.isoDate === todayIso) {
-      sum.todayLogins += 1;
+    if (item.status === 'blocked') {
+      sum.blockedAttempts += 1;
+    } else {
+      sum.totalLogins += 1;
+      if (item.isoDate === todayIso) {
+        sum.todayLogins += 1;
+      }
     }
     if (item.loggedAt > sum.lastLoginAt) {
       sum.lastLoginAt = item.loggedAt;
@@ -541,14 +601,21 @@ function buildLoginLogsPayload(companyKey, rawEntries, companyAccounts = []) {
   }
 
   const summary = Array.from(summaryMap.values()).sort((a, b) => {
+    if ((b.blockedAttempts || 0) !== (a.blockedAttempts || 0)) {
+      return (b.blockedAttempts || 0) - (a.blockedAttempts || 0);
+    }
     if (b.totalLogins !== a.totalLogins) return b.totalLogins - a.totalLogins;
     return a.lastLoginAt < b.lastLoginAt ? 1 : -1;
   });
 
+  const successEntries = enrichedEntries.filter((e) => e.status !== 'blocked');
+  const blockedEntries = enrichedEntries.filter((e) => e.status === 'blocked');
+
   return {
     companyCode: companyKey,
-    totalCount: enrichedEntries.length,
-    todayCount: enrichedEntries.filter((e) => e.isoDate === todayIso).length,
+    totalCount: successEntries.length,
+    todayCount: successEntries.filter((e) => e.isoDate === todayIso).length,
+    blockedCount: blockedEntries.length,
     entries: enrichedEntries,
     summary,
   };
@@ -768,7 +835,12 @@ export const cloudRegistry = {
           accountMap.set(key, normA);
           dirty = true;
         } else if (!existing.isErpSynced && rawA.updatedAt && existing.updatedAt && rawA.updatedAt > existing.updatedAt) {
-          accountMap.set(key, normA);
+          accountMap.set(key, {
+            ...normA,
+            boundDeviceId: normA.boundDeviceId || existing.boundDeviceId,
+            boundDeviceLabel: normA.boundDeviceLabel || existing.boundDeviceLabel,
+            boundAt: normA.boundAt || existing.boundAt,
+          });
           dirty = true;
         }
       }
@@ -853,6 +925,18 @@ export const cloudRegistry = {
         ...existing,
         ...rawAccount,
         accountRole: resolvedRole,
+        boundDeviceId:
+          rawAccount?.resetDeviceLock || resolvedRole === 'manager'
+            ? undefined
+            : rawAccount?.boundDeviceId || existing?.boundDeviceId,
+        boundDeviceLabel:
+          rawAccount?.resetDeviceLock || resolvedRole === 'manager'
+            ? undefined
+            : rawAccount?.boundDeviceLabel || existing?.boundDeviceLabel,
+        boundAt:
+          rawAccount?.resetDeviceLock || resolvedRole === 'manager'
+            ? undefined
+            : rawAccount?.boundAt || existing?.boundAt,
         viewAllRoutes:
           typeof rawAccount?.viewAllRoutes === 'boolean'
             ? rawAccount.viewAllRoutes
@@ -1202,6 +1286,11 @@ export const cloudRegistry = {
     loggedAt,
     userAgent,
     deviceLabel,
+    deviceId,
+    status = 'success',
+    eventType,
+    violationType,
+    violationDetail,
   }) {
     const companyKey = sanitizeCompanyLogKey(companyCode);
     const rCode = String(repCode || '').trim().toUpperCase();
@@ -1221,6 +1310,9 @@ export const cloudRegistry = {
       String(id || '').trim() ||
       `log-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
     const device = detectLoginDeviceLabel(userAgent, deviceLabel);
+    const cleanStatus = status === 'blocked' ? 'blocked' : 'success';
+    const cleanEventType =
+      eventType || (cleanStatus === 'blocked' ? 'device_violation' : 'login');
 
     return runCompanyLogSerialized(companyKey, async () => {
       const existing = await readCompanyLoginLogsRaw(companyKey);
@@ -1228,10 +1320,12 @@ export const cloudRegistry = {
         return existing[0] || null;
       }
 
-      // Çift tıklama / ardışık çift doğrulama durumunda 2 saniye içindeki mükerrer kaydı önle
+      // Çift tıklama / ardışık çift doğrulama durumunda 2 saniye içindeki aynı tür mükerrer kaydı önle
       const tsMs = new Date(parts.iso).getTime();
       const duplicateRecent = existing.find((e) => {
         if (!e || String(e.repCode || '').toUpperCase() !== rCode) return false;
+        if ((e.status || 'success') !== cleanStatus) return false;
+        if ((e.violationType || '') !== (violationType || '')) return false;
         const prevMs = new Date(e.loggedAt || 0).getTime();
         return Number.isFinite(prevMs) && Math.abs(tsMs - prevMs) < 2000;
       });
@@ -1247,6 +1341,11 @@ export const cloudRegistry = {
         accountRole: accountRole === 'manager' ? 'manager' : 'plasiyer',
         loggedAt: parts.iso,
         deviceLabel: device,
+        deviceId: deviceId ? String(deviceId).trim() : undefined,
+        status: cleanStatus,
+        eventType: cleanEventType,
+        violationType: violationType ? String(violationType) : undefined,
+        violationDetail: violationDetail ? String(violationDetail) : undefined,
       };
 
       const nextEntries = [newEntry, ...existing]
@@ -1256,6 +1355,287 @@ export const cloudRegistry = {
       await writeCompanyLoginLogsRaw(companyKey, nextEntries);
       return newEntry;
     });
+  },
+
+  async checkPreAuthDeviceLock({
+    companyCode,
+    repCode,
+    deviceId,
+    deviceLabel,
+    userAgent,
+  }) {
+    const cCode = String(companyCode || '').trim().toUpperCase();
+    const rCode = String(repCode || '').trim().toUpperCase();
+    const cleanDeviceId = String(deviceId || '').trim();
+    if (!cCode || cCode === ADMIN_COMPANY_CODE || !rCode) {
+      return { blocked: false };
+    }
+
+    const store = await readRawStore();
+    const resolvedDevice = detectLoginDeviceLabel(userAgent, deviceLabel);
+    const targetProfile = store.profiles.find((p) => p.code === cCode);
+    const targetLockEnabled = isCompanyDeviceLockEnabled(cCode, targetProfile);
+
+    // KURAL 1: Bu cihaz halihazırda kilitli bir plasiyere aitse, bu cihazdan BAŞKA HİÇBİR HESAP giremez!
+    if (cleanDeviceId) {
+      const deviceOwner = store.accounts.find((a) => {
+        if (!a || a.accountRole === 'manager' || !a.boundDeviceId) return false;
+        if (a.boundDeviceId !== cleanDeviceId) return false;
+        const ownerProf = store.profiles.find((p) => p.code === a.companyCode);
+        if (!isCompanyDeviceLockEnabled(a.companyCode, ownerProf)) return false;
+        return !(a.companyCode === cCode && a.repCode === rCode);
+      });
+
+      if (deviceOwner) {
+        const ownerName =
+          [deviceOwner.firstName, deviceOwner.lastName].filter(Boolean).join(' ').trim() ||
+          deviceOwner.repCode;
+        const attemptedAcc = store.accounts.find(
+          (a) => a.companyCode === cCode && a.repCode === rCode
+        );
+        const attemptedName = attemptedAcc
+          ? [attemptedAcc.firstName, attemptedAcc.lastName].filter(Boolean).join(' ').trim() ||
+            rCode
+          : rCode;
+
+        const detailMsg = `Kilitli cihazdan başka bir hesapla giriş denemesi engellendi! Bu cihaz "${ownerName} (${deviceOwner.repCode})" plasiyerine kilitlidir; giriş denenen hesap: "${attemptedName} (${rCode})".`;
+
+        await this.recordLoginLog({
+          companyCode: deviceOwner.companyCode,
+          repCode: rCode,
+          fullName: attemptedName,
+          accountRole: attemptedAcc?.accountRole === 'manager' ? 'manager' : 'plasiyer',
+          userAgent,
+          deviceLabel: resolvedDevice,
+          deviceId: cleanDeviceId,
+          status: 'blocked',
+          eventType: 'device_violation',
+          violationType: 'DEVICE_BOUND_TO_OTHER_USER',
+          violationDetail: detailMsg,
+        }).catch(() => {});
+
+        if (cCode !== deviceOwner.companyCode && targetLockEnabled) {
+          await this.recordLoginLog({
+            companyCode: cCode,
+            repCode: rCode,
+            fullName: attemptedName,
+            accountRole: attemptedAcc?.accountRole === 'manager' ? 'manager' : 'plasiyer',
+            userAgent,
+            deviceLabel: resolvedDevice,
+            deviceId: cleanDeviceId,
+            status: 'blocked',
+            eventType: 'device_violation',
+            violationType: 'DEVICE_BOUND_TO_OTHER_USER',
+            violationDetail: detailMsg,
+          }).catch(() => {});
+        }
+
+        return {
+          blocked: true,
+          deviceLockedViolation: true,
+          violationType: 'DEVICE_BOUND_TO_OTHER_USER',
+          ownerCompanyCode: deviceOwner.companyCode,
+          ownerRepCode: deviceOwner.repCode,
+          ownerName,
+          attemptedName,
+          detailMsg,
+          error: `Bu cihaz "${ownerName} (${deviceOwner.repCode})" plasiyer hesabına kilitlenmiştir. Kilitlenen cihazdan başka bir hesapla veya başka bir cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına bildirilmiştir.`,
+        };
+      }
+    }
+
+    // KURAL 2: Bu firmada cihaz kilidi aktifse ve plasiyer daha önce başka bir cihaza kilitlendiyse, başka cihazdan giremez!
+    if (targetLockEnabled) {
+      const acc = store.accounts.find(
+        (a) => a.companyCode === cCode && a.repCode === rCode
+      );
+      if (acc && acc.accountRole !== 'manager' && acc.boundDeviceId) {
+        if (!cleanDeviceId || acc.boundDeviceId !== cleanDeviceId) {
+          const accName =
+            [acc.firstName, acc.lastName].filter(Boolean).join(' ').trim() || acc.repCode;
+          const lockedLabel = acc.boundDeviceLabel || 'Kayıtlı Cihaz';
+          const detailMsg = `Plasiyer farklı bir cihazdan giriş yapmak istedi ve engellendi! Kayıtlı kilitli cihazı: "${lockedLabel}" • Giriş denenen cihaz: "${resolvedDevice}".`;
+
+          await this.recordLoginLog({
+            companyCode: cCode,
+            repCode: acc.repCode,
+            firstName: acc.firstName,
+            lastName: acc.lastName,
+            fullName: accName,
+            accountRole: 'plasiyer',
+            userAgent,
+            deviceLabel: resolvedDevice,
+            deviceId: cleanDeviceId || undefined,
+            status: 'blocked',
+            eventType: 'device_violation',
+            violationType: 'USER_BOUND_TO_OTHER_DEVICE',
+            violationDetail: detailMsg,
+          }).catch(() => {});
+
+          return {
+            blocked: true,
+            deviceLockedViolation: true,
+            violationType: 'USER_BOUND_TO_OTHER_DEVICE',
+            ownerCompanyCode: cCode,
+            ownerRepCode: acc.repCode,
+            ownerName: accName,
+            detailMsg,
+            error: `Hesabınız ilk giriş yaptığınız cihaza (${lockedLabel}) kilitlenmiştir. Başka bir cihazla / cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına bildirilmiştir.`,
+          };
+        }
+      }
+    }
+
+    return { blocked: false };
+  },
+
+  async verifyAndBindPlasiyerDevice({
+    companyCode,
+    repCode,
+    verifiedAccount,
+    deviceId,
+    deviceLabel,
+    userAgent,
+  }) {
+    const cCode = String(companyCode || verifiedAccount?.companyCode || '').trim().toUpperCase();
+    const rCode = String(repCode || verifiedAccount?.repCode || '').trim().toUpperCase();
+    const cleanDeviceId = String(deviceId || '').trim();
+    const resolvedDevice = detectLoginDeviceLabel(userAgent, deviceLabel);
+
+    if (!cCode || cCode === ADMIN_COMPANY_CODE || !rCode) {
+      return { blocked: false, account: verifiedAccount, newlyBound: false };
+    }
+
+    return runSerialized(async () => {
+      const store = await readRawStore();
+      const targetProfile = store.profiles.find((p) => p.code === cCode);
+      const lockEnabled = isCompanyDeviceLockEnabled(cCode, targetProfile);
+
+      // 1) Kilitli cihazdan başka hesap kontrolü (atomik tekrar kontrol)
+      if (cleanDeviceId) {
+        const deviceOwner = store.accounts.find((a) => {
+          if (!a || a.accountRole === 'manager' || !a.boundDeviceId) return false;
+          if (a.boundDeviceId !== cleanDeviceId) return false;
+          const ownerProf = store.profiles.find((p) => p.code === a.companyCode);
+          if (!isCompanyDeviceLockEnabled(a.companyCode, ownerProf)) return false;
+          return !(a.companyCode === cCode && a.repCode === rCode);
+        });
+        if (deviceOwner) {
+          const ownerName =
+            [deviceOwner.firstName, deviceOwner.lastName].filter(Boolean).join(' ').trim() ||
+            deviceOwner.repCode;
+          return {
+            blocked: true,
+            deviceLockedViolation: true,
+            violationType: 'DEVICE_BOUND_TO_OTHER_USER',
+            error: `Bu cihaz "${ownerName} (${deviceOwner.repCode})" plasiyer hesabına kilitlenmiştir. Kilitlenen cihazdan başka bir hesapla veya başka bir cihazdan giriş yapamazsınız.`,
+          };
+        }
+      }
+
+      const idx = store.accounts.findIndex(
+        (a) => a.companyCode === cCode && a.repCode === rCode
+      );
+      const existingAcc = idx >= 0 ? store.accounts[idx] : verifiedAccount;
+      const role = existingAcc?.accountRole === 'manager' ? 'manager' : 'plasiyer';
+
+      if (!lockEnabled || role === 'manager') {
+        return { blocked: false, account: existingAcc || verifiedAccount, newlyBound: false };
+      }
+
+      if (!cleanDeviceId) {
+        return {
+          blocked: true,
+          deviceLockedViolation: true,
+          violationType: 'USER_BOUND_TO_OTHER_DEVICE',
+          error: 'Cihaz kimliği doğrulanamadı. Başka bir cihazla / cihazdan giriş yapamazsınız.',
+        };
+      }
+
+      // 2) Hesap zaten farklı bir cihaza kilitliyse engelle
+      if (existingAcc?.boundDeviceId && existingAcc.boundDeviceId !== cleanDeviceId) {
+        const lockedLabel = existingAcc.boundDeviceLabel || 'Kayıtlı Cihaz';
+        return {
+          blocked: true,
+          deviceLockedViolation: true,
+          violationType: 'USER_BOUND_TO_OTHER_DEVICE',
+          error: `Hesabınız ilk giriş yaptığınız cihaza (${lockedLabel}) kilitlenmiştir. Başka bir cihazla / cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına bildirilmiştir.`,
+        };
+      }
+
+      // 3) Plasiyer İLK KEZ giriş yapıyorsa bu cihaza kilitle!
+      if (!existingAcc?.boundDeviceId) {
+        const nowIso = new Date().toISOString();
+        const updatedAcc = normalizeAccount({
+          ...(existingAcc || verifiedAccount),
+          companyCode: cCode,
+          repCode: rCode,
+          boundDeviceId: cleanDeviceId,
+          boundDeviceLabel: resolvedDevice,
+          boundAt: nowIso,
+          updatedAt: nowIso,
+        });
+        if (idx >= 0) {
+          store.accounts[idx] = updatedAcc;
+        } else {
+          store.accounts.push(updatedAcc);
+        }
+        await writeRawStore(store);
+        return { blocked: false, account: updatedAcc, newlyBound: true };
+      }
+
+      return { blocked: false, account: existingAcc, newlyBound: false };
+    });
+  },
+
+  async resetAccountDeviceLock({ companyCode, repCode, resetBy = 'YONETICI' }) {
+    const cCode = String(companyCode || '').trim().toUpperCase();
+    const rCode = String(repCode || '').trim().toUpperCase();
+    if (!cCode || !rCode) {
+      throw new Error('Firma kodu ve plasiyer kodu zorunludur.');
+    }
+
+    const res = await runSerialized(async () => {
+      const store = await readRawStore();
+      const idx = store.accounts.findIndex(
+        (a) => a.companyCode === cCode && a.repCode === rCode
+      );
+      if (idx < 0) {
+        throw new Error('Plasiyer hesabı bulunamadı.');
+      }
+      const prev = store.accounts[idx];
+      const updated = normalizeAccount({
+        ...prev,
+        boundDeviceId: undefined,
+        boundDeviceLabel: undefined,
+        boundAt: undefined,
+        updatedAt: new Date().toISOString(),
+      });
+      store.accounts[idx] = updated;
+      await writeRawStore(store);
+      return {
+        account: updated,
+        prevDeviceLabel: prev.boundDeviceLabel || 'Kayıtlı Cihaz',
+        companyAccounts: store.accounts.filter((a) => a.companyCode === cCode),
+        accounts: store.accounts,
+      };
+    });
+
+    const fullName =
+      [res.account.firstName, res.account.lastName].filter(Boolean).join(' ').trim() ||
+      rCode;
+    await this.recordLoginLog({
+      companyCode: cCode,
+      repCode: rCode,
+      fullName,
+      accountRole: res.account.accountRole || 'plasiyer',
+      deviceLabel: `Yönetici İşlemi (${resetBy})`,
+      status: 'success',
+      eventType: 'device_reset',
+      violationDetail: `Cihaz kilidi yönetici (${resetBy}) tarafından sıfırlandı (Önceki cihaz: ${res.prevDeviceLabel}). İlk girişte yeni cihaza kilitlenecektir.`,
+    }).catch(() => {});
+
+    return res;
   },
 
   async getCompanyLoginLogs(companyCode) {

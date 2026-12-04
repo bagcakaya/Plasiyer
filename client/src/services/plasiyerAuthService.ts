@@ -20,6 +20,104 @@ const AUTH_TOKEN_KEY = 'plasiyer_auth_token';
 const ADMIN_SESSION_CRED_KEY = 'plasiyer_admin_session_cred';
 const PENDING_LOGIN_LOGS_KEY = 'plasiyer_pending_login_logs_v1';
 const LOCAL_LOGIN_LOGS_PREFIX = 'plasiyer_login_logs_cache_';
+const CLIENT_DEVICE_ID_KEY = 'polatlar_device_lock_id_v1';
+const CLIENT_DEVICE_COOKIE = 'polatlar_dev_id';
+const LOCAL_BOUND_OWNER_KEY = 'polatlar_device_bound_owner_v1';
+
+// GUNEYLERLUKS öncesinde kurulmuş muaf firmalar; GUNEYLERLUKS ve sonraki tüm firmalarda 1'e 1 Cihaz Kilidi aktiftir.
+export const LEGACY_DEVICE_UNLOCKED_COMPANIES = new Set<string>([
+  'POLATLARYAZILIM',
+  'GUNEYLERTOPTAN',
+  '01',
+  '02',
+  'POLATLAR',
+]);
+
+export function isCompanyDeviceLockActive(
+  companyCode?: string | null,
+  explicitFlag?: boolean
+): boolean {
+  const cCode = (companyCode || '').trim().toUpperCase();
+  if (!cCode || LEGACY_DEVICE_UNLOCKED_COMPANIES.has(cCode)) return false;
+  if (typeof explicitFlag === 'boolean') return explicitFlag;
+  return true;
+}
+
+function readCookieValue(name: string): string {
+  if (typeof document === 'undefined') return '';
+  const match = document.cookie.match(
+    new RegExp('(?:^|;\\s*)' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '=([^;]*)')
+  );
+  return match ? decodeURIComponent(match[1]) : '';
+}
+
+function writePersistentCookie(name: string, value: string): void {
+  if (typeof document === 'undefined') return;
+  try {
+    document.cookie = `${name}=${encodeURIComponent(value)}; Max-Age=315360000; Path=/; SameSite=Lax`;
+  } catch {
+    // ignore cookie error
+  }
+}
+
+export function getOrCreateClientDeviceId(): string {
+  if (typeof window === 'undefined') return 'server-env';
+  let id = '';
+  try {
+    id = (localStorage.getItem(CLIENT_DEVICE_ID_KEY) || '').trim();
+  } catch {
+    // ignore
+  }
+  if (!id) {
+    id = readCookieValue(CLIENT_DEVICE_COOKIE).trim();
+  }
+  if (!id) {
+    const randHex =
+      typeof crypto !== 'undefined' && crypto.getRandomValues
+        ? Array.from(crypto.getRandomValues(new Uint8Array(12)))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('')
+        : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+    id = `dev-${Date.now().toString(36)}-${randHex}`;
+  }
+  try {
+    localStorage.setItem(CLIENT_DEVICE_ID_KEY, id);
+  } catch {
+    // ignore
+  }
+  writePersistentCookie(CLIENT_DEVICE_COOKIE, id);
+  return id;
+}
+
+interface LocalBoundOwnerInfo {
+  companyCode: string;
+  repCode: string;
+  fullName: string;
+  deviceId: string;
+}
+
+function saveLocalBoundOwner(info: LocalBoundOwnerInfo | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!info) {
+      localStorage.removeItem(LOCAL_BOUND_OWNER_KEY);
+    } else {
+      localStorage.setItem(LOCAL_BOUND_OWNER_KEY, JSON.stringify(info));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function readLocalBoundOwner(): LocalBoundOwnerInfo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LOCAL_BOUND_OWNER_KEY);
+    return raw ? (JSON.parse(raw) as LocalBoundOwnerInfo) : null;
+  } catch {
+    return null;
+  }
+}
 
 function getClientDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Web Tarayıcı';
@@ -355,6 +453,9 @@ export const plasiyerAuthService = {
     erpForbiddenStockGroups?: string[];
     canEditDocs?: boolean;
     canSellOutOfStock?: boolean;
+    boundDeviceId?: string;
+    boundDeviceLabel?: string;
+    boundAt?: string;
     updatedAt?: string;
   }): PlasiyerAccount {
     const companyCode = input.companyCode.trim().toUpperCase();
@@ -418,6 +519,24 @@ export const plasiyerAuthService = {
           : resolvedRole === 'manager'
           ? existing?.canSellOutOfStock ?? true
           : Boolean(existing?.canSellOutOfStock),
+      boundDeviceId:
+        resolvedRole === 'manager'
+          ? undefined
+          : input.boundDeviceId !== undefined
+          ? input.boundDeviceId || undefined
+          : existing?.boundDeviceId,
+      boundDeviceLabel:
+        resolvedRole === 'manager'
+          ? undefined
+          : input.boundDeviceLabel !== undefined
+          ? input.boundDeviceLabel || undefined
+          : existing?.boundDeviceLabel,
+      boundAt:
+        resolvedRole === 'manager'
+          ? undefined
+          : input.boundAt !== undefined
+          ? input.boundAt || undefined
+          : existing?.boundAt,
       updatedAt: input.updatedAt || new Date().toISOString(),
     };
 
@@ -625,6 +744,9 @@ export const plasiyerAuthService = {
             remote.accountRole === 'manager'
               ? remote.canSellOutOfStock ?? prev?.canSellOutOfStock ?? true
               : Boolean(remote.canSellOutOfStock ?? prev?.canSellOutOfStock),
+          boundDeviceId: remote.boundDeviceId || undefined,
+          boundDeviceLabel: remote.boundDeviceLabel || undefined,
+          boundAt: remote.boundAt || undefined,
           updatedAt: remote.updatedAt || new Date().toISOString(),
         });
       }
@@ -632,6 +754,17 @@ export const plasiyerAuthService = {
       const merged = Array.from(map.values());
       if (merged.length > 0) {
         this.saveLocalAccounts(merged);
+        // Eğer bu cihaza bağlı plasiyerin kilidi yönetici tarafından sıfırlandıysa yerel kilit kaydını da temizle
+        const localOwner = readLocalBoundOwner();
+        const myDevId = getOrCreateClientDeviceId();
+        if (localOwner && localOwner.deviceId === myDevId && localOwner.companyCode === targetCompany) {
+          const matchedOwner = merged.find(
+            (a) => a.companyCode === targetCompany && a.repCode === localOwner.repCode
+          );
+          if (matchedOwner && !matchedOwner.boundDeviceId) {
+            saveLocalBoundOwner(null);
+          }
+        }
         return merged;
       }
     } catch {
@@ -1181,12 +1314,15 @@ export const plasiyerAuthService = {
     account?: PlasiyerAccount;
     matchedServerConfig?: ServerConfig | null;
     licenseExpired?: boolean;
+    deviceLockedViolation?: boolean;
     error?: string;
   }> {
     const cCode = params.companyCode.trim().toUpperCase();
     const rawUser = params.repCode.trim();
     const rCode = rawUser.toUpperCase();
     const pwd = params.password;
+    const clientDeviceId = getOrCreateClientDeviceId();
+    const clientDeviceLabel = getClientDeviceLabel();
 
     if (!cCode) {
       return { success: false, error: 'Lütfen Firma Kodunu giriniz.' };
@@ -1273,12 +1409,22 @@ export const plasiyerAuthService = {
             repCode: rCode,
             password: pwd,
             skipLoginLog: Boolean(params.skipLoginLog),
-            deviceLabel: getClientDeviceLabel(),
+            deviceId: clientDeviceId,
+            deviceLabel: clientDeviceLabel,
           }),
         });
 
         if (cloudRes.ok) {
           const cloudData = await cloudRes.json();
+          if (cloudData?.deviceLockedViolation) {
+            return {
+              success: false,
+              deviceLockedViolation: true,
+              error:
+                cloudData.error ||
+                'Başka bir cihazla / cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına bildirilmiştir.',
+            };
+          }
           if (cloudData?.licenseExpired) {
             if (cloudData.licenseExpireDate) {
               this.syncLocalLicenseExpireDate(cCode, cloudData.licenseExpireDate);
@@ -1339,8 +1485,27 @@ export const plasiyerAuthService = {
                 cloudData.account.accountRole === 'manager'
                   ? cloudData.account.canSellOutOfStock ?? true
                   : Boolean(cloudData.account.canSellOutOfStock),
+              boundDeviceId: cloudData.account.boundDeviceId,
+              boundDeviceLabel: cloudData.account.boundDeviceLabel,
+              boundAt: cloudData.account.boundAt,
               updatedAt: cloudData.account.updatedAt,
             });
+
+            if (
+              syncedAcc.accountRole !== 'manager' &&
+              syncedAcc.boundDeviceId === clientDeviceId &&
+              isCompanyDeviceLockActive(syncedAcc.companyCode, remoteCfg?.deviceLockEnabled)
+            ) {
+              saveLocalBoundOwner({
+                companyCode: syncedAcc.companyCode,
+                repCode: syncedAcc.repCode,
+                fullName: formatFullName(syncedAcc.firstName, syncedAcc.lastName) || syncedAcc.repCode,
+                deviceId: clientDeviceId,
+              });
+            }
+
+            // Varsa daha önce çevrimdışı oluşmuş bekleyen log/ihlal kayıtlarını arka planda gönder
+            this.flushPendingLoginLogs(syncedAcc.companyCode).catch(() => {});
 
             return {
               success: true,
@@ -1395,11 +1560,21 @@ export const plasiyerAuthService = {
             repCode: rCode,
             password: pwd,
             skipLoginLog: Boolean(params.skipLoginLog),
-            deviceLabel: getClientDeviceLabel(),
+            deviceId: clientDeviceId,
+            deviceLabel: clientDeviceLabel,
           }),
         });
         if (res.ok) {
           const data = await res.json();
+          if (data?.deviceLockedViolation) {
+            return {
+              success: false,
+              deviceLockedViolation: true,
+              error:
+                data.error ||
+                'Başka bir cihazla / cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına bildirilmiştir.',
+            };
+          }
           if (data?.licenseExpired) {
             if (data.licenseExpireDate) {
               this.syncLocalLicenseExpireDate(cCode, data.licenseExpireDate);
@@ -1437,7 +1612,22 @@ export const plasiyerAuthService = {
                 data.account.accountRole === 'manager'
                   ? data.account.canSellOutOfStock ?? true
                   : Boolean(data.account.canSellOutOfStock),
+              boundDeviceId: data.account.boundDeviceId,
+              boundDeviceLabel: data.account.boundDeviceLabel,
+              boundAt: data.account.boundAt,
             });
+            if (
+              syncedAcc.accountRole !== 'manager' &&
+              syncedAcc.boundDeviceId === clientDeviceId &&
+              isCompanyDeviceLockActive(syncedAcc.companyCode, matchedServerConfig?.deviceLockEnabled)
+            ) {
+              saveLocalBoundOwner({
+                companyCode: syncedAcc.companyCode,
+                repCode: syncedAcc.repCode,
+                fullName: formatFullName(syncedAcc.firstName, syncedAcc.lastName) || syncedAcc.repCode,
+                deviceId: clientDeviceId,
+              });
+            }
             return {
               success: true,
               account: syncedAcc,
@@ -1466,7 +1656,29 @@ export const plasiyerAuthService = {
       }
     }
 
-    // 3. Yerel plasiyer hesaplarından doğrula (Çevrimdışı çalışma desteği)
+    // 3. Yerel plasiyer hesaplarından doğrula (Çevrimdışı çalışma desteği + Çevrimdışı Cihaz Kilidi Koruması)
+    const localOwner = readLocalBoundOwner();
+    if (
+      localOwner &&
+      localOwner.deviceId === clientDeviceId &&
+      isCompanyDeviceLockActive(localOwner.companyCode) &&
+      !(localOwner.companyCode === cCode && localOwner.repCode === rCode)
+    ) {
+      const detail = `Kilitli cihazdan başka bir hesapla çevrimdışı giriş denemesi engellendi! Bu cihaz "${localOwner.fullName} (${localOwner.repCode})" plasiyerine kilitlidir; denenen hesap: "${rCode}".`;
+      this.queueOfflineViolationLog({
+        companyCode: localOwner.companyCode,
+        repCode: rCode,
+        fullName: rCode,
+        violationType: 'DEVICE_BOUND_TO_OTHER_USER',
+        violationDetail: detail,
+      });
+      return {
+        success: false,
+        deviceLockedViolation: true,
+        error: `Bu cihaz "${localOwner.fullName} (${localOwner.repCode})" plasiyer hesabına kilitlenmiştir. Kilitlenen cihazdan başka bir hesapla veya başka bir cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına kaydedilmiştir.`,
+      };
+    }
+
     const accounts = this.getLocalAccounts();
     const companyAccounts = accounts.filter((a) => a.companyCode.toUpperCase() === cCode);
     if (companyAccounts.length === 0) {
@@ -1482,6 +1694,35 @@ export const plasiyerAuthService = {
         success: false,
         error: `"${cCode}" firmasında "${rCode}" kullanıcı/plasiyer kodu bulunamadı.`,
       };
+    }
+
+    if (
+      repAccount.accountRole !== 'manager' &&
+      isCompanyDeviceLockActive(cCode, matchedServerConfig?.deviceLockEnabled)
+    ) {
+      if (repAccount.boundDeviceId && repAccount.boundDeviceId !== clientDeviceId) {
+        const fullName = formatFullName(repAccount.firstName, repAccount.lastName) || repAccount.repCode;
+        const lockedLabel = repAccount.boundDeviceLabel || 'Kayıtlı Cihaz';
+        this.queueOfflineViolationLog({
+          companyCode: cCode,
+          repCode: repAccount.repCode,
+          fullName,
+          violationType: 'USER_BOUND_TO_OTHER_DEVICE',
+          violationDetail: `Plasiyer çevrimdışı modda farklı bir cihazdan giriş yapmak istedi ve engellendi! (Kayıtlı Cihaz: ${lockedLabel})`,
+        });
+        return {
+          success: false,
+          deviceLockedViolation: true,
+          error: `Hesabınız ilk giriş yaptığınız cihaza (${lockedLabel}) kilitlenmiştir. Başka bir cihazla / cihazdan giriş yapamazsınız. Giriş denemeniz yönetici loglarına kaydedilmiştir.`,
+        };
+      }
+      if (!repAccount.boundDeviceId) {
+        return {
+          success: false,
+          deviceLockedViolation: true,
+          error: 'İlk girişte cihaz eşleştirmesi ve cihaz kilidi yapılabilmesi için lütfen internet bağlantınızı açınız.',
+        };
+      }
     }
 
     if (repAccount.password !== pwd) {
@@ -1741,6 +1982,110 @@ export const plasiyerAuthService = {
     }
   },
 
+  queueOfflineViolationLog(params: {
+    companyCode: string;
+    repCode: string;
+    fullName: string;
+    violationType: 'USER_BOUND_TO_OTHER_DEVICE' | 'DEVICE_BOUND_TO_OTHER_USER';
+    violationDetail: string;
+  }): void {
+    if (typeof window === 'undefined') return;
+    const cCode = (params.companyCode || '').trim().toUpperCase();
+    const rCode = (params.repCode || '').trim().toUpperCase();
+    if (!cCode || !rCode || cCode === ADMIN_COMPANY_CODE) return;
+
+    const parts = formatLocalLogParts(new Date().toISOString());
+    const entry: PlasiyerLoginLogEntry = {
+      id: `viol-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      companyCode: cCode,
+      repCode: rCode,
+      fullName: params.fullName || rCode,
+      accountRole: 'plasiyer',
+      loggedAt: parts.iso,
+      isoDate: parts.isoDate,
+      dateTR: parts.dateTR,
+      timeTR: parts.timeTR,
+      deviceLabel: getClientDeviceLabel(),
+      deviceId: getOrCreateClientDeviceId(),
+      status: 'blocked',
+      eventType: 'device_violation',
+      violationType: params.violationType,
+      violationDetail: params.violationDetail,
+    };
+
+    try {
+      const pendingRaw = localStorage.getItem(PENDING_LOGIN_LOGS_KEY);
+      const pending: PlasiyerLoginLogEntry[] = pendingRaw ? JSON.parse(pendingRaw) : [];
+      pending.unshift(entry);
+      localStorage.setItem(PENDING_LOGIN_LOGS_KEY, JSON.stringify(pending.slice(0, 500)));
+    } catch {
+      // ignore
+    }
+
+    try {
+      const cacheKey = `${LOCAL_LOGIN_LOGS_PREFIX}${cCode}`;
+      const cacheRaw = localStorage.getItem(cacheKey);
+      const cached: PlasiyerLoginLogEntry[] = cacheRaw ? JSON.parse(cacheRaw) : [];
+      localStorage.setItem(cacheKey, JSON.stringify([entry, ...cached].slice(0, 1000)));
+    } catch {
+      // ignore
+    }
+  },
+
+  async resetDeviceLock(
+    companyCode: string,
+    repCode: string
+  ): Promise<{ success: boolean; error?: string }> {
+    const cleanComp = (companyCode || '').trim().toUpperCase();
+    const cleanRep = (repCode || '').trim().toUpperCase();
+    if (!cleanComp || !cleanRep) {
+      return { success: false, error: 'Firma kodu ve plasiyer kodu zorunludur.' };
+    }
+    try {
+      const res = await this.fetchRegistryApi('/reset-device-lock', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...this.buildRegistryAuthHeaders(cleanComp),
+        },
+        body: JSON.stringify({
+          companyCode: cleanComp,
+          repCode: cleanRep,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          success: false,
+          error: data?.error || 'Cihaz kilidi sıfırlanamadı.',
+        };
+      }
+      const current = this.getLocalAccounts();
+      const updated = current.map((a) =>
+        a.companyCode.toUpperCase() === cleanComp && a.repCode.toUpperCase() === cleanRep
+          ? {
+              ...a,
+              boundDeviceId: undefined,
+              boundDeviceLabel: undefined,
+              boundAt: undefined,
+              updatedAt: new Date().toISOString(),
+            }
+          : a
+      );
+      this.saveLocalAccounts(updated);
+      const localOwner = readLocalBoundOwner();
+      if (localOwner && localOwner.companyCode === cleanComp && localOwner.repCode === cleanRep) {
+        saveLocalBoundOwner(null);
+      }
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: 'Cihaz kilidi sıfırlanırken sunucuya ulaşılamadı. Lütfen internet bağlantınızı kontrol ediniz.',
+      };
+    }
+  },
+
   async flushPendingLoginLogs(companyCode?: string): Promise<void> {
     if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       return;
@@ -1795,13 +2140,14 @@ export const plasiyerAuthService = {
     const seqMap = new Map<string, number>();
     const countByRep = new Map<string, number>();
     for (const item of asc) {
+      if (item.status === 'blocked') continue;
       const next = (countByRep.get(item.repCode) || 0) + 1;
       countByRep.set(item.repCode, next);
       seqMap.set(item.id, next);
     }
     const enriched = sorted.map((it) => ({
       ...it,
-      loginSequence: seqMap.get(it.id) || 1,
+      loginSequence: it.status === 'blocked' ? undefined : seqMap.get(it.id) || 1,
     }));
 
     const sumMap = new Map<string, PlasiyerLoginRepSummary>();
@@ -1814,6 +2160,7 @@ export const plasiyerAuthService = {
           accountRole: item.accountRole,
           totalLogins: 0,
           todayLogins: 0,
+          blockedAttempts: 0,
           lastLoginAt: item.loggedAt,
           lastDateTR: item.dateTR,
           lastTimeTR: item.timeTR,
@@ -1822,8 +2169,12 @@ export const plasiyerAuthService = {
         };
         sumMap.set(item.repCode, s);
       }
-      s.totalLogins += 1;
-      if (item.isoDate === todayIso) s.todayLogins += 1;
+      if (item.status === 'blocked') {
+        s.blockedAttempts = (s.blockedAttempts || 0) + 1;
+      } else {
+        s.totalLogins += 1;
+        if (item.isoDate === todayIso) s.todayLogins += 1;
+      }
       if (item.loggedAt > s.lastLoginAt) {
         s.lastLoginAt = item.loggedAt;
         s.lastDateTR = item.dateTR;
@@ -1843,11 +2194,15 @@ export const plasiyerAuthService = {
           : -1
     );
 
+    const successOnly = enriched.filter((e) => e.status !== 'blocked');
+    const blockedOnly = enriched.filter((e) => e.status === 'blocked');
+
     return {
       success: true,
       companyCode,
-      totalCount: enriched.length,
-      todayCount: enriched.filter((e) => e.isoDate === todayIso).length,
+      totalCount: successOnly.length,
+      todayCount: successOnly.filter((e) => e.isoDate === todayIso).length,
+      blockedCount: blockedOnly.length,
       entries: enriched,
       summary,
     };
@@ -1894,6 +2249,7 @@ export const plasiyerAuthService = {
             companyCode: cleanCompany,
             totalCount: Number(data.totalCount ?? entries.length),
             todayCount: Number(data.todayCount ?? 0),
+            blockedCount: Number(data.blockedCount ?? 0),
             entries,
             summary: Array.isArray(data.summary) ? data.summary : [],
           };
@@ -1993,6 +2349,7 @@ export const plasiyerAuthService = {
             companyCode: cleanCompany,
             totalCount: Number(data.totalCount ?? entries.length),
             todayCount: Number(data.todayCount ?? 0),
+            blockedCount: Number(data.blockedCount ?? 0),
             entries,
             summary: Array.isArray(data.summary) ? data.summary : [],
           };

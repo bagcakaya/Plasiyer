@@ -47,6 +47,7 @@ export const LoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [isLicenseExpiredError, setIsLicenseExpiredError] = useState(false);
+  const [isDeviceLockError, setIsDeviceLockError] = useState(false);
   const [infoMessage, setInfoMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
@@ -82,6 +83,7 @@ export const LoginPage: React.FC = () => {
     e.preventDefault();
     setError('');
     setIsLicenseExpiredError(false);
+    setIsDeviceLockError(false);
     setInfoMessage('');
 
     const trimmedCompany = companyCode.trim().toUpperCase();
@@ -115,6 +117,12 @@ export const LoginPage: React.FC = () => {
         if (authResult.licenseExpired || authResult.error === LICENSE_EXPIRED_MESSAGE) {
           setIsLicenseExpiredError(true);
           setError(LICENSE_EXPIRED_MESSAGE);
+        } else if (authResult.deviceLockedViolation) {
+          setIsDeviceLockError(true);
+          setError(
+            authResult.error ||
+              'Başka bir cihazla / cihazdan giriş yapamazsınız. Bu giriş denemesi yönetici loglarına bildirilmiştir.'
+          );
         } else {
           setError(authResult.error || 'Firma Kodu, Kullanıcı Kodu veya Şifre hatalı.');
         }
@@ -259,23 +267,36 @@ export const LoginPage: React.FC = () => {
             </div>
           )}
 
-          {/* Hata / Lisans İkaz Mesajı */}
+          {/* Hata / Cihaz Kilidi / Lisans İkaz Mesajı */}
           {error && (
             <div
               className={`mb-4 p-3.5 rounded-2xl border text-xs flex items-start gap-2.5 animate-in fade-in ${
-                isLicenseExpiredError
-                  ? 'bg-rose-600/15 dark:bg-rose-950/80 border-rose-500/60 dark:border-rose-500/50 text-rose-800 dark:text-rose-200 ring-1 ring-rose-500/30 shadow-md shadow-rose-600/10'
+                isLicenseExpiredError || isDeviceLockError
+                  ? 'bg-rose-600/15 dark:bg-rose-950/85 border-rose-500/70 dark:border-rose-500/60 text-rose-900 dark:text-rose-100 ring-1 ring-rose-500/40 shadow-lg shadow-rose-600/15'
                   : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300'
               }`}
             >
-              {isLicenseExpiredError ? (
+              {isLicenseExpiredError || isDeviceLockError ? (
                 <ShieldAlert className="w-5 h-5 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
               ) : (
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-500 mt-0.5" />
               )}
-              <span className={isLicenseExpiredError ? 'font-extrabold leading-relaxed' : ''}>
-                {error}
-              </span>
+              <div className="min-w-0 flex-1 space-y-1">
+                {isDeviceLockError && (
+                  <div className="font-black uppercase tracking-wide text-[11px] text-rose-700 dark:text-rose-300">
+                    Cihaz Kilidi Güvenlik Uyarısı
+                  </div>
+                )}
+                <span
+                  className={
+                    isLicenseExpiredError || isDeviceLockError
+                      ? 'font-extrabold leading-relaxed block'
+                      : 'block'
+                  }
+                >
+                  {error}
+                </span>
+              </div>
             </div>
           )}
 

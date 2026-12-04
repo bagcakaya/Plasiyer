@@ -193,6 +193,10 @@ export interface PlasiyerAccount {
   canEditDocs?: boolean;
   // Yöneticinin yetki verdiği plasiyer Stokta Bulunmayan (Tükendi) ürünleri satabilir (Yönetici için varsayılan true, Plasiyer için varsayılan false)
   canSellOutOfStock?: boolean;
+  // 1'e 1 Cihaz Kilidi (GUNEYLERLUKS ve sonraki firmalarda ilk giriş yapılan cihaz)
+  boundDeviceId?: string;
+  boundDeviceLabel?: string;
+  boundAt?: string;
   updatedAt?: string;
 }
 
@@ -241,6 +245,7 @@ export interface ServerConfig {
   sqlUser?: string; // SQL KULLANICI ADI (Opsiyonel / SQL Auth)
   sqlPassword?: string; // SQL KULLANICI ŞİFRESİ (Opsiyonel)
   licenseExpireDate?: string; // LİSANS BİTİŞ TARİHİ (örn: 2027-12-31)
+  deviceLockEnabled?: boolean; // Plasiyer 1'e 1 Cihaz Kilidi aktif mi?
   bridgePort?: string; // Node.js API Köprü Portu (Varsayılan: 4000)
 }
 
@@ -521,6 +526,7 @@ export interface CompanyProfile {
   sqlUser?: string;
   sqlPassword?: string;
   licenseExpireDate?: string;
+  deviceLockEnabled?: boolean;
   updatedAt?: string;
 }
 
@@ -909,7 +915,10 @@ export interface QuoteRecord {
   updatedAt: string;
 }
 
-// YÖNETİCİ AYARLARI: PLASİYER GİRİŞ LOGLARI
+// YÖNETİCİ AYARLARI: PLASİYER GİRİŞ LOGLARI & CİHAZ KİLİDİ DENETİMİ
+export type LoginLogStatus = 'success' | 'blocked';
+export type LoginLogEventType = 'login' | 'device_bound' | 'device_violation' | 'device_reset';
+
 export interface PlasiyerLoginLogEntry {
   id: string;
   companyCode: string;
@@ -921,7 +930,12 @@ export interface PlasiyerLoginLogEntry {
   dateTR: string; // DD.MM.YYYY
   timeTR: string; // HH:mm:ss
   deviceLabel?: string;
+  deviceId?: string;
   loginSequence?: number;
+  status?: LoginLogStatus;
+  eventType?: LoginLogEventType;
+  violationType?: 'USER_BOUND_TO_OTHER_DEVICE' | 'DEVICE_BOUND_TO_OTHER_USER';
+  violationDetail?: string;
 }
 
 export interface PlasiyerLoginRepSummary {
@@ -930,6 +944,7 @@ export interface PlasiyerLoginRepSummary {
   accountRole: FirmAccountRole;
   totalLogins: number;
   todayLogins: number;
+  blockedAttempts?: number;
   lastLoginAt: string;
   lastDateTR: string;
   lastTimeTR: string;
@@ -942,6 +957,7 @@ export interface CompanyLoginLogsResponse {
   companyCode: string;
   totalCount: number;
   todayCount: number;
+  blockedCount?: number;
   entries: PlasiyerLoginLogEntry[];
   summary: PlasiyerLoginRepSummary[];
   error?: string;
