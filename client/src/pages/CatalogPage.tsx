@@ -830,12 +830,16 @@ export const CatalogPage: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* Özel İskonto Rozeti */}
+                  {/* Özel İskonto / Anlaşmalı Fiyat Rozeti */}
                   {priceInfo.hasSpecialPrice && (
                     <div className="absolute bottom-2 left-2">
                       <span className="flex items-center gap-0.5 text-[9px] font-extrabold text-white bg-emerald-600/95 shadow-sm px-1.5 py-0.5 rounded-md backdrop-blur-xs">
                         <TrendingDown className="w-2.5 h-2.5" />
-                        %{priceInfo.discountPercent} İndirim
+                        <span>
+                          {priceInfo.isAgreedPrice
+                            ? `Anlaşmalı${priceInfo.discountPercent > 0 ? ` • %${priceInfo.discountPercent}` : ''}`
+                            : `%${priceInfo.discountPercent} İndirim`}
+                        </span>
                       </span>
                     </div>
                   )}
@@ -1139,11 +1143,15 @@ export const CatalogPage: React.FC = () => {
                         );
                       })()}
 
-                      {/* Size Özel Fiyat İndirim Rozeti */}
+                      {/* Size Özel / Anlaşmalı Fiyat İndirim Rozeti */}
                       {priceInfo.hasSpecialPrice && (
                         <span className="flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800/50 px-1.5 py-0.5 rounded-full">
                           <TrendingDown className="w-2.5 h-2.5" />
-                          <span>%{priceInfo.discountPercent} Avantajlı</span>
+                          <span>
+                            {priceInfo.isAgreedPrice
+                              ? `Anlaşmalı Fiyat${priceInfo.discountPercent > 0 ? ` (-%${priceInfo.discountPercent})` : ''}`
+                              : `%${priceInfo.discountPercent} Avantajlı`}
+                          </span>
                         </span>
                       )}
                     </div>

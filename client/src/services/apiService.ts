@@ -1,4 +1,4 @@
-import type { Customer, Product, Order, CollectionRecord, ServerConfig, CustomerStatement, CustomerHistoryResponse, CustomerHistoryItem, CustomerHistoryFinancial, ReturnRecord, CompanyIssuerInfo, PlasiyerAccount, ErpLocation, ErpLocationType, ErpPosCard, VanStockItem, ErpRouteDefinition } from '../types';
+import type { Customer, Product, Order, CollectionRecord, ServerConfig, CustomerStatement, CustomerHistoryResponse, CustomerHistoryItem, CustomerHistoryFinancial, ReturnRecord, CompanyIssuerInfo, PlasiyerAccount, ErpLocation, ErpLocationType, ErpPosCard, VanStockItem, ErpRouteDefinition, CustomerAgreementItem } from '../types';
 import { db, initialCustomers, initialProducts } from '../db';
 
 export const DEFAULT_ERP_POS_CARDS: ErpPosCard[] = [
@@ -600,6 +600,84 @@ export const apiService = {
     } catch (err: any) {
       clearTimeout(timeoutId);
       throw handleFetchError(err);
+    }
+  },
+
+  // ERP12'den Cari Satış Fiyat Anlaşmalarını Çek (Cari -> Cari Anlaşma Listesi -> Satış Fiyat Anlaşmaları)
+  getCachedCustomerAgreements(config?: ServerConfig): CustomerAgreementItem[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const companyCode = getEffectiveCompanyCode(config);
+      const raw = localStorage.getItem(`plasiyer_customer_agreements_${companyCode}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  },
+
+  saveCachedCustomerAgreements(
+    config: ServerConfig | undefined,
+    agreements: CustomerAgreementItem[]
+  ): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const companyCode = getEffectiveCompanyCode(config);
+      localStorage.setItem(
+        `plasiyer_customer_agreements_${companyCode}`,
+        JSON.stringify(agreements)
+      );
+      window.dispatchEvent(new CustomEvent('plasiyer-customer-agreements-updated'));
+    } catch {
+      // ignore storage quota errors
+    }
+  },
+
+  async fetchCustomerAgreements(
+    config: ServerConfig,
+    forceRefresh = false
+  ): Promise<CustomerAgreementItem[]> {
+    if (isDemoMode(config)) {
+      return [];
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const companyCode = getEffectiveCompanyCode(config);
+    const querySuffix = `/customer-agreements?company=${encodeURIComponent(companyCode)}${
+      forceRefresh ? '&refresh=1' : ''
+    }`;
+    const reqHeaders = { ...buildSqlHeaders(config) };
+    const fetchOpts: RequestInit = {
+      headers: reqHeaders,
+      signal: controller.signal,
+      ...(forceRefresh ? { cache: 'no-store' } : {}),
+    };
+
+    try {
+      const baseUrl = await resolveApiBaseUrlAsync(config);
+      let response = await fetch(`${baseUrl}${querySuffix}`, fetchOpts).catch(() => null);
+
+      if ((!response || !response.ok) && baseUrl !== '/api') {
+        response = await fetch(`/api${querySuffix}`, fetchOpts).catch(() => null);
+      }
+
+      clearTimeout(timeoutId);
+      if (!response || !response.ok) {
+        return this.getCachedCustomerAgreements(config);
+      }
+      const data = await response.json();
+      const agreements: CustomerAgreementItem[] = Array.isArray(data?.agreements)
+        ? data.agreements
+        : Array.isArray(data)
+        ? data
+        : [];
+      this.saveCachedCustomerAgreements(config, agreements);
+      return agreements;
+    } catch {
+      clearTimeout(timeoutId);
+      return this.getCachedCustomerAgreements(config);
     }
   },
 

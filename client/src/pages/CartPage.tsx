@@ -30,7 +30,8 @@ import {
   UserX,
   Receipt,
   FileCheck,
-  FileSignature
+  FileSignature,
+  Handshake
 } from 'lucide-react';
 
 const formatCurrency = (val: number) => {
@@ -125,14 +126,58 @@ const CartItemRow: React.FC<CartItemRowProps> = ({
               Sipariş Tarihi: {formattedDate}
             </div>
 
-            {/* BİRİM FİYATI (Sabit / Düzenlenemez Metin) */}
+            {/* BİRİM FİYATI & ANLAŞMALI FİYAT GÖSTERİMİ */}
             <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-1">
-              <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
-                Birim Fiyatı: <strong className="font-extrabold text-slate-900 dark:text-white">{formatCurrency(item.unitPrice)}</strong>
-              </span>
+              {item.isAgreedPrice ? (
+                <>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold">
+                    <Handshake className="w-3 h-3 shrink-0" />
+                    <span>
+                      Anlaşmalı Fiyat
+                      {item.discountPercent > 0
+                        ? ` (-%${item.discountFormula || Number(item.discountPercent.toFixed(2))})`
+                        : ''}
+                    </span>
+                  </span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+                    Birim:{' '}
+                    {item.netPrice < item.unitPrice && (
+                      <span className="line-through text-slate-400 dark:text-slate-500 mr-1.5 font-normal">
+                        {formatCurrency(item.unitPrice)}
+                      </span>
+                    )}
+                    <strong className="font-extrabold text-emerald-600 dark:text-emerald-400">
+                      {formatCurrency(item.netPrice)}
+                    </strong>
+                  </span>
+                </>
+              ) : item.discountPercent > 0 && item.netPrice < item.unitPrice ? (
+                <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+                  Birim Fiyatı:{' '}
+                  <span className="line-through text-slate-400 dark:text-slate-500 mr-1.5 font-normal">
+                    {formatCurrency(item.unitPrice)}
+                  </span>
+                  <strong className="font-extrabold text-emerald-600 dark:text-emerald-400">
+                    {formatCurrency(item.netPrice)}
+                  </strong>
+                </span>
+              ) : (
+                <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+                  Birim Fiyatı:{' '}
+                  <strong className="font-extrabold text-slate-900 dark:text-white">
+                    {formatCurrency(item.unitPrice)}
+                  </strong>
+                </span>
+              )}
 
               {/* Telefon ekranında (Görsel-2) satır toplam tutarını burada kalın puntoyla göster */}
-              <span className="sm:hidden text-base font-black text-slate-900 dark:text-white block w-full mt-0.5">
+              <span
+                className={`sm:hidden text-base font-black block w-full mt-0.5 ${
+                  item.isAgreedPrice
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-900 dark:text-white'
+                }`}
+              >
                 {formatCurrency(lineTotal)}
               </span>
             </div>
@@ -210,7 +255,13 @@ const CartItemRow: React.FC<CartItemRowProps> = ({
 
             {/* Web / Tam Ekran Formatında (Görsel-1) Sağ Altta Toplam Fiyat */}
             <div className="hidden sm:block text-right shrink-0">
-              <span className="text-base md:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight">
+              <span
+                className={`text-base md:text-lg font-extrabold tracking-tight ${
+                  item.isAgreedPrice
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-900 dark:text-white'
+                }`}
+              >
                 {formatCurrency(lineTotal)}
               </span>
             </div>
@@ -244,7 +295,10 @@ export const CartPage: React.FC = () => {
     openCampaignsModal,
     saleMode,
     setSaleMode,
-    vanPlate
+    vanPlate,
+    hasApplicableAgreementInCart,
+    isAgreementPricingEnabled,
+    toggleAgreementPricing
   } = useApp();
 
   const [deliveryDate, setDeliveryDate] = useState(() => {
@@ -442,27 +496,56 @@ export const CartPage: React.FC = () => {
             </div>
           </div>
 
-          {userRole === 'plasiyer' && (
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={openCustomerSelectModal}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-indigo-900/70 hover:bg-white dark:hover:bg-indigo-800/80 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/80 text-[11px] font-bold transition active:scale-95 shadow-2xs"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Cari Değiştir</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectCustomer(null)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800/70 text-[11px] font-bold transition active:scale-95"
-                title="Seçili cariyi kaldır"
-              >
-                <UserX className="w-3 h-3" />
-                <span>Kaldır</span>
-              </button>
-            </div>
-          )}
+          <div className="flex items-center justify-end flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              disabled={!hasApplicableAgreementInCart}
+              onClick={toggleAgreementPricing}
+              title={
+                !hasApplicableAgreementInCart
+                  ? 'Seçili carinin sepetteki ürünler için tanımlı bir satış fiyat anlaşması bulunmuyor'
+                  : isAgreementPricingEnabled
+                  ? 'Anlaşmalı fiyatlar aktif (Normal fiyata dönmek için dokunun)'
+                  : 'Anlaşmalı fiyatları uygulamak için dokunun'
+              }
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition shadow-2xs ${
+                !hasApplicableAgreementInCart
+                  ? 'bg-slate-200/70 dark:bg-slate-800/60 text-slate-400 dark:text-slate-500 border border-slate-300/70 dark:border-slate-700/60 cursor-not-allowed opacity-65'
+                  : isAgreementPricingEnabled
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-600 shadow-emerald-500/20 active:scale-95 cursor-pointer'
+                  : 'bg-white/95 dark:bg-emerald-950/60 hover:bg-emerald-50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-400 dark:border-emerald-700 active:scale-95 cursor-pointer'
+              }`}
+            >
+              {hasApplicableAgreementInCart && isAgreementPricingEnabled ? (
+                <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+              ) : (
+                <Handshake className="w-3.5 h-3.5" />
+              )}
+              <span>Anlaşmalı Fiyat</span>
+            </button>
+
+            {userRole === 'plasiyer' && (
+              <>
+                <button
+                  type="button"
+                  onClick={openCustomerSelectModal}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-indigo-900/70 hover:bg-white dark:hover:bg-indigo-800/80 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/80 text-[11px] font-bold transition active:scale-95 shadow-2xs"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Cari Değiştir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectCustomer(null)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800/70 text-[11px] font-bold transition active:scale-95"
+                  title="Seçili cariyi kaldır"
+                >
+                  <UserX className="w-3 h-3" />
+                  <span>Kaldır</span>
+                </button>
+              </>
+            )}
+          </div>
 
           {/* AŞAMA 8: Plasiyer Satış Modu Seçici (Soğuk vs Sıcak) */}
           {userRole === 'plasiyer' && (

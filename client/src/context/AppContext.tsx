@@ -37,7 +37,8 @@ import type {
   CompanyIssuerInfo,
   ErpLocation,
   ErpLocationType,
-  ErpPosCard
+  ErpPosCard,
+  CustomerAgreementItem
 } from '../types';
 import { campaignService } from '../services/campaignService';
 import { vanStockService } from '../services/vanStockService';
@@ -91,8 +92,14 @@ interface AppContextType {
   customerSelectReturnTab: 'cart' | 'catalog' | null;
   clearCustomerSelectReturnTab: () => void;
   
-  // Fiyat Hesaplama
+  // Fiyat Hesaplama & Cari Satış Fiyat Anlaşmaları (CARI_ANLASMA)
   calculateCustomerPrice: (product: Product, customCustomer?: Customer | null) => CustomerPriceInfo;
+  customerAgreements: CustomerAgreementItem[];
+  activeCustomerAgreements: CustomerAgreementItem[];
+  cartAgreedItemsCount: number;
+  hasApplicableAgreementInCart: boolean;
+  isAgreementPricingEnabled: boolean;
+  toggleAgreementPricing: () => void;
   
   // Kategori & Alt Kategori Filtresi (Hepsiburada Tarzı)
   selectedCategory: string;
@@ -1135,6 +1142,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     refreshLocations();
+    apiService
+      .fetchCustomerAgreements(serverConfig)
+      .then((ags) => {
+        setCustomerAgreements(ags);
+      })
+      .catch(() => {});
   }, [
     userRole,
     isOnline,
@@ -1787,34 +1800,287 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return raw > 0 && raw < 100 ? raw : 0;
   };
 
-  const selectCustomer = (customer: Customer | null) => {
-    setSelectedCustomer(customer);
-    const discount = getSafeCustomerDiscount(customer);
-    setRawCart((prev) =>
-      prev.map((item) => {
-        if (item.isGift) return item;
-        const matchedProd = dbProducts.find((p) => p.id === item.productId || p.code === item.productCode);
-        const basePrice = getBasePriceForCustomer(matchedProd, item.originalUnitPrice || item.unitPrice, customer);
-        const vatRate = item.vatRate ?? matchedProd?.vatRate ?? 20;
-        const vatMult = 1 + vatRate / 100;
-        const netPrice = basePrice * (1 - discount / 100);
-        const netInclVat = Number((netPrice * item.quantity).toFixed(2));
-        const netExclVat = netInclVat / vatMult;
-        const vatAmount = Number((netInclVat - netExclVat).toFixed(2));
-        return {
-          ...item,
-          unitPrice: basePrice,
-          discountPercent: discount,
-          netPrice,
-          totalAmount: netInclVat,
-          vatAmount,
-          grandTotal: netInclVat,
-        };
-      })
+  // Cari Satış Fiyat Anlaşmaları (ERP12 CARI_ANLASMA & CARI_ANLASMA_DETAY)
+  const [customerAgreements, setCustomerAgreements] = useState<CustomerAgreementItem[]>(() =>
+    apiService.getCachedCustomerAgreements(serverConfig)
+  );
+  const [isAgreementPricingEnabled, setIsAgreementPricingEnabled] = useState<boolean>(true);
+
+  useEffect(() => {
+    setCustomerAgreements(apiService.getCachedCustomerAgreements(serverConfig));
+  }, [serverConfig.companyCode, serverConfig.sqlDatabase]);
+
+  useEffect(() => {
+    const onAgreementsUpdated = () => {
+      setCustomerAgreements(apiService.getCachedCustomerAgreements(serverConfig));
+    };
+    window.addEventListener('plasiyer-customer-agreements-updated', onAgreementsUpdated);
+    return () => {
+      window.removeEventListener('plasiyer-customer-agreements-updated', onAgreementsUpdated);
+    };
+  }, [serverConfig]);
+
+  const parseCascadingDiscountFormula = (
+    formulaRaw?: string
+  ): { effectivePercent: number; cleanFormula: string } => {
+    const cleaned = String(formulaRaw || '')
+      .trim()
+      .replace(/,/g, '.');
+    if (!cleaned) return { effectivePercent: 0, cleanFormula: '' };
+    const parts = cleaned
+      .split('+')
+      .map((s) => parseFloat(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0 && n < 100);
+    if (parts.length === 0) return { effectivePercent: 0, cleanFormula: '' };
+    let remaining = 1;
+    parts.forEach((p) => {
+      remaining *= 1 - p / 100;
+    });
+    const effectivePercent = Number(((1 - remaining) * 100).toFixed(6));
+    const cleanFormula = parts.map((p) => String(Number(p.toFixed(4)))).join('+');
+    return { effectivePercent, cleanFormula };
+  };
+
+  const getAgreementsForCustomer = (
+    cust: Customer | null | undefined,
+    allAgreements: CustomerAgreementItem[]
+  ): CustomerAgreementItem[] => {
+    if (!cust || !Array.isArray(allAgreements) || allAgreements.length === 0) return [];
+    const custId = (cust.id || '').trim();
+    const custCodeUpper = (cust.code || '').trim().toUpperCase();
+    const custGroupUpper = (cust.groupName || '').trim().toUpperCase();
+
+    const directMatches = allAgreements.filter(
+      (ag) =>
+        !ag.isGroupAgreement &&
+        ((custId && ag.customerId === custId) ||
+          (custCodeUpper && ag.customerCode.trim().toUpperCase() === custCodeUpper))
+    );
+    const groupMatches = custGroupUpper
+      ? allAgreements.filter(
+          (ag) => ag.isGroupAgreement && (ag.groupName || '').trim().toUpperCase() === custGroupUpper
+        )
+      : [];
+
+    // Doğrudan cariye özel anlaşma grup anlaşmasından önceliklidir
+    return [...directMatches, ...groupMatches];
+  };
+
+  const findProductAgreementForCustomer = (
+    cust: Customer | null | undefined,
+    productId: string,
+    productCode: string,
+    allAgreements: CustomerAgreementItem[] = customerAgreements
+  ): CustomerAgreementItem | null => {
+    const applicable = getAgreementsForCustomer(cust, allAgreements);
+    if (applicable.length === 0) return null;
+    const pId = (productId || '').trim();
+    const pCodeUpper = (productCode || '').trim().toUpperCase();
+    return (
+      applicable.find(
+        (ag) =>
+          (pId && ag.productId === pId) ||
+          (pCodeUpper && ag.productCode.trim().toUpperCase() === pCodeUpper)
+      ) || null
     );
   };
 
-  // Müşteriye Özel Fiyat Hesaplama Motoru ("Size Özel 800 ₺" Kurgusu)
+  const resolveLinePricingForCustomer = (
+    matchedProd: Product | undefined,
+    fallbackOriginalPrice: number,
+    productId: string,
+    productCode: string,
+    fallbackVatRate: number,
+    cust: Customer | null | undefined,
+    useAgreements: boolean,
+    allAgreements: CustomerAgreementItem[] = customerAgreements
+  ) => {
+    const basePrice = getBasePriceForCustomer(matchedProd, fallbackOriginalPrice, cust);
+    const custDiscount = getSafeCustomerDiscount(cust);
+    const vatRate = fallbackVatRate ?? matchedProd?.vatRate ?? 20;
+    const vatMult = 1 + vatRate / 100;
+
+    if (cust && useAgreements) {
+      const ag = findProductAgreementForCustomer(cust, productId, productCode, allAgreements);
+      if (ag) {
+        const { effectivePercent, cleanFormula } = parseCascadingDiscountFormula(ag.discountFormula);
+        let agreedInclVat =
+          ag.agreedPriceInclVat > 0
+            ? ag.agreedPriceInclVat
+            : ag.agreedPriceExclVat > 0
+            ? Number((ag.agreedPriceExclVat * vatMult).toFixed(4))
+            : 0;
+        if (agreedInclVat <= 0 && effectivePercent > 0 && basePrice > 0) {
+          agreedInclVat = Number((basePrice * (1 - effectivePercent / 100)).toFixed(4));
+        }
+        const agreedExclVat =
+          ag.agreedPriceExclVat > 0
+            ? ag.agreedPriceExclVat
+            : agreedInclVat > 0
+            ? Number((agreedInclVat / vatMult).toFixed(8))
+            : 0;
+
+        if (agreedInclVat > 0) {
+          if (agreedInclVat < basePrice && basePrice > 0) {
+            const matchesFormula =
+              effectivePercent > 0 &&
+              Math.abs(basePrice * (1 - effectivePercent / 100) - agreedInclVat) < 0.05;
+            const finalDisc = matchesFormula
+              ? effectivePercent
+              : Number((((basePrice - agreedInclVat) / basePrice) * 100).toFixed(6));
+            const finalFormula = matchesFormula
+              ? cleanFormula
+              : String(Number(finalDisc.toFixed(4)));
+            return {
+              unitPrice: basePrice,
+              discountPercent: finalDisc,
+              netPrice: agreedInclVat,
+              isAgreedPrice: true,
+              discountFormula: finalFormula,
+              agreementPriceExclVat: agreedExclVat,
+              agreementDetailId: ag.detailId,
+            };
+          }
+          return {
+            unitPrice: agreedInclVat,
+            discountPercent: 0,
+            netPrice: agreedInclVat,
+            isAgreedPrice: true,
+            discountFormula: '',
+            agreementPriceExclVat: agreedExclVat,
+            agreementDetailId: ag.detailId,
+          };
+        }
+      }
+    }
+
+    const netPrice = basePrice * (1 - custDiscount / 100);
+    return {
+      unitPrice: basePrice,
+      discountPercent: custDiscount,
+      netPrice,
+      isAgreedPrice: false,
+      discountFormula: undefined,
+      agreementPriceExclVat: undefined,
+      agreementDetailId: undefined,
+    };
+  };
+
+  const recalculateCartForCustomer = (
+    targetCustomer: Customer | null,
+    useAgreements: boolean,
+    allAgreements: CustomerAgreementItem[] = customerAgreements
+  ) => {
+    setRawCart((prev) => {
+      if (prev.length === 0) return prev;
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.isGift) return item;
+        const matchedProd = dbProducts.find(
+          (p) => p.id === item.productId || p.code === item.productCode
+        );
+        const vatRate = item.vatRate ?? matchedProd?.vatRate ?? 20;
+        const vatMult = 1 + vatRate / 100;
+        const resolved = resolveLinePricingForCustomer(
+          matchedProd,
+          item.originalUnitPrice || matchedProd?.price1 || item.unitPrice,
+          item.productId,
+          item.productCode,
+          vatRate,
+          targetCustomer,
+          useAgreements,
+          allAgreements
+        );
+        const netInclVat = Number((resolved.netPrice * item.quantity).toFixed(2));
+        const netExclVat = netInclVat / vatMult;
+        const vatAmount = Number((netInclVat - netExclVat).toFixed(2));
+
+        if (
+          item.unitPrice !== resolved.unitPrice ||
+          item.discountPercent !== resolved.discountPercent ||
+          item.netPrice !== resolved.netPrice ||
+          Boolean(item.isAgreedPrice) !== Boolean(resolved.isAgreedPrice) ||
+          item.agreementDetailId !== resolved.agreementDetailId
+        ) {
+          changed = true;
+          return {
+            ...item,
+            unitPrice: resolved.unitPrice,
+            discountPercent: resolved.discountPercent,
+            netPrice: resolved.netPrice,
+            totalAmount: netInclVat,
+            vatAmount,
+            grandTotal: netInclVat,
+            isAgreedPrice: resolved.isAgreedPrice,
+            discountFormula: resolved.discountFormula,
+            agreementPriceExclVat: resolved.agreementPriceExclVat,
+            agreementDetailId: resolved.agreementDetailId,
+          };
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  };
+
+  const activeOrderCustomer = userRole === 'customer' ? currentCustomerUser : selectedCustomer;
+
+  const activeCustomerAgreements = useMemo<CustomerAgreementItem[]>(
+    () => getAgreementsForCustomer(activeOrderCustomer, customerAgreements),
+    [activeOrderCustomer, customerAgreements]
+  );
+
+  const cartAgreedItemsCount = useMemo<number>(() => {
+    if (!activeOrderCustomer || activeCustomerAgreements.length === 0) return 0;
+    return rawCart.filter(
+      (item) =>
+        !item.isGift &&
+        Boolean(
+          findProductAgreementForCustomer(
+            activeOrderCustomer,
+            item.productId,
+            item.productCode,
+            customerAgreements
+          )
+        )
+    ).length;
+  }, [activeOrderCustomer, activeCustomerAgreements, rawCart, customerAgreements]);
+
+  const hasApplicableAgreementInCart = Boolean(
+    activeOrderCustomer && activeCustomerAgreements.length > 0 && cartAgreedItemsCount > 0
+  );
+
+  // Cari anlaşmaları sunucudan güncellendiğinde veya seçili cari değiştiğinde sepetteki anlaşmalı fiyatları otomatik eşitle
+  useEffect(() => {
+    recalculateCartForCustomer(
+      activeOrderCustomer,
+      isAgreementPricingEnabled,
+      customerAgreements
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    customerAgreements,
+    activeOrderCustomer?.id,
+    activeOrderCustomer?.code,
+    isAgreementPricingEnabled,
+    dbProducts.length,
+  ]);
+
+  const toggleAgreementPricing = () => {
+    setIsAgreementPricingEnabled((prev) => {
+      const nextVal = !prev;
+      recalculateCartForCustomer(activeOrderCustomer, nextVal, customerAgreements);
+      return nextVal;
+    });
+  };
+
+  const selectCustomer = (customer: Customer | null) => {
+    setSelectedCustomer(customer);
+    setIsAgreementPricingEnabled(true);
+    recalculateCartForCustomer(customer, true, customerAgreements);
+  };
+
+  // Müşteriye Özel Fiyat Hesaplama Motoru ("Size Özel" & "Anlaşmalı Fiyat" Kurgusu)
   const calculateCustomerPrice = (
     product: Product, 
     customCustomer?: Customer | null
@@ -1832,21 +2098,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    // Fiyat listesine göre taban fiyat
-    let basePrice = standardPrice;
-    if (targetCustomer.priceList === 2 && product.price2 > 0) {
-      basePrice = product.price2;
-    } else if (targetCustomer.priceList === 3 && product.price3 > 0) {
-      basePrice = product.price3;
-    }
+    const useAgreements =
+      customCustomer !== undefined ? true : isAgreementPricingEnabled;
+    const resolved = resolveLinePricingForCustomer(
+      product,
+      standardPrice,
+      product.id,
+      product.code,
+      product.vatRate ?? 20,
+      targetCustomer,
+      useAgreements,
+      customerAgreements
+    );
 
-    // Özel iskonto varsa uygula (%100 gibi geçersiz bedelsiz satır kalıntılarını yoksay)
-    const discount = getSafeCustomerDiscount(targetCustomer);
-    const finalPrice = basePrice * (1 - discount / 100);
-
-    const hasSpecialPrice = finalPrice < standardPrice;
+    const finalPrice = resolved.netPrice;
+    const hasSpecialPrice = finalPrice < standardPrice || Boolean(resolved.isAgreedPrice);
     const savingsAmount = Math.max(0, standardPrice - finalPrice);
-    const totalDiscountPercent = standardPrice > 0 
+    const totalDiscountPercent = standardPrice > 0 && finalPrice < standardPrice
       ? Math.round(((standardPrice - finalPrice) / standardPrice) * 100)
       : 0;
 
@@ -1856,24 +2124,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       discountPercent: totalDiscountPercent,
       hasSpecialPrice,
       savingsAmount,
+      isAgreedPrice: resolved.isAgreedPrice,
+      discountFormula: resolved.discountFormula,
+      agreedPriceExclVat: resolved.agreementPriceExclVat,
+      agreementDetailId: resolved.agreementDetailId,
     };
   };
 
   const addToCart = (product: Product, quantity = 1) => {
     const activeCust = userRole === 'customer' ? currentCustomerUser : selectedCustomer;
-    const basePrice = getBasePriceForCustomer(product, product.price1, activeCust);
-    const discount = getSafeCustomerDiscount(activeCust);
     const vatRate = product.vatRate ?? 20;
     const vatMult = 1 + vatRate / 100;
+    const resolved = resolveLinePricingForCustomer(
+      product,
+      product.price1,
+      product.id,
+      product.code,
+      vatRate,
+      activeCust,
+      isAgreementPricingEnabled,
+      customerAgreements
+    );
 
     setRawCart((prev) => {
       const existingIndex = prev.findIndex((i) => i.productId === product.id && !i.isGift);
       if (existingIndex > -1) {
         const item = prev[existingIndex];
         const newQty = item.quantity + quantity;
-        const rawDisc = item.discountPercent || 0;
-        const safeDisc = rawDisc > 0 && rawDisc < 100 ? rawDisc : 0;
-        const netPrice = item.unitPrice * (1 - safeDisc / 100);
+        const unitPrice = resolved.unitPrice;
+        const safeDisc = resolved.discountPercent > 0 && resolved.discountPercent < 100 ? resolved.discountPercent : 0;
+        const netPrice = resolved.netPrice;
         const netInclVat = Number((netPrice * newQty).toFixed(2));
         const netExclVat = netInclVat / vatMult;
         const vatAmount = Number((netInclVat - netExclVat).toFixed(2));
@@ -1882,11 +2162,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updated[existingIndex] = {
           ...item,
           quantity: newQty,
+          unitPrice,
           discountPercent: safeDisc,
           netPrice,
           totalAmount: netInclVat,
           vatAmount,
           grandTotal: netInclVat,
+          isAgreedPrice: resolved.isAgreedPrice,
+          discountFormula: resolved.discountFormula,
+          agreementPriceExclVat: resolved.agreementPriceExclVat,
+          agreementDetailId: resolved.agreementDetailId,
           image: product.image || item.image,
           category: product.category || item.category,
           addedAt: item.addedAt || new Date().toISOString(),
@@ -1894,8 +2179,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         return updated;
       } else {
-        const netPrice = basePrice * (1 - discount / 100);
-        const netInclVat = Number((netPrice * quantity).toFixed(2));
+        const netInclVat = Number((resolved.netPrice * quantity).toFixed(2));
         const netExclVat = netInclVat / vatMult;
         const vatAmount = Number((netInclVat - netExclVat).toFixed(2));
 
@@ -1905,14 +2189,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           productName: product.name,
           unit: product.unit,
           quantity,
-          unitPrice: basePrice,
-          discountPercent: discount,
+          unitPrice: resolved.unitPrice,
+          discountPercent: resolved.discountPercent,
           vatRate,
-          netPrice,
+          netPrice: resolved.netPrice,
           totalAmount: netInclVat,
           vatAmount,
           grandTotal: netInclVat,
           originalUnitPrice: product.price1,
+          isAgreedPrice: resolved.isAgreedPrice,
+          discountFormula: resolved.discountFormula,
+          agreementPriceExclVat: resolved.agreementPriceExclVat,
+          agreementDetailId: resolved.agreementDetailId,
           image: product.image,
           category: product.category,
           addedAt: new Date().toISOString(),
@@ -2875,6 +3163,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         customerSelectReturnTab,
         clearCustomerSelectReturnTab,
         calculateCustomerPrice,
+        customerAgreements,
+        activeCustomerAgreements,
+        cartAgreedItemsCount,
+        hasApplicableAgreementInCart,
+        isAgreementPricingEnabled,
+        toggleAgreementPricing,
         cart,
         cartSummary,
         addToCart,

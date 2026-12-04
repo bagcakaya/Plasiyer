@@ -1265,6 +1265,34 @@ app.get('/api/customers/:idOrCode/history', async (req, res) => {
   }
 });
 
+// 1.4 CARİ SATIŞ FİYAT ANLAŞMALARI LİSTESİ (CARI_ANLASMA & CARI_ANLASMA_DETAY)
+app.get('/api/customer-agreements', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ error: 'Yetkisiz erişim' });
+  }
+  const activeCfg = sqlContext.getStore();
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const agreements = await withFastCloudTimeout(
+      () => erpQueries.getCustomerAgreements(forceRefresh),
+      7500
+    );
+    if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
+      sqlCloudMirror.saveCustomerAgreements(activeCfg, agreements).catch(() => {});
+    }
+    res.json({ agreements });
+  } catch (err) {
+    if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
+      const mirrored = await sqlCloudMirror.getCustomerAgreements(activeCfg);
+      if (mirrored) {
+        return res.json({ agreements: mirrored });
+      }
+    }
+    console.error('Cari anlaşmaları çekme hatası:', err.message);
+    res.status(500).json({ error: 'Cari anlaşmaları alınamadı', detail: err.message });
+  }
+});
+
 // 2. STOK LİSTESİ VE GÜNCEL MEVCUTLARI GETİR
 app.get('/api/products', async (req, res) => {
   if (!(await hasValidWriteAuthorization(req))) {
@@ -2757,15 +2785,17 @@ async function syncRegisteredRemoteSqlMirrors(includeCatalog = true) {
           const testRes = await testDirectSqlConnection(cfg);
           if (testRes?.success) {
             await sqlCloudMirror.saveStatus(cfg, testRes);
-            const [custs, prods, groups] = await Promise.all([
+            const [custs, prods, groups, agreements] = await Promise.all([
               erpQueries.getCustomers(),
               erpQueries.getProducts(),
               erpQueries.getStockGroups().catch(() => []),
+              erpQueries.getCustomerAgreements().catch(() => []),
             ]);
             await Promise.all([
               sqlCloudMirror.saveCustomers(cfg, custs),
               sqlCloudMirror.saveProducts(cfg, prods),
               sqlCloudMirror.saveStockGroups(cfg, groups),
+              sqlCloudMirror.saveCustomerAgreements(cfg, agreements),
             ]);
             console.log(
               `☁️✅ [${p.code}] Bulut SQL Aynası Güncellendi: ${custs.length} cari, ${prods.length} stok`

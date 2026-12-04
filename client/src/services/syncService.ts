@@ -33,13 +33,14 @@ export const syncService = {
         };
       }
 
-      // Canlı API'den verileri çek (refresh=1 ile yeni eklenen ERP12 RESIM kayıtları anında alınır)
+      // Canlı API'den verileri çek (refresh=1 ile yeni eklenen ERP12 RESIM ve Cari Anlaşma kayıtları anında alınır)
       const [customers, products, companyInfo, remoteOrders] = await Promise.all([
         apiService.fetchCustomers(config, salesRepCode),
         apiService.fetchProducts(config, true),
         apiService.fetchCompanyInfo(config).catch(() => null),
         apiService.fetchOrders(config).catch(() => []),
         apiService.fetchErpRoutes(config, true).catch(() => []),
+        apiService.fetchCustomerAgreements(config, true).catch(() => []),
       ]);
 
       // ERP12'deki siparişleri yerel sipariş havuzuna (db.orders) eşitle

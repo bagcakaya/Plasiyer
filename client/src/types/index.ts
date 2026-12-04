@@ -18,6 +18,32 @@ export interface CustomerPriceInfo {
   discountPercent: number;
   hasSpecialPrice: boolean;
   savingsAmount: number;
+  isAgreedPrice?: boolean;
+  discountFormula?: string;
+  agreedPriceExclVat?: number;
+  agreementDetailId?: string;
+}
+
+export interface CustomerAgreementItem {
+  agreementId: string;
+  detailId: string;
+  customerId: string;
+  customerCode: string;
+  customerName: string;
+  isGroupAgreement: boolean;
+  groupName?: string;
+  startDate?: string;
+  endDate?: string;
+  productId: string;
+  productCode: string;
+  productName?: string;
+  barcode?: string;
+  basePriceExclVat: number;
+  basePriceInclVat: number;
+  discountFormula: string;
+  agreedPriceExclVat: number;
+  agreedPriceInclVat: number;
+  vatRate: number;
 }
 
 export interface Customer {
@@ -44,6 +70,7 @@ export interface Customer {
   geofenceRadiusMeters?: number; // Örn. 150m (ziyaret doğrulama toleransı)
   // AŞAMA 11: Plasiyer Rut Bölgesi & Temsilci Kapsamı
   regionCode?: string; // Rut Bölgesi (Örn: KARS, ERZ-OLT, ERZ-YAKUTİYE)
+  groupName?: string; // ERP12 Cari Grubu (Örn: ALICI)
   assignedRepCodes?: string[]; // ERP12'de bu cariye tanımlı plasiyer personel numaraları
 }
 
@@ -89,6 +116,11 @@ export interface OrderItem {
   campaignId?: string; // Uygulanan kampanya ID
   campaignTitle?: string; // Kampanya başlığı
   originalUnitPrice?: number; // Normal birim fiyat (üstü çizili göstermek için)
+  // Cari Satış Fiyat Anlaşması (CARI_ANLASMA_DETAY) Alanları
+  isAgreedPrice?: boolean;
+  discountFormula?: string; // Örn: "7" veya "10+5"
+  agreementPriceExclVat?: number; // ERP12 ANLASMA_FIYAT (KDV Hariç)
+  agreementDetailId?: string; // ERP12 CARI_ANLASMA_DETAY.ID
   // AŞAMA 8: Sıcak Satış
   saleType?: 'cold' | 'hot';
   // Sepet Görünümü & Seçimli Sipariş Alanları

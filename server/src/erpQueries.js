@@ -9,14 +9,15 @@ import { imageService } from './imageService.js';
 
 // Yüksek Performanslı Bellek İçi Önbellek (Çoklu Firma / DB Anahtarı İle İzole)
 const memCache = {
-  customers: new Map(),      // `${dbKey}::${rep}` -> { data, expiresAt }
-  products: new Map(),       // `${dbKey}` -> { data, expiresAt }
-  erpRoutes: new Map(),      // `${dbKey}` -> { data, expiresAt }
-  companyInfo: new Map(),    // `${dbKey}` -> { data, expiresAt }
-  productImages: new Map(),  // `${dbKey}::${idOrCode}` -> { data, expiresAt }
-  siblingDbs: new Map(),     // `${dbKey}` -> { data: string[], expiresAt }
-  siblingImgMeta: new Map(), // `${hostPort}::${sibDb}` -> { byCode, byName, byId, expiresAt }
-  resimCaps: new Map(),      // `${dbKey}::${dbPrefix}` -> { hasTable, hasLink, hasSira, hasTarih, expiresAt }
+  customers: new Map(),           // `${dbKey}::${rep}` -> { data, expiresAt }
+  customerAgreements: new Map(),  // `${dbKey}` -> { data, expiresAt }
+  products: new Map(),            // `${dbKey}` -> { data, expiresAt }
+  erpRoutes: new Map(),           // `${dbKey}` -> { data, expiresAt }
+  companyInfo: new Map(),         // `${dbKey}` -> { data, expiresAt }
+  productImages: new Map(),       // `${dbKey}::${idOrCode}` -> { data, expiresAt }
+  siblingDbs: new Map(),          // `${dbKey}` -> { data: string[], expiresAt }
+  siblingImgMeta: new Map(),      // `${hostPort}::${sibDb}` -> { byCode, byName, byId, expiresAt }
+  resimCaps: new Map(),           // `${dbKey}::${dbPrefix}` -> { hasTable, hasLink, hasSira, hasTarih, expiresAt }
 };
 
 function parseOptionalCoordinate(rawVal, minVal, maxVal) {
@@ -303,12 +304,14 @@ async function optimizeErpImageBuffer(buf, rawContentType = 'image/jpeg', maxWid
 export const erpQueries = {
   invalidateCustomerCache() {
     memCache.customers.clear();
+    memCache.customerAgreements.clear();
   },
 
   invalidateProductCache() {
     memCache.products.clear();
     memCache.productImages.clear();
     memCache.siblingImgMeta.clear();
+    memCache.customerAgreements.clear();
   },
 
   // 0. AKTİF VERİTABANINDAKİ DÜZENLEYEN FİRMA BİLGİLERİ (FIRMASABITLERI / RAP_FIRMASABITLERI)
@@ -584,6 +587,7 @@ export const erpQueries = {
       const resolvedDistrict =
         String(row.districtName || '').trim() ||
         (regionCode && regionCode !== 'GENEL' ? regionCode : 'Merkez');
+      const cleanGroupName = String(row.groupName || '').trim();
       return {
         id: cid,
         code: codeStr,
@@ -591,6 +595,7 @@ export const erpQueries = {
         city: resolvedCity,
         district: resolvedDistrict,
         regionCode,
+        ...(cleanGroupName ? { groupName: cleanGroupName } : {}),
         assignedRepCodes,
         address: String(row.address || ''),
         phone: String(row.phone || ''),
@@ -607,6 +612,88 @@ export const erpQueries = {
 
     // 30 saniye süreyle bellekte sakla
     memCache.customers.set(cacheKey, { data: result, expiresAt: Date.now() + 30000 });
+    return result;
+  },
+
+  // 1.1 CARİ SATIŞ FİYAT ANLAŞMALARI LİSTESİ (CARI_ANLASMA & CARI_ANLASMA_DETAY - CARI_ANLASMA_TUR = 2)
+  async getCustomerAgreements(forceRefresh = false) {
+    const dbKey = getActiveDbKey();
+    const now = Date.now();
+    const cached = !forceRefresh ? memCache.customerAgreements.get(dbKey) : null;
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+
+    let rows = [];
+    try {
+      rows = await executeJsonQuery(`
+        IF OBJECT_ID('dbo.CARI_ANLASMA', 'U') IS NULL OR OBJECT_ID('dbo.CARI_ANLASMA_DETAY', 'U') IS NULL
+        BEGIN
+          SELECT TOP 0 CAST('' AS varchar(30)) AS agreementId;
+        END
+        ELSE
+        BEGIN
+          SELECT
+            CAST(CA.ID AS varchar(30)) AS agreementId,
+            CAST(CAD.ID AS varchar(30)) AS detailId,
+            CAST(ISNULL(CA.CARI, 0) AS varchar(30)) AS customerId,
+            LTRIM(RTRIM(ISNULL(C.KOD, ''))) AS customerCode,
+            LTRIM(RTRIM(ISNULL(C.AD, ''))) AS customerName,
+            CAST(ISNULL(CA.GRUP_ANLASMASI, 0) AS bit) AS isGroupAgreement,
+            LTRIM(RTRIM(ISNULL(CG.AD, ''))) AS groupName,
+            CONVERT(varchar(10), CA.BASLANGIC_TARIHI, 120) AS startDate,
+            CONVERT(varchar(10), CA.BITIS_TARIHI, 120) AS endDate,
+            CAST(CAD.STOK AS varchar(30)) AS productId,
+            LTRIM(RTRIM(COALESCE(NULLIF(S.KOD, ''), CAD.KOD, ''))) AS productCode,
+            LTRIM(RTRIM(ISNULL(S.AD, ''))) AS productName,
+            LTRIM(RTRIM(ISNULL(CAD.BARKOD, ''))) AS barcode,
+            ISNULL(CAD.FIYAT, 0) AS basePriceExclVat,
+            ISNULL(CAD.DAHIL_FIYAT, 0) AS basePriceInclVat,
+            LTRIM(RTRIM(ISNULL(CAD.ISKONTO, ''))) AS discountFormula,
+            ISNULL(CAD.ANLASMA_FIYAT, 0) AS agreedPriceExclVat,
+            ISNULL(CAD.DAHIL_ANLASMA_FIYAT, 0) AS agreedPriceInclVat,
+            ISNULL(CAD.KDV_TOPTAN, ISNULL(SV.KDV_TOPTAN, 1)) AS vatRate
+          FROM dbo.CARI_ANLASMA CA WITH(NOLOCK)
+          INNER JOIN dbo.CARI_ANLASMA_DETAY CAD WITH(NOLOCK) ON CAD.CARI_ANLASMA = CA.ID
+          LEFT JOIN dbo.CARI C WITH(NOLOCK) ON C.ID = CA.CARI
+          LEFT JOIN dbo.CARI_GRUP CG WITH(NOLOCK) ON CG.ID = CA.CARI_GRUP
+          LEFT JOIN dbo.STOK S WITH(NOLOCK) ON S.ID = CAD.STOK
+          LEFT JOIN dbo.STOK_VERGI SV WITH(NOLOCK) ON SV.ID = S.STOK_VERGI
+          WHERE CA.CARI_ANLASMA_TUR = 2
+            AND (CA.BASLANGIC_TARIHI IS NULL OR CAST(CA.BASLANGIC_TARIHI AS date) <= CAST(GETDATE() AS date))
+            AND (CA.BITIS_TARIHI IS NULL OR CAST(CA.BITIS_TARIHI AS date) >= CAST(GETDATE() AS date))
+          ORDER BY CA.ID DESC, CAD.ID ASC
+        END
+      `);
+    } catch {
+      rows = [];
+    }
+
+    const result = (Array.isArray(rows) ? rows : [])
+      .filter((r) => r && r.agreementId && (r.productId || r.productCode))
+      .map((r) => ({
+        agreementId: String(r.agreementId || '').trim(),
+        detailId: String(r.detailId || '').trim(),
+        customerId: String(r.customerId && r.customerId !== '0' ? r.customerId : '').trim(),
+        customerCode: String(r.customerCode || '').trim(),
+        customerName: String(r.customerName || '').trim(),
+        isGroupAgreement: Boolean(r.isGroupAgreement),
+        groupName: String(r.groupName || '').trim(),
+        startDate: r.startDate ? String(r.startDate).trim() : undefined,
+        endDate: r.endDate ? String(r.endDate).trim() : undefined,
+        productId: String(r.productId || '').trim(),
+        productCode: String(r.productCode || '').trim(),
+        productName: String(r.productName || '').trim(),
+        barcode: String(r.barcode || '').trim(),
+        basePriceExclVat: Number(r.basePriceExclVat || 0),
+        basePriceInclVat: Number(r.basePriceInclVat || 0),
+        discountFormula: String(r.discountFormula || '').trim(),
+        agreedPriceExclVat: Number(r.agreedPriceExclVat || 0),
+        agreedPriceInclVat: Number(r.agreedPriceInclVat || 0),
+        vatRate: Number(r.vatRate ?? 1),
+      }));
+
+    memCache.customerAgreements.set(dbKey, { data: result, expiresAt: Date.now() + 15000 });
     return result;
   },
 
@@ -1430,12 +1517,23 @@ export const erpQueries = {
       const vatRate = Number.isFinite(rawVat) && rawVat >= 0 && rawVat <= 100 ? rawVat : 20;
       const vatMult = 1 + vatRate / 100;
       const rawDisc = Number(item.discountPercent || 0);
-      const discNum = isGift ? 100 : (Number.isFinite(rawDisc) && rawDisc > 0 && rawDisc < 100 ? rawDisc : 0);
-      const iskonto = discNum > 0 ? String(discNum) : '0';
+      const discNum = isGift ? 100 : (Number.isFinite(rawDisc) && rawDisc > 0 && rawDisc < 100 ? Number(rawDisc.toFixed(6)) : 0);
+      const cleanFormula = String(item.discountFormula || '')
+        .replace(/[^0-9.+]/g, '')
+        .slice(0, 20);
+      const iskonto = isGift ? '100' : discNum > 0 ? (cleanFormula || String(Number(discNum.toFixed(4)))) : '0';
       const rawUnitPrice = Number(item.unitPrice);
       const safeUnitPrice = Number.isFinite(rawUnitPrice) && rawUnitPrice >= 0 ? rawUnitPrice : 0;
       const dahilFiyat = isGift ? 0 : Number(safeUnitPrice.toFixed(4));
       const fiyat = isGift ? 0 : Number((dahilFiyat / vatMult).toFixed(8));
+      const rawAnlasmaExcl = Number(item.agreementPriceExclVat || 0);
+      const anlasmaFiyat =
+        !isGift && Number.isFinite(rawAnlasmaExcl) && rawAnlasmaExcl > 0
+          ? Number(rawAnlasmaExcl.toFixed(8))
+          : 0;
+      const rawDetayId = Number(item.agreementDetailId || 0);
+      const anlasmaDetayId =
+        !isGift && Number.isInteger(rawDetayId) && rawDetayId > 0 ? rawDetayId : 0;
       const dahilTutar = isGift ? 0 : Number((dahilFiyat * qty).toFixed(4));
       const tutar = isGift ? 0 : Number((fiyat * qty).toFixed(8));
       const satirIskontoTutar = isGift ? 0 : Number((tutar * (discNum / 100)).toFixed(8));
@@ -1451,6 +1549,8 @@ export const erpQueries = {
         iskonto,
         fiyat,
         dahilFiyat,
+        anlasmaFiyat,
+        anlasmaDetayId,
         tutar,
         dahilTutar,
         satirIskontoTutar,
@@ -1736,20 +1836,20 @@ export const erpQueries = {
                 @detId, @fisId, @lokId, @stokId_${idx}, @stokCinsi_${idx}, @birimId_${idx},
                 @barkod_${idx}, '', @dovizId, 1, 0,
                 ${r.qty}, 0, 0, ${r.qty},
-                0, ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
+                ${r.anlasmaFiyat}, ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
                 '${r.iskonto === '0' ? '' : r.iskonto}', ${r.discNum}, 0, 0, ${r.vatRate}, 0,
                 1, 0, 0, 0, ISNULL(@cariPersonelId, 0), @satirNo,
                 0, 0, '',
                 0, 0, 0,
                 ${r.satirIskontoTutar}, 0, 0,
                 ${r.kdvMatrahi}, ${r.kdvTutar}, 0, ${r.fiyat},
-                0, 0, 0, 0, 0,
+                0, 0, ${r.fiyat}, 0, 0,
                 '', 0, ${r.fiyat}, GETDATE(), 0,
                 '', '${r.sCode}', '', 0, '${fisTuru}', 0,
                 @birimId_${idx}, ${r.qty}, 1, '',
                 0, 0, 0,
                 0, 0, 0, '',
-                0, 0, 0, 0, 0,
+                ${r.anlasmaDetayId}, 0, 0, 0, 0,
                 0, 0, 0, '',
                 GETDATE(), 0, 0, 0, 0
               );
@@ -1879,7 +1979,7 @@ export const erpQueries = {
               ) VALUES (
                 @detId, @orderId, @lokId, @stokId_${idx}, @stokCinsi_${idx}, @birimId_${idx},
                 @barkod_${idx}, '', '${r.sCode}', @dovizId, 1, 1, 0,
-                ${r.qty}, 0, 0,
+                ${r.qty}, 0, ${r.anlasmaFiyat},
                 ${r.fiyat}, ${r.dahilFiyat}, ${r.tutar}, ${r.dahilTutar},
                 '${r.iskonto}', ${r.discNum}, 0, 0, ${r.vatRate}, 0,
                 0, 0,

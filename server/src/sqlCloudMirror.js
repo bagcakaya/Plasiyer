@@ -271,6 +271,26 @@ export const sqlCloudMirror = {
     return data.items;
   },
 
+  async saveCustomerAgreements(cfg, agreements) {
+    const key = makeMirrorKey(cfg);
+    if (!key || !Array.isArray(agreements)) return;
+    await putMirrorJson(key, 'customer-agreements.json', {
+      authHash: makeAuthHash(cfg),
+      syncedAt: new Date().toISOString(),
+      items: agreements,
+    });
+  },
+
+  async getCustomerAgreements(cfg) {
+    const key = makeMirrorKey(cfg);
+    if (!key) return null;
+    const data = await getMirrorJson(key, 'customer-agreements.json');
+    if (!data || data.authHash !== makeAuthHash(cfg) || !Array.isArray(data.items)) {
+      return null;
+    }
+    return data.items;
+  },
+
   async saveProductImage(cfg, stokId, imgObj, productCode = '') {
     const key = makeMirrorKey(cfg);
     const sharedKey = makeSharedHostKey(cfg);
