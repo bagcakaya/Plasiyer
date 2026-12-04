@@ -379,25 +379,24 @@ export const CustomersPage: React.FC = () => {
                         )}
 
                         <div className="min-w-0 flex-1 pr-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/70 border border-blue-200/60 dark:border-blue-800/60 px-2 py-0.5 rounded-lg">
-                              {cust.code}
-                            </span>
-                            {cust.specialDiscount > 0 && (
-                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
-                                %{cust.specialDiscount} İsk.
-                              </span>
-                            )}
-                            {isSelected && (
-                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center gap-0.5">
-                                <Check className="w-2.5 h-2.5" /> Seçili
-                              </span>
-                            )}
-                          </div>
+                          {(cust.specialDiscount > 0 || isSelected) && (
+                            <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                              {cust.specialDiscount > 0 && (
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
+                                  %{cust.specialDiscount} İsk.
+                                </span>
+                              )}
+                              {isSelected && (
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center gap-0.5">
+                                  <Check className="w-2.5 h-2.5" /> Seçili
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                           {/* Cari İsmi */}
                           <h2
-                            className="text-[16px] sm:text-lg font-black text-slate-900 dark:text-white leading-snug line-clamp-2 break-words mt-1 tracking-tight"
+                            className="text-[16px] sm:text-lg font-black text-slate-900 dark:text-white leading-snug line-clamp-2 break-words tracking-tight"
                             title={cust.name}
                           >
                             {cust.name}
