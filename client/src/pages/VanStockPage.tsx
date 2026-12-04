@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { db } from '../db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import type { VanLoadingItem, VanAuditItem, ErpLocationType } from '../types';
+import { ColoredBarcode } from '../components/ColoredBarcode';
 import {
   Truck,
   Flame,
@@ -726,7 +727,10 @@ export const VanStockPage: React.FC = () => {
                               Birim: {stock.unit}
                             </span>
                             {stock.barcode && (
-                              <span className="text-[10px] text-slate-400 font-mono">Barkod: {stock.barcode}</span>
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                                <span className="font-semibold">Barkod:</span>
+                                <ColoredBarcode value={stock.barcode} />
+                              </span>
                             )}
                           </div>
                         </div>

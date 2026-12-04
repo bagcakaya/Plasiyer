@@ -27,6 +27,7 @@ import {
   registerHardwareBarcodeInterceptor,
 } from '../utils/hardwareScannerBus';
 import { soundNotification } from '../utils/soundNotification';
+import { ColoredBarcode } from './ColoredBarcode';
 
 const REASON_OPTIONS: { id: ReturnReason; label: string; badgeColor: string }[] = [
   { id: 'hasarli_kusurlu', label: 'Hasarlı / Kusurlu Ürün', badgeColor: 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300' },
@@ -482,7 +483,15 @@ export const ReturnModal: React.FC = () => {
                       >
                         <div className="truncate mr-2">
                           <span className="font-bold text-slate-900 dark:text-white block truncate">{p.name}</span>
-                          <span className="text-[10px] font-mono text-slate-400">{p.code} • {p.barcode}</span>
+                          <span className="text-[10px] font-mono text-slate-400 inline-flex items-center gap-1 flex-wrap">
+                            <span>{p.code}</span>
+                            {p.barcode && (
+                              <>
+                                <span>•</span>
+                                <ColoredBarcode value={p.barcode} />
+                              </>
+                            )}
+                          </span>
                         </div>
                         <div className="text-right shrink-0">
                           <span className="font-bold text-rose-600 dark:text-rose-400">{formatCurrency(priceInfo.customerPrice)}</span>

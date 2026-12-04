@@ -2240,6 +2240,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const newItem: OrderItem = {
           productId: product.id,
           productCode: product.code,
+          barcode: product.barcode,
           productName: product.name,
           unit: product.unit,
           quantity,

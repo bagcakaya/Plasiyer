@@ -25,6 +25,7 @@ import type { Product } from '../types';
 import { useApp } from '../context/AppContext';
 import { resolveMediaAssetUrl } from '../services/apiService';
 import { filterProductsForPlasiyer } from '../utils/plasiyerScope';
+import { ColoredBarcode } from './ColoredBarcode';
 import {
   cleanScannedBarcode,
   findProductByScannedBarcode,
@@ -1052,9 +1053,17 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   })}{' '}
                   ₺
                 </span>
-                <span className="text-[10px] text-slate-400 font-mono truncate">
-                  {lastScannedProduct.barcode || lastScannedProduct.code}
-                </span>
+                {lastScannedProduct.barcode ? (
+                  <ColoredBarcode
+                    value={lastScannedProduct.barcode}
+                    darkSurface
+                    className="text-[11px] truncate"
+                  />
+                ) : (
+                  <span className="text-[10px] text-slate-400 font-mono truncate">
+                    {lastScannedProduct.code}
+                  </span>
+                )}
               </div>
             </div>
 

@@ -711,10 +711,13 @@ app.get('/api/barcode-bridge', (req, res) => {
     }
     .last-code {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 800;
-      color: #34d399;
+      letter-spacing: -0.2px;
+      color: #ffffff;
     }
+    .bc-even { color: #ffffff; font-weight: 800; }
+    .bc-odd { color: #fb7185; font-weight: 800; }
     .last-sub {
       font-size: 11px;
       color: #94a3b8;
@@ -994,6 +997,23 @@ app.get('/api/barcode-bridge', (req, res) => {
         } catch (e) {}
       }
 
+      function formatBarcodeHtml(rawStr) {
+        var s = String(rawStr || '').trim();
+        if (!s) return '';
+        var groups = [];
+        for (var i = 0; i < s.length; i += 3) {
+          groups.push(s.slice(i, i + 3));
+        }
+        if (groups.length >= 2 && groups[groups.length - 1].length === 1) {
+          var tail = groups.pop();
+          groups[groups.length - 1] += tail;
+        }
+        return groups.map(function (g, idx) {
+          var esc = g.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          return '<span class="' + (idx % 2 === 1 ? 'bc-odd' : 'bc-even') + '">' + esc + '</span>';
+        }).join('');
+      }
+
       function handleCode(raw, fromManual) {
         var code = String(raw || '').replace(/[\\x00-\\x1F\\x7F]/g, '').trim();
         if (!code) return;
@@ -1012,7 +1032,7 @@ app.get('/api/barcode-bridge', (req, res) => {
 
         if (!isSingleParam) {
           lastCard.style.display = 'flex';
-          lastCodeEl.textContent = code;
+          lastCodeEl.innerHTML = formatBarcodeHtml(code);
           qtyVal.textContent = String(countsByCode[code]);
           lastSubEl.textContent = '✓ Barkod okundu — Sepete aktarıldı';
         }

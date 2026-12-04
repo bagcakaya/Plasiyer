@@ -46,6 +46,7 @@ import {
   printQuoteDocument,
 } from '../utils/quoteExport';
 import { QuotePreviewModal } from './QuotePreviewModal';
+import { ColoredBarcode } from './ColoredBarcode';
 import {
   findProductByScannedBarcode,
   registerHardwareBarcodeInterceptor,
@@ -2292,8 +2293,15 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
                         <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                           {p.name}
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {p.code} • KDV %{p.vatRate ?? 20} • {p.unit || 'Adet'}
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                          <span>{p.code}</span>
+                          {p.barcode && (
+                            <>
+                              <span>•</span>
+                              <ColoredBarcode value={p.barcode} />
+                            </>
+                          )}
+                          <span>• KDV %{p.vatRate ?? 20} • {p.unit || 'Adet'}</span>
                         </div>
                       </div>
                     </div>

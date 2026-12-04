@@ -15,6 +15,7 @@ import { useApp } from '../context/AppContext';
 import { resolveMediaAssetUrl } from '../services/apiService';
 import { filterProductsForPlasiyer } from '../utils/plasiyerScope';
 import { soundNotification } from '../utils/soundNotification';
+import { ColoredBarcode } from './ColoredBarcode';
 import {
   cleanScannedBarcode,
   dispatchHardwareBarcode,
@@ -336,9 +337,17 @@ export const HandheldScannerBridge: React.FC = () => {
                     })}{' '}
                     ₺
                   </span>
-                  <span className="text-[10px] font-mono text-slate-400 truncate">
-                    {scannedProduct.barcode || scannedProduct.code}
-                  </span>
+                  {scannedProduct.barcode ? (
+                    <ColoredBarcode
+                      value={scannedProduct.barcode}
+                      darkSurface
+                      className="text-[11px] truncate"
+                    />
+                  ) : (
+                    <span className="text-[10px] font-mono text-slate-400 truncate">
+                      {scannedProduct.code}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

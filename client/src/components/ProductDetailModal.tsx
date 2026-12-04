@@ -6,6 +6,7 @@ import {
 import type { Product, Customer } from '../types';
 import { useApp } from '../context/AppContext';
 import { getProductImageUrl, handleProductImageError } from '../utils/productImages';
+import { ColoredBarcode } from './ColoredBarcode';
 import { ProductPhotoModal } from './ProductPhotoModal';
 
 interface ProductDetailModalProps {
@@ -332,9 +333,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           <div>
             {product.barcode && (
               <div className="flex items-center gap-2 mb-0.5">
-                <span className="text-[11px] font-mono text-slate-400 flex items-center gap-1">
-                  <Barcode className="w-3.5 h-3.5" />
-                  {product.barcode}
+                <span className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Barcode className="w-3.5 h-3.5 shrink-0" />
+                  <ColoredBarcode value={product.barcode} />
                 </span>
               </div>
             )}

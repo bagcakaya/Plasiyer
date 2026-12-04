@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import { useApp } from '../context/AppContext';
 import { db } from '../db';
 import type { Order, OrderItem } from '../types';
 import { getProductImageUrl, handleProductImageError } from '../utils/productImages';
+import { ColoredBarcode } from '../components/ColoredBarcode';
 import { 
   Trash2, 
   Plus, 
@@ -56,6 +58,7 @@ const formatOrderDate = (isoDate?: string) => {
 
 interface CartItemRowProps {
   item: OrderItem;
+  barcode?: string;
   canEditPrices: boolean;
   removeFromCart: (productId: string) => void;
   updateCartItemQuantity: (productId: string, quantity: number) => void;
@@ -66,6 +69,7 @@ interface CartItemRowProps {
 
 const CartItemRow: React.FC<CartItemRowProps> = ({
   item,
+  barcode,
   canEditPrices,
   removeFromCart,
   updateCartItemQuantity,
@@ -149,6 +153,13 @@ const CartItemRow: React.FC<CartItemRowProps> = ({
             <h4 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white leading-snug line-clamp-2">
               {item.productName}
             </h4>
+
+            {(barcode || item.barcode) && (
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1 flex-wrap">
+                <span className="font-semibold">Barkod:</span>
+                <ColoredBarcode value={barcode || item.barcode} />
+              </div>
+            )}
 
             {/* SİPARİŞ VERDİĞİ TARİHİ */}
             <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -457,6 +468,18 @@ export const CartPage: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const activeCustomer = userRole === 'customer' ? currentCustomerUser : selectedCustomer;
+
+  const rawProducts = useLiveQuery(() => db.products.toArray(), []);
+  const barcodeByProductId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of rawProducts || []) {
+      if (p.barcode) {
+        map.set(p.id, p.barcode);
+        if (p.code) map.set(`code:${p.code}`, p.barcode);
+      }
+    }
+    return map;
+  }, [rawProducts]);
 
   useEffect(() => {
     if (activeCustomer) {
@@ -866,6 +889,11 @@ export const CartPage: React.FC = () => {
           <CartItemRow
             key={item.productId}
             item={item}
+            barcode={
+              item.barcode ||
+              barcodeByProductId.get(item.productId) ||
+              (item.productCode ? barcodeByProductId.get(`code:${item.productCode}`) : undefined)
+            }
             canEditPrices={canEditPrices}
             removeFromCart={removeFromCart}
             updateCartItemQuantity={updateCartItemQuantity}

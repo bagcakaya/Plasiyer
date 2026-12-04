@@ -39,6 +39,7 @@ import {
 import { ProductDetailModal } from '../components/ProductDetailModal';
 import { ProductPhotoModal } from '../components/ProductPhotoModal';
 import { CategoryStoriesBar } from '../components/CategoryStoriesBar';
+import { ColoredBarcode } from '../components/ColoredBarcode';
 import { getProductImageUrl, handleProductImageError } from '../utils/productImages';
 import { filterProductsForPlasiyer } from '../utils/plasiyerScope';
 import { resolveProductCategory } from '../utils/categoryHierarchy';
@@ -911,6 +912,12 @@ export const CatalogPage: React.FC = () => {
                       {product.name}
                     </h3>
 
+                    {product.barcode && (
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        <ColoredBarcode value={product.barcode} />
+                      </div>
+                    )}
+
                     {/* Sıcak Satış Araç Stoğu Rozeti */}
                     {userRole === 'plasiyer' && saleMode === 'hot' && (
                       <div className="mt-1">
@@ -1185,8 +1192,9 @@ export const CatalogPage: React.FC = () => {
                       {product.name}
                     </h3>
 
-                    <div className="text-[11px] text-slate-400 dark:text-slate-500 font-mono mt-0.5">
-                      Barkod: {product.barcode}
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1 flex-wrap">
+                      <span className="font-semibold">Barkod:</span>
+                      <ColoredBarcode value={product.barcode} fallback="-" />
                     </div>
 
                     {/* Sıcak Satış Araç Stoğu Rozeti */}

@@ -101,6 +101,7 @@ export interface Product {
 export interface OrderItem {
   productId: string;
   productCode: string;
+  barcode?: string;
   productName: string;
   unit: string;
   quantity: number;

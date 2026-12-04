@@ -16,6 +16,7 @@ import {
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
 import type { Customer, Order, OrderItem, Product } from '../types';
+import { ColoredBarcode } from './ColoredBarcode';
 
 interface DocumentEditModalProps {
   isOpen: boolean;
@@ -407,7 +408,15 @@ export const DocumentEditModal: React.FC<DocumentEditModalProps> = ({
                     >
                       <div className="min-w-0">
                         <div className="font-bold truncate">{p.name}</div>
-                        <div className="text-[10px] text-slate-400 font-mono">{p.code}</div>
+                        <div className="text-[10px] text-slate-400 font-mono flex items-center gap-1.5 flex-wrap">
+                          <span>{p.code}</span>
+                          {p.barcode && (
+                            <>
+                              <span>•</span>
+                              <ColoredBarcode value={p.barcode} />
+                            </>
+                          )}
+                        </div>
                       </div>
                       <span className="font-extrabold text-emerald-600 dark:text-emerald-400 shrink-0">
                         {formatCurrency(p.price1 || 0)}
