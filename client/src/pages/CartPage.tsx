@@ -149,6 +149,12 @@ const CartItemRow: React.FC<CartItemRowProps> = ({
                     <strong className="font-extrabold text-emerald-600 dark:text-emerald-400">
                       {formatCurrency(item.netPrice)}
                     </strong>
+                    {typeof item.agreementPriceExclVat === 'number' &&
+                      item.agreementPriceExclVat > 0 && (
+                        <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 ml-1">
+                          (KDV Hariç: {formatCurrency(item.agreementPriceExclVat)})
+                        </span>
+                      )}
                   </span>
                 </>
               ) : item.discountPercent > 0 && item.netPrice < item.unitPrice ? (

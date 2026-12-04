@@ -1820,6 +1820,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [serverConfig]);
 
+  // ERP12'de yeni Cari Anlaşması kaydedilip uygulamaya dönüldüğünde veya Sepet açıldığında anında canlı çek
+  useEffect(() => {
+    if (userRole === 'admin' || !isOnline || isDemoMode(serverConfig)) return;
+    let lastFetchAt = 0;
+    const refreshLiveAgreements = () => {
+      const now = Date.now();
+      if (now - lastFetchAt < 2500) return;
+      lastFetchAt = now;
+      apiService
+        .fetchCustomerAgreements(serverConfig, true)
+        .then((ags) => setCustomerAgreements(ags))
+        .catch(() => {});
+    };
+
+    if (activeTab === 'cart' || selectedCustomer) {
+      refreshLiveAgreements();
+    }
+
+    const onWindowFocus = () => refreshLiveAgreements();
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [userRole, isOnline, serverConfig, activeTab, selectedCustomer?.id]);
+
   const parseCascadingDiscountFormula = (
     formulaRaw?: string
   ): { effectivePercent: number; cleanFormula: string } => {
