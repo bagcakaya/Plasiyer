@@ -38,6 +38,7 @@ import {
 } from '../components/BarcodeScannerModal';
 import { ProductDetailModal } from '../components/ProductDetailModal';
 import { ProductPhotoModal } from '../components/ProductPhotoModal';
+import { ProductBarcodeModal } from '../components/ProductBarcodeModal';
 import { CategoryStoriesBar } from '../components/CategoryStoriesBar';
 import { ColoredBarcode } from '../components/ColoredBarcode';
 import { getProductImageUrl, handleProductImageError } from '../utils/productImages';
@@ -104,6 +105,7 @@ export const CatalogPage: React.FC = () => {
   };
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
   const [photoProduct, setPhotoProduct] = useState<Product | null>(null);
+  const [barcodeModalProduct, setBarcodeModalProduct] = useState<Product | null>(null);
   const [pageSize, setPageSize] = useState<number>(() => {
     const saved = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
     return PAGE_SIZE_OPTIONS.includes(saved as (typeof PAGE_SIZE_OPTIONS)[number]) ? saved : 20;
@@ -913,8 +915,20 @@ export const CatalogPage: React.FC = () => {
                     </h3>
 
                     {product.barcode && (
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                        <ColoredBarcode value={product.barcode} />
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1 min-w-0">
+                        <ColoredBarcode value={product.barcode} className="truncate" />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBarcodeModalProduct(product);
+                          }}
+                          className="p-0.5 rounded bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/60 text-slate-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 border border-slate-200/90 dark:border-slate-700 shrink-0 transition active:scale-95 cursor-pointer"
+                          title="Barkod Görselini Aç"
+                          aria-label="Barkod Görselini Aç"
+                        >
+                          <ScanBarcode className="w-3 h-3" />
+                        </button>
                       </div>
                     )}
 
@@ -1192,9 +1206,23 @@ export const CatalogPage: React.FC = () => {
                       {product.name}
                     </h3>
 
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1 flex-wrap">
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                       <span className="font-semibold">Barkod:</span>
                       <ColoredBarcode value={product.barcode} fallback="-" />
+                      {product.barcode && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBarcodeModalProduct(product);
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/60 text-slate-700 hover:text-blue-600 dark:text-slate-200 dark:hover:text-blue-400 border border-slate-200/90 dark:border-slate-700 text-[10px] font-bold transition active:scale-95 cursor-pointer"
+                          title="Barkod Görselini Aç"
+                        >
+                          <ScanBarcode className="w-3 h-3 shrink-0" />
+                          <span>Barkod</span>
+                        </button>
+                      )}
                     </div>
 
                     {/* Sıcak Satış Araç Stoğu Rozeti */}
@@ -1504,6 +1532,13 @@ export const CatalogPage: React.FC = () => {
         product={photoProduct}
         isOpen={Boolean(photoProduct)}
         onClose={() => setPhotoProduct(null)}
+      />
+
+      {/* Ürün WEBP Barkod Görseli Gösterim Modalı */}
+      <ProductBarcodeModal
+        isOpen={Boolean(barcodeModalProduct)}
+        product={barcodeModalProduct}
+        onClose={() => setBarcodeModalProduct(null)}
       />
 
       {/* Yüzen Alt Çubuk: Teklif Ürün Seçim Modu ("Devam Et") veya Hızlı Sepet Özeti */}
