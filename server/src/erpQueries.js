@@ -662,7 +662,7 @@ export const erpQueries = {
           WHERE CA.CARI_ANLASMA_TUR = 2
             AND (CA.BASLANGIC_TARIHI IS NULL OR CAST(CA.BASLANGIC_TARIHI AS date) <= CAST(GETDATE() AS date))
             AND (CA.BITIS_TARIHI IS NULL OR CAST(CA.BITIS_TARIHI AS date) >= CAST(GETDATE() AS date))
-          ORDER BY CA.ID DESC, CAD.ID ASC
+          ORDER BY CA.ID DESC, CAD.ID DESC
         END
       `);
     } catch {

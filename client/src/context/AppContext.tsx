@@ -1928,15 +1928,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (cust && useAgreements) {
       const ag = findProductAgreementForCustomer(cust, productId, productCode, allAgreements);
       if (ag) {
+        // ERP12 CARI_ANLASMA_FIYAT_VER mantığı:
+        // Kullanıcı anlaşma ekranında 'Kdv dahil fiyat' (DAHIL_FIYAT) veya 'Fiyat' (FIYAT) girer;
+        // varsa ISKONTO uygulanarak ANLASMA_FIYAT (KDV hariç) ve DAHIL_ANLASMA_FIYAT (KDV dahil) otomatik oluşur.
         const { effectivePercent, cleanFormula } = parseCascadingDiscountFormula(ag.discountFormula);
+        const agBaseInclVat =
+          ag.basePriceInclVat > 0
+            ? Number(ag.basePriceInclVat.toFixed(4))
+            : ag.basePriceExclVat > 0
+            ? Number((ag.basePriceExclVat * vatMult).toFixed(4))
+            : basePrice;
+
         let agreedInclVat =
           ag.agreedPriceInclVat > 0
-            ? ag.agreedPriceInclVat
+            ? Number(ag.agreedPriceInclVat.toFixed(4))
             : ag.agreedPriceExclVat > 0
             ? Number((ag.agreedPriceExclVat * vatMult).toFixed(4))
             : 0;
-        if (agreedInclVat <= 0 && effectivePercent > 0 && basePrice > 0) {
-          agreedInclVat = Number((basePrice * (1 - effectivePercent / 100)).toFixed(4));
+        if (agreedInclVat <= 0 && agBaseInclVat > 0) {
+          agreedInclVat = Number((agBaseInclVat * (1 - effectivePercent / 100)).toFixed(4));
         }
         const agreedExclVat =
           ag.agreedPriceExclVat > 0
@@ -1946,32 +1956,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : 0;
 
         if (agreedInclVat > 0) {
-          if (agreedInclVat < basePrice && basePrice > 0) {
-            const matchesFormula =
-              effectivePercent > 0 &&
-              Math.abs(basePrice * (1 - effectivePercent / 100) - agreedInclVat) < 0.05;
-            const finalDisc = matchesFormula
-              ? effectivePercent
-              : Number((((basePrice - agreedInclVat) / basePrice) * 100).toFixed(6));
-            const finalFormula = matchesFormula
-              ? cleanFormula
-              : String(Number(finalDisc.toFixed(4)));
-            return {
-              unitPrice: basePrice,
-              discountPercent: finalDisc,
-              netPrice: agreedInclVat,
-              isAgreedPrice: true,
-              discountFormula: finalFormula,
-              agreementPriceExclVat: agreedExclVat,
-              agreementDetailId: ag.detailId,
-            };
-          }
+          const hasExplicitDiscount =
+            effectivePercent > 0 &&
+            agBaseInclVat > agreedInclVat &&
+            Math.abs(agBaseInclVat * (1 - effectivePercent / 100) - agreedInclVat) < 0.05;
+
           return {
-            unitPrice: agreedInclVat,
-            discountPercent: 0,
+            unitPrice: hasExplicitDiscount ? agBaseInclVat : agreedInclVat,
+            discountPercent: hasExplicitDiscount ? effectivePercent : 0,
             netPrice: agreedInclVat,
+            normalCatalogPrice: basePrice,
             isAgreedPrice: true,
-            discountFormula: '',
+            discountFormula: hasExplicitDiscount ? cleanFormula : '',
             agreementPriceExclVat: agreedExclVat,
             agreementDetailId: ag.detailId,
           };
@@ -1984,6 +1980,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unitPrice: basePrice,
       discountPercent: custDiscount,
       netPrice,
+      normalCatalogPrice: basePrice,
       isAgreedPrice: false,
       discountFormula: undefined,
       agreementPriceExclVat: undefined,
@@ -2031,6 +2028,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...item,
             unitPrice: resolved.unitPrice,
+            originalUnitPrice: resolved.normalCatalogPrice,
             discountPercent: resolved.discountPercent,
             netPrice: resolved.netPrice,
             totalAmount: netInclVat,

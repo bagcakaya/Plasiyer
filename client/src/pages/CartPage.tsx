@@ -141,11 +141,19 @@ const CartItemRow: React.FC<CartItemRowProps> = ({
                   </span>
                   <span className="text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
                     Birim:{' '}
-                    {item.netPrice < item.unitPrice && (
-                      <span className="line-through text-slate-400 dark:text-slate-500 mr-1.5 font-normal">
-                        {formatCurrency(item.unitPrice)}
-                      </span>
-                    )}
+                    {(() => {
+                      const comparePrice =
+                        item.originalUnitPrice && Math.abs(item.originalUnitPrice - item.netPrice) >= 0.01
+                          ? item.originalUnitPrice
+                          : item.unitPrice && Math.abs(item.unitPrice - item.netPrice) >= 0.01
+                          ? item.unitPrice
+                          : 0;
+                      return comparePrice > 0 ? (
+                        <span className="line-through text-slate-400 dark:text-slate-500 mr-1.5 font-normal">
+                          {formatCurrency(comparePrice)}
+                        </span>
+                      ) : null;
+                    })()}
                     <strong className="font-extrabold text-emerald-600 dark:text-emerald-400">
                       {formatCurrency(item.netPrice)}
                     </strong>
