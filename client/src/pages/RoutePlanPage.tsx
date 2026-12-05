@@ -1286,8 +1286,10 @@ export const RoutePlanPage: React.FC = () => {
                           <div
                             className={`text-xs font-black ${
                               cust.balance > 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : cust.balance < 0
                                 ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
                             {cust.balance.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺

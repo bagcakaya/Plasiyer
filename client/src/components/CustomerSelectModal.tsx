@@ -229,9 +229,9 @@ export const CustomerSelectModal: React.FC = () => {
                       <span
                         className={`text-xs font-extrabold block ${
                           roundedBalance > 0
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : roundedBalance < 0
                             ? 'text-emerald-600 dark:text-emerald-400'
+                            : roundedBalance < 0
+                            ? 'text-rose-600 dark:text-rose-400'
                             : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
@@ -245,9 +245,9 @@ export const CustomerSelectModal: React.FC = () => {
                     <span
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-white ${
                         roundedBalance > 0
-                          ? 'bg-rose-600 shadow-2xs'
-                          : roundedBalance < 0
                           ? 'bg-emerald-600 shadow-2xs'
+                          : roundedBalance < 0
+                          ? 'bg-rose-600 shadow-2xs'
                           : 'bg-slate-500 dark:bg-slate-600'
                       }`}
                     >

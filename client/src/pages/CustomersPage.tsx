@@ -36,8 +36,8 @@ type CustomerSelectColor = 'green' | 'red' | 'gray';
 
 const getCustomerSelectColor = (cust: Customer): CustomerSelectColor => {
   const rounded = Math.round((Number(cust.balance) || 0) * 100) / 100;
-  if (rounded > 0) return 'red';
-  if (rounded < 0) return 'green';
+  if (rounded > 0) return 'green';
+  if (rounded < 0) return 'red';
   return 'gray';
 };
 
@@ -439,7 +439,7 @@ export const CustomersPage: React.FC = () => {
 
           {/* Görsel-5: Çoklu Seçimli Yeşil / Kırmızı / Gri "Seç" Rengi Filtre Çubuğu */}
           <div className="grid grid-cols-3 gap-1.5 sm:gap-2 mt-2">
-            {/* YEŞİL (Alacaklı Cariler) */}
+            {/* YEŞİL (Borçlu Cariler) */}
             {(() => {
               const active = selectedColors.includes('green');
               return (
@@ -451,7 +451,7 @@ export const CustomersPage: React.FC = () => {
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-sm shadow-emerald-500/30 ring-2 ring-emerald-500/25'
                       : 'bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800/80 shadow-2xs'
                   }`}
-                  title="Seç butonu Yeşil olan (Alacaklı) carileri filtrele"
+                  title="Seç butonu Yeşil olan (Borçlu) carileri filtrele"
                 >
                   <span
                     className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${
@@ -476,7 +476,7 @@ export const CustomersPage: React.FC = () => {
               );
             })()}
 
-            {/* KIRMIZI (Borçlu Cariler) */}
+            {/* KIRMIZI (Alacaklı Cariler) */}
             {(() => {
               const active = selectedColors.includes('red');
               return (
@@ -488,7 +488,7 @@ export const CustomersPage: React.FC = () => {
                       ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-sm shadow-rose-500/30 ring-2 ring-rose-500/25'
                       : 'bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800/80 shadow-2xs'
                   }`}
-                  title="Seç butonu Kırmızı olan (Borçlu) carileri filtrele"
+                  title="Seç butonu Kırmızı olan (Alacaklı) carileri filtrele"
                 >
                   <span
                     className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${
@@ -669,9 +669,9 @@ export const CustomersPage: React.FC = () => {
                           }}
                           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-extrabold text-xs text-white shadow-md transition active:scale-95 ${
                             roundedBalance > 0
-                              ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-500/25'
-                              : roundedBalance < 0
                               ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/25'
+                              : roundedBalance < 0
+                              ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-500/25'
                               : 'bg-slate-500 hover:bg-slate-600 dark:bg-slate-600 dark:hover:bg-slate-500 shadow-slate-500/20'
                           }`}
                           title={
@@ -758,9 +758,9 @@ export const CustomersPage: React.FC = () => {
                               <span
                                 className={`text-xs sm:text-sm font-black tracking-tight ${
                                   roundedBalance > 0
-                                    ? 'text-rose-600 dark:text-rose-400'
-                                    : roundedBalance < 0
                                     ? 'text-emerald-600 dark:text-emerald-400'
+                                    : roundedBalance < 0
+                                    ? 'text-rose-600 dark:text-rose-400'
                                     : 'text-slate-500'
                                 }`}
                               >

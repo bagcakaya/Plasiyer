@@ -450,7 +450,11 @@ export const SettingsPage: React.FC = () => {
             <div className="bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
               <span className="text-[10px] text-slate-400 block">Güncel Bakiyeniz</span>
               <span className={`text-sm font-bold ${
-                currentCustomerUser.balance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+                currentCustomerUser.balance > 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : currentCustomerUser.balance < 0
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}>
                 {formatCurrency(currentCustomerUser.balance)}
               </span>

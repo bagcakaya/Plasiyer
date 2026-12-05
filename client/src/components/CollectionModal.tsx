@@ -278,7 +278,15 @@ export const CollectionModal: React.FC<CollectionModalProps> = ({
                         <p className="font-semibold text-slate-800 dark:text-white truncate">{cust.name}</p>
                         <p className="text-[10px] text-slate-400">{cust.code}</p>
                       </div>
-                      <span className="font-bold text-slate-700 dark:text-slate-300 shrink-0">
+                      <span
+                        className={`font-bold shrink-0 ${
+                          cust.balance > 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : cust.balance < 0
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
                         {cust.balance.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
                       </span>
                     </button>
@@ -298,7 +306,15 @@ export const CollectionModal: React.FC<CollectionModalProps> = ({
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">Güncel Bakiye</span>
-                  <span className={`text-sm font-extrabold ${selectedCust.balance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                  <span
+                    className={`text-sm font-extrabold ${
+                      selectedCust.balance > 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : selectedCust.balance < 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
                     {selectedCust.balance.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
                   </span>
                 </div>

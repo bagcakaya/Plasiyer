@@ -648,7 +648,11 @@ export const CartPage: React.FC = () => {
               <span className="text-[10px] font-bold text-indigo-600/80 dark:text-indigo-300/80 block">Güncel Bakiye</span>
               <span
                 className={`text-sm sm:text-base font-black ${
-                  activeCustomer.balance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+                  activeCustomer.balance > 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : activeCustomer.balance < 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 {formatCurrency(activeCustomer.balance)}

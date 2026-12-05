@@ -494,7 +494,7 @@ export async function renderCustomerLedgerCanvases(
       ctx.font = '700 12px system-ui, -apple-system, "Segoe UI", Arial, sans-serif';
       ctx.fillText('TOPLAM BORÇ / ALACAK', sumBoxX + sumBoxW - 20, sumBoxY + 30);
 
-      ctx.fillStyle = '#fda4af';
+      ctx.fillStyle = '#6ee7b7';
       ctx.font = '700 14px system-ui, -apple-system, "Segoe UI", Arial, sans-serif';
       ctx.fillText(
         `Borç: ${formatLedgerNumber(primarySummary.totalDebit)} ${primarySummary.currency}`,
@@ -502,7 +502,7 @@ export async function renderCustomerLedgerCanvases(
         sumBoxY + 54
       );
 
-      ctx.fillStyle = '#6ee7b7';
+      ctx.fillStyle = '#fda4af';
       ctx.fillText(
         `Alacak: ${formatLedgerNumber(primarySummary.totalCredit)} ${primarySummary.currency}`,
         sumBoxX + sumBoxW - 20,
@@ -522,9 +522,9 @@ export async function renderCustomerLedgerCanvases(
 
       ctx.fillStyle =
         primarySummary.netBalance > 0.004
-          ? '#fb7185'
-          : primarySummary.netBalance < -0.004
           ? '#34d399'
+          : primarySummary.netBalance < -0.004
+          ? '#fb7185'
           : '#f8fafc';
       ctx.font = '800 22px system-ui, -apple-system, "Segoe UI", Arial, sans-serif';
       ctx.fillText(
@@ -674,7 +674,7 @@ export async function renderCustomerLedgerCanvases(
 
         // 5. Borç
         ctx.textAlign = 'right';
-        ctx.fillStyle = r.debit > 0 ? '#be123c' : '#94a3b8';
+        ctx.fillStyle = r.debit > 0 ? '#047857' : '#94a3b8';
         ctx.font =
           r.debit > 0
             ? '700 13.5px system-ui, -apple-system, "Segoe UI", Arial, sans-serif'
@@ -683,7 +683,7 @@ export async function renderCustomerLedgerCanvases(
         cx += cols[4].w;
 
         // 6. Alacak
-        ctx.fillStyle = r.credit > 0 ? '#047857' : '#94a3b8';
+        ctx.fillStyle = r.credit > 0 ? '#be123c' : '#94a3b8';
         ctx.font =
           r.credit > 0
             ? '700 13.5px system-ui, -apple-system, "Segoe UI", Arial, sans-serif'
@@ -733,11 +733,11 @@ export async function renderCustomerLedgerCanvases(
         ctx.fillText(`${s.currency} Hesap Toplamı :`, labelEndX, curY + 24);
 
         const debitRightX = labelEndX + 12 + cols[4].w - 10;
-        ctx.fillStyle = '#be123c';
+        ctx.fillStyle = '#047857';
         ctx.fillText(formatLedgerNumber(s.totalDebit), debitRightX, curY + 24);
 
         const creditRightX = debitRightX + cols[5].w;
-        ctx.fillStyle = '#047857';
+        ctx.fillStyle = '#be123c';
         ctx.fillText(formatLedgerNumber(s.totalCredit), creditRightX, curY + 24);
 
         const balRightX = creditRightX + cols[6].w;

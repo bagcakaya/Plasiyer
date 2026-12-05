@@ -370,11 +370,11 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = ({
           <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm flex items-center justify-between">
             <div>
               <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Toplam Borç (Satış)</span>
-              <h3 className="text-lg font-bold text-red-600 dark:text-red-400 mt-0.5">
+              <h3 className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
                 {(statement?.summary.totalDebit ?? 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
               </h3>
             </div>
-            <div className="w-9 h-9 rounded-lg bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-400 flex items-center justify-center">
+            <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 flex items-center justify-center">
               <ArrowUpRight className="w-5 h-5" />
             </div>
           </div>
@@ -382,11 +382,11 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = ({
           <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm flex items-center justify-between">
             <div>
               <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Toplam Alacak (Tahsilat)</span>
-              <h3 className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+              <h3 className="text-lg font-bold text-rose-600 dark:text-rose-400 mt-0.5">
                 {(statement?.summary.totalCredit ?? 0).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
               </h3>
             </div>
-            <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 flex items-center justify-center">
+            <div className="w-9 h-9 rounded-lg bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400 flex items-center justify-center">
               <ArrowDownLeft className="w-5 h-5" />
             </div>
           </div>
@@ -396,9 +396,9 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = ({
               <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Net Bakiye Durumu</span>
               <h3 className={`text-lg font-bold mt-0.5 ${
                 netBalance > 0
-                  ? 'text-red-600 dark:text-red-400'
+                  ? 'text-emerald-600 dark:text-emerald-400'
                   : netBalance < 0
-                    ? 'text-emerald-600 dark:text-emerald-400'
+                    ? 'text-rose-600 dark:text-rose-400'
                     : 'text-slate-600 dark:text-slate-400'
               }`}>
                 {Math.abs(netBalance).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺
@@ -408,9 +408,11 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = ({
               </h3>
             </div>
             <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-              netBalance > 0 
-                ? 'bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-400' 
-                : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+              netBalance > 0
+                ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+                : netBalance < 0
+                ? 'bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400'
+                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
             }`}>
               <DollarSign className="w-5 h-5" />
             </div>
@@ -487,17 +489,17 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = ({
                         <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 max-w-xs truncate" title={m.description}>
                           {m.description || '-'}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-red-600 dark:text-red-400">
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                           {m.debit > 0 ? m.debit.toLocaleString('tr-TR', { minimumFractionDigits: 2 }) : '-'}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-rose-600 dark:text-rose-400">
                           {m.credit > 0 ? m.credit.toLocaleString('tr-TR', { minimumFractionDigits: 2 }) : '-'}
                         </td>
                         <td className={`py-2.5 px-3 text-right font-mono font-bold ${
                           m.balance > 0 
-                            ? 'text-red-600 dark:text-red-400' 
+                            ? 'text-emerald-600 dark:text-emerald-400' 
                             : m.balance < 0 
-                              ? 'text-emerald-600 dark:text-emerald-400' 
+                              ? 'text-rose-600 dark:text-rose-400' 
                               : 'text-slate-500'
                         }`}>
                           {m.balance.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ₺

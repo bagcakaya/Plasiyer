@@ -716,7 +716,7 @@ export const CustomerHistoryModal: React.FC<CustomerHistoryModalProps> = ({
                     <span className="text-[10px] font-bold text-slate-400 block truncate">
                       Toplam Borç
                     </span>
-                    <span className="font-extrabold text-rose-600 dark:text-rose-400 text-xs sm:text-sm truncate block">
+                    <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm truncate block">
                       {formatCurrency(financialTotals.totalDebit)}
                     </span>
                   </div>
@@ -724,7 +724,7 @@ export const CustomerHistoryModal: React.FC<CustomerHistoryModalProps> = ({
                     <span className="text-[10px] font-bold text-slate-400 block truncate">
                       Toplam Alacak
                     </span>
-                    <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm truncate block">
+                    <span className="font-extrabold text-rose-600 dark:text-rose-400 text-xs sm:text-sm truncate block">
                       {formatCurrency(financialTotals.totalCredit)}
                     </span>
                   </div>
@@ -732,7 +732,15 @@ export const CustomerHistoryModal: React.FC<CustomerHistoryModalProps> = ({
                     <span className="text-[10px] font-bold text-slate-400 block truncate">
                       Net Bakiye
                     </span>
-                    <span className="font-black text-slate-900 dark:text-white text-xs sm:text-sm truncate block">
+                    <span
+                      className={`font-black text-xs sm:text-sm truncate block ${
+                        financialTotals.netBalance > 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : financialTotals.netBalance < 0
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
                       {formatLedgerBalanceLabel(financialTotals.netBalance)} ₺
                     </span>
                   </div>
@@ -819,8 +827,8 @@ export const CustomerHistoryModal: React.FC<CustomerHistoryModalProps> = ({
                             <span
                               className={`text-xs sm:text-sm font-black block ${
                                 isCredit
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-rose-600 dark:text-rose-400'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
                               }`}
                             >
                               {formatCurrency(isCredit ? fn.credit : fn.debit, curr)}
@@ -924,8 +932,8 @@ export const CustomerHistoryModal: React.FC<CustomerHistoryModalProps> = ({
                               <span
                                 className={`font-black block truncate ${
                                   isCredit
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
                                 }`}
                               >
                                 {formatCurrency(isCredit ? fn.credit : fn.debit, curr)}
@@ -948,7 +956,15 @@ export const CustomerHistoryModal: React.FC<CustomerHistoryModalProps> = ({
                               <span className="text-[10px] font-bold text-slate-400 block">
                                 İşlem Sonrası Bakiye
                               </span>
-                              <span className="font-black text-slate-900 dark:text-white block truncate">
+                              <span
+                                className={`font-black block truncate ${
+                                  fn.balance !== undefined && fn.balance > 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : fn.balance !== undefined && fn.balance < 0
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-slate-900 dark:text-white'
+                                }`}
+                              >
                                 {fn.balance !== undefined
                                   ? `${formatLedgerBalanceLabel(fn.balance)} ${curr}`
                                   : '-'}

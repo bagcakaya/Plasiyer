@@ -229,7 +229,15 @@ export const DesktopSidebar: React.FC = () => {
             </div>
             <div className="flex items-center justify-between mt-1 text-[11px]">
               <span className="text-slate-400">Bakiye:</span>
-              <span className={`font-bold ${selectedCustomer.balance > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+              <span
+                className={`font-bold ${
+                  selectedCustomer.balance > 0
+                    ? 'text-emerald-400'
+                    : selectedCustomer.balance < 0
+                    ? 'text-rose-400'
+                    : 'text-slate-300'
+                }`}
+              >
                 ₺{selectedCustomer.balance.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
               </span>
             </div>

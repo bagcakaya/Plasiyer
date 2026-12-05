@@ -335,7 +335,11 @@ export const ReturnModal: React.FC = () => {
                   <div className="text-right">
                     <span className="text-[10px] text-slate-400 block font-medium">Güncel Bakiye</span>
                     <span className={`text-xs font-black ${
-                      activeCustomer.balance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+                      activeCustomer.balance > 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : activeCustomer.balance < 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-500 dark:text-slate-400'
                     }`}>
                       {formatCurrency(activeCustomer.balance)}
                     </span>
@@ -411,8 +415,10 @@ export const ReturnModal: React.FC = () => {
                           <span
                             className={`font-bold shrink-0 font-mono text-[11px] ${
                               c.balance > 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : c.balance < 0
                                 ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
                             {formatCurrency(c.balance)}
@@ -671,7 +677,18 @@ export const ReturnModal: React.FC = () => {
               <div className="pt-1.5 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 border-t border-rose-200/40 dark:border-rose-900/40">
                 <span>Müşteri Cari Bakiyesi:</span>
                 <span>
-                  {formatCurrency(activeCustomer.balance)} ➔ <strong className="text-emerald-600 dark:text-emerald-400">{formatCurrency(activeCustomer.balance - totals.grandTotal)}</strong>
+                  {formatCurrency(activeCustomer.balance)} ➔{' '}
+                  <strong
+                    className={
+                      activeCustomer.balance - totals.grandTotal > 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : activeCustomer.balance - totals.grandTotal < 0
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }
+                  >
+                    {formatCurrency(activeCustomer.balance - totals.grandTotal)}
+                  </strong>
                 </span>
               </div>
             </div>
