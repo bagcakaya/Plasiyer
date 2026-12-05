@@ -424,12 +424,8 @@ export const CatalogPage: React.FC = () => {
       matchedProd || findProductByScannedBarcode(products || [], scannedCode);
 
     if (matched) {
-      const existingQty = getItemQuantityInCart(matched.id);
       setScanToast({
-        message:
-          existingQty > 0
-            ? `"${matched.name}" sepette (${existingQty} ${matched.unit || 'Adet'})`
-            : `"${matched.name}" sepete eklendi!`,
+        message: `"${matched.name}" sepete eklendi!`,
         success: true,
       });
     } else {

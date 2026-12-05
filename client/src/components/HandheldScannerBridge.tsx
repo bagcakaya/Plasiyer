@@ -1,21 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import {
-  ScanBarcode,
-  Plus,
-  Minus,
-  Trash2,
-  ShoppingCart,
-  X,
-  AlertCircle,
-  Package,
-} from 'lucide-react';
+import { X, AlertCircle, CheckCircle2, ShoppingCart } from 'lucide-react';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
-import { resolveMediaAssetUrl } from '../services/apiService';
 import { filterProductsForPlasiyer } from '../utils/plasiyerScope';
 import { soundNotification } from '../utils/soundNotification';
-import { ColoredBarcode } from './ColoredBarcode';
+import { ScannedProductInfoCard } from './ScannedProductInfoCard';
 import {
   cleanScannedBarcode,
   dispatchHardwareBarcode,
@@ -30,15 +20,9 @@ export const HandheldScannerBridge: React.FC = () => {
     currentUser,
     isCompanyManager,
     canSellOutOfStock,
-    isQuoteSelectMode,
     userRole,
     cart,
     addToCart,
-    updateCartItemQuantity,
-    removeFromCart,
-    calculateCustomerPrice,
-    selectedCustomer,
-    currentCustomerUser,
     setActiveTab,
   } = useApp();
 
@@ -53,33 +37,21 @@ export const HandheldScannerBridge: React.FC = () => {
   const productsRef = useRef<Product[]>(products);
   productsRef.current = products;
 
+  // Okutulan ama henüz sepete EKLENMEMİŞ ürün (Fiyat + Lokasyon Stok bilgi formu)
   const [scannedProduct, setScannedProduct] = useState<Product | null>(null);
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
-  const [outOfStockMessage, setOutOfStockMessage] = useState<string | null>(null);
-  const [qtyDraft, setQtyDraft] = useState<string | null>(null);
-  const [isEditingQty, setIsEditingQty] = useState<boolean>(false);
+  const [addedMessage, setAddedMessage] = useState<string | null>(null);
 
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastEmitRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
 
-  const scheduleAutoHide = (ms = 8500) => {
+  const scheduleAutoHide = (ms = 4500) => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     hideTimerRef.current = setTimeout(() => {
-      setScannedProduct(null);
       setNotFoundCode(null);
-      setOutOfStockMessage(null);
-      setQtyDraft(null);
+      setAddedMessage(null);
     }, ms);
   };
-
-  useEffect(() => {
-    if (isEditingQty && hideTimerRef.current) {
-      clearTimeout(hideTimerRef.current);
-    } else if (!isEditingQty && (scannedProduct || notFoundCode || outOfStockMessage)) {
-      scheduleAutoHide(7500);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isEditingQty]);
 
   const handleGlobalScan = (rawCode: string) => {
     const code = cleanScannedBarcode(rawCode);
@@ -101,34 +73,16 @@ export const HandheldScannerBridge: React.FC = () => {
 
     const matched = findProductByScannedBarcode(productsRef.current, code);
     if (matched) {
-      if (
-        (matched.stockQuantity ?? 0) <= 0 &&
-        !isQuoteSelectMode &&
-        !canSellOutOfStock
-      ) {
-        soundNotification.playBarcodeErrorBeep();
-        setScannedProduct(null);
-        setNotFoundCode(null);
-        setOutOfStockMessage(`"${matched.name}" stokta bulunmuyor (Stoksuz satış yetkisi kapalı)`);
-        scheduleAutoHide(4500);
-        return;
-      }
-
+      // Sepete OTOMATİK EKLEMEZ: Fiyat ve lokasyon stok bilgisini gösterir, kullanıcı "Sepete Ekle" derse eklenir
       soundNotification.playBarcodeBeep();
-      const existingInCart =
-        cart.find((i) => i.productId === matched.id && !i.isGift)?.quantity || 0;
-      if (existingInCart <= 0) {
-        addToCart(matched, 1);
-      }
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
       setNotFoundCode(null);
-      setOutOfStockMessage(null);
-      setQtyDraft(null);
+      setAddedMessage(null);
       setScannedProduct(matched);
-      scheduleAutoHide(8500);
     } else {
       soundNotification.playBarcodeErrorBeep();
       setScannedProduct(null);
-      setOutOfStockMessage(null);
+      setAddedMessage(null);
       setNotFoundCode(code);
       scheduleAutoHide(4500);
     }
@@ -241,42 +195,38 @@ export const HandheldScannerBridge: React.FC = () => {
     };
   }, [isAuthenticated]);
 
-  if (!scannedProduct && !notFoundCode && !outOfStockMessage) return null;
 
-  const activeCustomer = userRole === 'customer' ? currentCustomerUser : selectedCustomer;
-  const inCartItem = scannedProduct
-    ? cart.find((c) => c.productId === scannedProduct.id && !c.isGift)
-    : undefined;
-  const currentQty = inCartItem?.quantity || 0;
-  const priceInfo = scannedProduct
-    ? calculateCustomerPrice(scannedProduct, activeCustomer)
-    : null;
-  const imgUrl = scannedProduct?.image
-    ? scannedProduct.image.startsWith('data:')
-      ? scannedProduct.image
-      : resolveMediaAssetUrl(scannedProduct.image) || scannedProduct.image
-    : undefined;
+  const handleAddScanned = (quantity: number) => {
+    if (!scannedProduct) return;
+    addToCart(scannedProduct, quantity);
+    const qtyText = quantity.toLocaleString('tr-TR', { maximumFractionDigits: 3 });
+    setAddedMessage(`"${scannedProduct.name}" sepete eklendi (${qtyText} ${scannedProduct.unit || 'Adet'})`);
+    setScannedProduct(null);
+    scheduleAutoHide(3500);
+  };
+
+  if (!scannedProduct && !notFoundCode && !addedMessage) return null;
+
+  // Okutulan ürün bilgi formu (Fiyat + Lokasyon Stok) — sepete yalnızca kullanıcı onaylarsa eklenir
+  if (scannedProduct) {
+    return (
+      <div
+        onClick={() => setScannedProduct(null)}
+        className="fixed inset-0 z-[140] bg-slate-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] animate-fadeIn"
+      >
+        <ScannedProductInfoCard
+          product={scannedProduct}
+          onAdd={handleAddScanned}
+          onClose={() => setScannedProduct(null)}
+          className="max-w-md"
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="fixed left-3 right-3 bottom-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] md:bottom-5 md:left-auto md:right-6 md:w-[430px] z-[75] animate-fadeIn">
-      {outOfStockMessage ? (
-        <div className="bg-amber-600 text-white rounded-2xl p-3.5 shadow-2xl border border-amber-400/50 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <AlertCircle className="w-5 h-5 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-extrabold">Stokta Bulunmuyor • Satışa Kapalı</div>
-              <div className="text-[11px] opacity-95 truncate">{outOfStockMessage}</div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setOutOfStockMessage(null)}
-            className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 transition shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      ) : notFoundCode ? (
+      {notFoundCode ? (
         <div className="bg-rose-600 text-white rounded-2xl p-3.5 shadow-2xl border border-rose-400/50 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertCircle className="w-5 h-5 shrink-0" />
@@ -293,177 +243,34 @@ export const HandheldScannerBridge: React.FC = () => {
             <X className="w-4 h-4" />
           </button>
         </div>
-      ) : scannedProduct && priceInfo ? (
-        <div className="bg-slate-900 text-white rounded-2xl p-3.5 shadow-2xl border border-emerald-500/50 space-y-2.5">
-          {/* Üst Bilgi Başlığı */}
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 font-extrabold text-emerald-400">
-              <ScanBarcode className="w-3.5 h-3.5" />
-              <span>Barkod Okundu • Sepete Eklendi</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setScannedProduct(null);
-                setQtyDraft(null);
-              }}
-              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
-              title="Kapat"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+      ) : addedMessage ? (
+        <div className="bg-emerald-600 text-white rounded-2xl p-3.5 shadow-2xl border border-emerald-400/50 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CheckCircle2 className="w-5 h-5 shrink-0" />
+            <div className="text-xs font-extrabold truncate">{addedMessage}</div>
           </div>
-
-          {/* Ürün Bilgisi + Miktar (+ / - ve Elle Giriş) */}
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-12 h-12 rounded-xl bg-white border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
-                {imgUrl ? (
-                  <img
-                    src={imgUrl}
-                    alt={scannedProduct.name}
-                    className="w-full h-full object-contain p-0.5"
-                  />
-                ) : (
-                  <Package className="w-5 h-5 text-slate-400" />
-                )}
-              </div>
-
-              <div className="min-w-0">
-                <div className="text-xs sm:text-sm font-extrabold text-white truncate">
-                  {scannedProduct.name}
-                </div>
-                <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-xs font-extrabold text-emerald-400">
-                    {priceInfo.customerPrice.toLocaleString('tr-TR', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}{' '}
-                    ₺
-                  </span>
-                  {scannedProduct.barcode ? (
-                    <ColoredBarcode
-                      value={scannedProduct.barcode}
-                      darkSurface
-                      className="text-[11px] truncate"
-                    />
-                  ) : (
-                    <span className="text-[10px] font-mono text-slate-400 truncate">
-                      {scannedProduct.code}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* + / - ve Elle Yazılabilir Miktar Kutusu */}
-            <div className="inline-flex items-center rounded-xl border-2 border-emerald-500 bg-slate-800 overflow-hidden shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {cart.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
-                  setQtyDraft(null);
-                  if (currentQty <= 1) {
-                    removeFromCart(scannedProduct.id);
-                    setScannedProduct(null);
-                  } else {
-                    updateCartItemQuantity(
-                      scannedProduct.id,
-                      Number((currentQty - 1).toFixed(4))
-                    );
-                    scheduleAutoHide(8500);
-                  }
-                }}
-                className="w-8 h-9 flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-white transition active:scale-95"
-                title={currentQty <= 1 ? 'Sepetten Çıkar' : 'Azalt (-)'}
-              >
-                {currentQty <= 1 ? (
-                  <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                ) : (
-                  <Minus className="w-3.5 h-3.5" />
-                )}
-              </button>
-
-              <input
-                type="text"
-                inputMode="decimal"
-                value={qtyDraft !== null ? qtyDraft : String(currentQty)}
-                onFocus={(e) => {
-                  setIsEditingQty(true);
-                  e.currentTarget.select();
-                }}
-                onChange={(e) => {
-                  const raw = e.target.value.replace(/[^0-9.,]/g, '');
-                  setQtyDraft(raw);
-                  const parsed = parseFloat(raw.replace(',', '.'));
-                  if (Number.isFinite(parsed) && parsed > 0) {
-                    if (currentQty === 0) {
-                      addToCart(scannedProduct, Number(parsed.toFixed(4)));
-                    } else {
-                      updateCartItemQuantity(scannedProduct.id, Number(parsed.toFixed(4)));
-                    }
-                  }
-                }}
-                onBlur={() => {
-                  setIsEditingQty(false);
-                  if (qtyDraft !== null) {
-                    const parsed = parseFloat(qtyDraft.replace(',', '.'));
-                    if (qtyDraft.trim() === '0' || (Number.isFinite(parsed) && parsed <= 0)) {
-                      removeFromCart(scannedProduct.id);
-                      setScannedProduct(null);
-                    }
-                    setQtyDraft(null);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="w-12 h-9 text-center text-xs sm:text-sm font-extrabold text-emerald-300 bg-slate-900/70 focus:outline-none focus:bg-slate-900"
-                aria-label="Miktar"
-              />
-
-              <button
-                type="button"
-                onClick={() => {
-                  setQtyDraft(null);
-                  if (currentQty === 0) {
-                    addToCart(scannedProduct, 1);
-                  } else {
-                    updateCartItemQuantity(
-                      scannedProduct.id,
-                      Number((currentQty + 1).toFixed(4))
-                    );
-                  }
-                  scheduleAutoHide(8500);
-                }}
-                className="w-8 h-9 flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white transition active:scale-95"
-                title="Artır (+)"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Alt Kısayol: Sepete Git */}
-          {cart.length > 0 && (
-            <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px]">
-              <span className="text-slate-400">
-                Sepette toplam <strong className="text-white">{cart.length} çeşit</strong> ürün var
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setScannedProduct(null);
+                  setAddedMessage(null);
                   setActiveTab('cart');
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition active:scale-95"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-[11px] font-bold transition"
               >
-                <ShoppingCart className="w-3 h-3" />
+                <ShoppingCart className="w-3.5 h-3.5" />
                 <span>Sepete Git</span>
               </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => setAddedMessage(null)}
+              className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 transition"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       ) : null}
     </div>
