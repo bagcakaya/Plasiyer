@@ -14,7 +14,6 @@ import {
   Minus,
   Trash2,
   Repeat,
-  Sparkles,
   ScanBarcode,
   Package,
 } from 'lucide-react';
@@ -80,12 +79,12 @@ export function canUseLiveWebRtcCamera(): boolean {
  * (FOTOĞRAF) açmak yerine %100 Canlı Video Akışı + Kırmızı Barkod Okuma Çizgisi içeren izole HTTPS okuyucuyu açar.
  * iOS Safari / PWA açılır pencere engeline takılmaması için doğrudan buton tıklaması (onClick) içinde çağrılmalıdır.
  */
-export function openLiveBarcodeBridgePopup(options?: { selectOnly?: boolean }): string | null {
+export function openLiveBarcodeBridgePopup(_options?: { selectOnly?: boolean }): string | null {
   if (typeof window === 'undefined') return null;
   const rand = Math.random().toString(36).slice(2, 10);
   const sid = `scan-${Date.now()}-${rand}`;
   const currentOrigin = window.location.origin;
-  const singleFlag = options?.selectOnly ? '&single=1' : '';
+  const singleFlag = '&single=1';
   const bridgeUrl = `${LIVE_BARCODE_BRIDGE_BASE}/api/barcode-bridge?sid=${encodeURIComponent(
     sid
   )}&origin=${encodeURIComponent(currentOrigin)}${singleFlag}`;
@@ -152,9 +151,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [scanFlash, setScanFlash] = useState<boolean>(false);
   const [activeBridgeSid, setActiveBridgeSid] = useState<string | null>(bridgeSessionId);
 
-  // Seri (Sürekli) Okuma Modu vs Tekli Okuma Modu
-  const [continuousMode, setContinuousMode] = useState<boolean>(true);
-
   // Son okunan ürün ve miktar taslağı
   const [lastScannedProduct, setLastScannedProduct] = useState<Product | null>(null);
   const [scanStatusMessage, setScanStatusMessage] = useState<string | null>(null);
@@ -169,6 +165,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const wedgeAutoSubmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const scanLockedRef = useRef<boolean>(false);
   const lastScanTimestampRef = useRef<number>(0);
   const lastScannedCodeRef = useRef<string>('');
   const processedBridgeSeqRef = useRef<number>(0);
@@ -214,19 +211,19 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  // Barkod Çözümlendiğinde (Canlı Kamera, HTTPS Köprü Kamera ve El Terminali Lazer Okuyucu ortak kullanır)
+  // Barkod Çözümlendiğinde: Yalnızca TEK SEFER okur, kamerayı anında kilitler/kapatır ve sepetteki ürün adedini katlamaz
   const handleDecodedBarcode = (
     rawCode: string,
     fromHardware = false,
     deltaQty = 1,
     bypassCooldown = false
   ) => {
+    if (scanLockedRef.current) return;
     const code = cleanScannedBarcode(rawCode);
     if (!code) return;
 
     const now = Date.now();
     if (!bypassCooldown) {
-      // Kamera aynı kareyi üst üste okumasın diye 1.2s koruma; El Terminali fiziksel tetikte ise her basışta okusun (180ms)
       const minInterval = fromHardware ? 180 : 1200;
       if (code === lastScannedCodeRef.current && now - lastScanTimestampRef.current < minInterval) {
         return;
@@ -238,22 +235,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     const matched = findProductByScannedBarcode(productsRef.current, code);
 
     if (matched) {
-      if (deltaQty < 0 && !selectOnly) {
-        const existing =
-          cartRef.current.find((i) => i.productId === matched.id && !i.isGift)?.quantity || 0;
-        const nextQty = Number((existing + deltaQty).toFixed(4));
-        if (nextQty <= 0) {
-          removeFromCart(matched.id);
-          setLastScannedProduct(null);
-          setScanStatusMessage(`"${matched.name}" sepetten çıkarıldı.`);
-        } else {
-          updateCartItemQuantity(matched.id, nextQty);
-          setLastScannedProduct(matched);
-          setScanStatusMessage(`"${matched.name}" miktarı güncellendi (${nextQty}).`);
-        }
-        return;
-      }
-
       if (
         !selectOnly &&
         (matched.stockQuantity ?? 0) <= 0 &&
@@ -266,23 +247,36 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         return;
       }
 
+      // İlk geçerli okumada anında kilitle — ikinci kez asla okumasın!
+      scanLockedRef.current = true;
       triggerScanFlash();
       soundNotification.playBarcodeBeep();
       setLastScannedProduct(matched);
       setQtyDraft(null);
-      setScanStatusMessage(`"${matched.name}" eklendi!`);
+
+      const existingQty =
+        cartRef.current.find((i) => i.productId === matched.id && !i.isGift)?.quantity || 0;
 
       if (!selectOnly) {
-        addToCart(matched, Math.max(1, deltaQty));
+        if (existingQty <= 0 && deltaQty > 0) {
+          addToCart(matched, 1);
+          setScanStatusMessage(`"${matched.name}" sepete eklendi!`);
+        } else {
+          setScanStatusMessage(`"${matched.name}" zaten sepette mevcut (${existingQty} ${matched.unit || 'Adet'}).`);
+        }
+      } else {
+        setScanStatusMessage(`"${matched.name}" seçildi!`);
       }
 
       if (onScan) {
         onScan(code, matched);
       }
 
-      if (selectOnly || !continuousMode) {
-        stopScanner().finally(onClose);
-      }
+      stopScanner().finally(() => {
+        setTimeout(() => {
+          onClose();
+        }, 260);
+      });
     } else {
       soundNotification.playBarcodeErrorBeep();
       setLastScannedProduct(null);
@@ -640,6 +634,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      scanLockedRef.current = false;
+      lastScannedCodeRef.current = '';
+      lastScanTimestampRef.current = 0;
       if (typeof document !== 'undefined') {
         (document.activeElement as HTMLElement | null)?.blur?.();
       }
@@ -659,6 +656,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       }
     } else {
       stopScanner();
+      scanLockedRef.current = false;
       setLastScannedProduct(null);
       setScanStatusMessage(null);
       setQtyDraft(null);
@@ -719,14 +717,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               <span className="font-extrabold text-sm">
                 {scanMode === 'handheld' ? 'El Terminali Okuyucu' : 'Barkod Okuyucu'}
               </span>
-              <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                  continuousMode
-                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                    : 'bg-blue-500/20 text-blue-400'
-                }`}
-              >
-                {continuousMode ? 'Seri Okuma' : 'Tekli Okuma'}
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">
+                Tek Okuma
               </span>
             </div>
           </div>
@@ -762,21 +754,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               )}
             </button>
           )}
-
-          {/* Sürekli Okuma Modu */}
-          <button
-            type="button"
-            onClick={() => setContinuousMode(!continuousMode)}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 border ${
-              continuousMode
-                ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-600/30'
-                : 'bg-slate-800 text-slate-300 border-slate-700'
-            }`}
-            title="Seri Tarama Modunu Aç/Kapat"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Seri Mod</span>
-          </button>
 
           {scanMode === 'camera' && maxZoom >= 1.6 && (
             <button

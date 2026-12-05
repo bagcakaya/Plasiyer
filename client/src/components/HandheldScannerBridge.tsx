@@ -115,7 +115,11 @@ export const HandheldScannerBridge: React.FC = () => {
       }
 
       soundNotification.playBarcodeBeep();
-      addToCart(matched, 1);
+      const existingInCart =
+        cart.find((i) => i.productId === matched.id && !i.isGift)?.quantity || 0;
+      if (existingInCart <= 0) {
+        addToCart(matched, 1);
+      }
       setNotFoundCode(null);
       setOutOfStockMessage(null);
       setQtyDraft(null);

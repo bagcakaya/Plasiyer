@@ -940,9 +940,10 @@ app.get('/api/barcode-bridge', (req, res) => {
       var params = new URLSearchParams(window.location.search);
       var sid = params.get('sid') || '';
       var orig = params.get('origin') || '';
-      var isSingleParam = params.get('single') === '1';
+      var isSingleParam = true;
 
-      var continuous = !isSingleParam;
+      var continuous = false;
+      var scanLocked = false;
       var facing = 'environment';
       var scanner = null;
       var torchOn = false;
@@ -1087,8 +1088,10 @@ app.get('/api/barcode-bridge', (req, res) => {
       }
 
       function handleCode(raw, fromManual) {
+        if (scanLocked) return;
         var code = String(raw || '').replace(/[\\x00-\\x1F\\x7F]/g, '').trim();
         if (!code) return;
+        scanLocked = true;
         var now = Date.now();
         if (!fromManual && code === lastCode && now - lastCodeAt < 1250) {
           return;
