@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
+import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 import { getEffectiveCompanyCode, resolveMediaAssetUrl } from '../services/apiService';
 import {
   compressImageFileToDataUrl,
@@ -207,7 +208,11 @@ export const CustomerQuoteModal: React.FC<CustomerQuoteModalProps> = ({
 
   const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const allCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const allCustomers = useMemo(
+    () => filterCustomersForPlasiyer(rawCustomers, currentUser, isCompanyManager),
+    [rawCustomers, currentUser, isCompanyManager]
+  );
   const allProducts = useLiveQuery(() => db.products.toArray(), []) || [];
   const allSavedQuotes =
     useLiveQuery(() => db.quotes.orderBy('createdAt').reverse().toArray(), []) || [];

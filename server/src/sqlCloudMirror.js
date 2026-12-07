@@ -174,19 +174,12 @@ export const sqlCloudMirror = {
     });
   },
 
-  async getCustomers(cfg, salesRepCode) {
+  async getCustomers(cfg) {
     const key = makeMirrorKey(cfg);
     if (!key) return null;
     const data = await getMirrorJson(key, 'customers.json');
     if (!data || data.authHash !== makeAuthHash(cfg) || !Array.isArray(data.items)) {
       return null;
-    }
-    if (salesRepCode && String(salesRepCode).trim()) {
-      const repUpper = String(salesRepCode).trim().toUpperCase();
-      const filtered = data.items.filter(
-        (c) => !c.salesRepCode || String(c.salesRepCode).trim().toUpperCase() === repUpper
-      );
-      return filtered.length > 0 ? filtered : data.items;
     }
     return data.items;
   },

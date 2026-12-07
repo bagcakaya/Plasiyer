@@ -48,6 +48,7 @@ import {
   LICENSE_EXPIRED_SESSION_KEY,
   plasiyerAuthService,
 } from '../services/plasiyerAuthService';
+import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 
 export interface QuotePriceOverride {
   unitPriceInclVat: number;
@@ -1612,6 +1613,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
   }, [serverConfig.apiUrl]);
+
+  // Plasiyer modunda kendine tanımlı rutlarda yer almayan bir cari asla seçili kalamaz;
+  // ayrıca eski önbellek şemasından (erpRouteSynced olmayan) cari varsa arka planda anında taze ERP12 rut-cari şemasını çek
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'plasiyer' || isCompanyManager) return;
+    if (!selectedCustomer) return;
+    let cancelled = false;
+    (async () => {
+      const latest = (await db.customers.get(selectedCustomer.id)) || selectedCustomer;
+      if (cancelled) return;
+      const allowed = filterCustomersForPlasiyer([latest], currentUser, isCompanyManager);
+      if (allowed.length === 0) {
+        setSelectedCustomer(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, isCompanyManager, selectedCustomer]);
+
+  useEffect(() => {
+    if (!currentUser || isDemoMode(serverConfig)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const sample = await db.customers.limit(1).toArray();
+        const cCode = (serverConfig.companyCode || currentUser.companyCode || '')
+          .trim()
+          .toUpperCase();
+        const hasRoutesCache =
+          Boolean(cCode) && localStorage.getItem(`plasiyer_erp_routes_${cCode}`) !== null;
+        const needsRouteSchemaUpgrade =
+          sample.length === 0 || !sample[0]?.erpRouteSynced || !hasRoutesCache;
+        if (!needsRouteSchemaUpgrade || cancelled) return;
+
+        const repCode = (currentUser.salesRepCode || currentUser.code || '').trim();
+        const [freshCusts] = await Promise.all([
+          apiService.fetchCustomers(serverConfig, repCode, true).catch(() => null),
+          apiService.fetchErpRoutes(serverConfig, true).catch(() => []),
+        ]);
+        if (cancelled || !Array.isArray(freshCusts)) return;
+        await db.transaction('rw', db.customers, async () => {
+          const newIds = new Set(freshCusts.map((c) => String(c.id)));
+          const allKeys = await db.customers.toCollection().primaryKeys();
+          const obsolete = allKeys.filter((k) => !newIds.has(String(k)));
+          if (obsolete.length > 0) {
+            await db.customers.bulkDelete(obsolete as string[]);
+          }
+          if (freshCusts.length > 0) {
+            await db.customers.bulkPut(freshCusts);
+          }
+        });
+      } catch {
+        // ignore offline
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    currentUser?.id,
+    currentUser?.companyCode,
+    currentUser?.salesRepCode,
+    serverConfig.companyCode,
+    serverConfig.apiUrl,
+  ]);
 
   // Başlangıç tohum verisi kontrolü ve mevcut yerel siparişlerin/carilerin KDV Dahil & İskonto normalizasyonu
   useEffect(() => {

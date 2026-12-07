@@ -2429,17 +2429,9 @@ export const AdminPortalPage: React.FC = () => {
 
                           {!isMgr && (
                             <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
-                                  acc.viewAllRoutes
-                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                }`}
-                              >
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
                                 <MapPin className="w-3 h-3" />
-                                <span>
-                                  {acc.viewAllRoutes ? 'Tüm Rut Bölgeleri' : 'Sadece Kendi Rutları'}
-                                </span>
+                                <span>Sadece Tanımlı Rutları</span>
                               </span>
 
                               <span

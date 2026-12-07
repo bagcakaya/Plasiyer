@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
@@ -8,7 +8,10 @@ import type {
   NoOrderReason,
   ErpRouteDefinition,
 } from '../types';
-import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
+import {
+  filterCustomersForPlasiyer,
+  getAuthorizedErpRoutesForUser,
+} from '../utils/plasiyerScope';
 import { apiService } from '../services/apiService';
 import { formatFullName, plasiyerAuthService } from '../services/plasiyerAuthService';
 import {
@@ -58,12 +61,6 @@ const toLocalIsoDate = (d: Date = new Date()): string => {
   const day = String(d.getDate()).padStart(2, '0');
   return `${yr}-${mo}-${day}`;
 };
-
-const normalizePersonText = (val?: string | null): string =>
-  String(val || '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toLocaleUpperCase('tr-TR');
 
 const STOPS_INITIAL_LIMIT = 40;
 
@@ -157,67 +154,18 @@ export const RoutePlanPage: React.FC = () => {
       );
   }, [currentUser, serverConfig.companyCode, salesRep.code]);
 
-  const doesRouteMatchLoggedInPersonnel = useCallback(
-    (route: ErpRouteDefinition): boolean => {
-      const userRepCode = (
-        currentUser?.salesRepCode ||
-        currentUser?.code ||
-        salesRep.code ||
-        ''
-      )
-        .trim()
-        .toUpperCase();
-      const userErpCariId = String(matchedSelfAccount?.erpCariId || '').trim();
-      const userErpCariCode = String(matchedSelfAccount?.erpCariCode || '')
-        .trim()
-        .toUpperCase();
-
-      const normSalesName = normalizePersonText(salesRep.name);
-      const normUserName = normalizePersonText(currentUser?.name);
-      const normAccName = matchedSelfAccount
-        ? normalizePersonText(
-            formatFullName(matchedSelfAccount.firstName, matchedSelfAccount.lastName)
-          )
-        : '';
-
-      const rRepCode = String(route.repCode || '').trim().toUpperCase();
-      const rCariId = String(route.personelCariId || '').trim();
-      const rCariCode = String(route.personelCariCode || '').trim().toUpperCase();
-      const rPersonName = normalizePersonText(route.personelName);
-
-      if (rRepCode && userRepCode && rRepCode === userRepCode) return true;
-      if (rCariId && userErpCariId && rCariId === userErpCariId) return true;
-      if (
-        rCariCode &&
-        ((userErpCariCode && rCariCode === userErpCariCode) ||
-          (userRepCode && rCariCode === userRepCode))
-      ) {
-        return true;
-      }
-      if (
-        rPersonName &&
-        ((normSalesName && rPersonName === normSalesName) ||
-          (normUserName && rPersonName === normUserName) ||
-          (normAccName && rPersonName === normAccName))
-      ) {
-        return true;
-      }
-      return false;
-    },
-    [currentUser, salesRep.code, salesRep.name, matchedSelfAccount]
-  );
-
   const visibleRoutes = useMemo(() => {
-    if (isManagerUser) {
-      return [...allErpRoutes].sort((a, b) => {
-        const aSelf = doesRouteMatchLoggedInPersonnel(a) ? 0 : 1;
-        const bSelf = doesRouteMatchLoggedInPersonnel(b) ? 0 : 1;
-        if (aSelf !== bSelf) return aSelf - bSelf;
-        return (a.siraNo || 0) - (b.siraNo || 0);
-      });
-    }
-    return allErpRoutes.filter((r) => doesRouteMatchLoggedInPersonnel(r));
-  }, [allErpRoutes, isManagerUser, doesRouteMatchLoggedInPersonnel]);
+    const accName = matchedSelfAccount
+      ? formatFullName(matchedSelfAccount.firstName, matchedSelfAccount.lastName)
+      : '';
+    return getAuthorizedErpRoutesForUser(
+      allErpRoutes,
+      currentUser,
+      isManagerUser,
+      undefined,
+      [salesRep.name, accName]
+    );
+  }, [allErpRoutes, currentUser, isManagerUser, salesRep.name, matchedSelfAccount]);
 
   useEffect(() => {
     if (visibleRoutes.length === 0) {
@@ -366,82 +314,110 @@ export const RoutePlanPage: React.FC = () => {
       [todayIso]
     ) || [];
 
+  const routeVisitSyncChainRef = useRef<Promise<VisitRecord[]>>(Promise.resolve([]));
+
   const ensureRouteVisitsSynced = useCallback(async (): Promise<VisitRecord[]> => {
     if (!activeRoute) return [];
-    const existingAll = await db.visits.where('visitDate').equals(todayIso).toArray();
-    const existingForRoute = existingAll.filter((v) => v.erpRouteId === activeRoute.routeId);
-    const byStopKey = new Map<string, VisitRecord>();
-    for (const ex of existingForRoute) {
-      const key = ex.erpStopId || ex.customerId;
-      if (key && !byStopKey.has(key)) {
-        byStopKey.set(key, ex);
+    const runSync = async (): Promise<VisitRecord[]> => {
+      const existingAll = await db.visits.where('visitDate').equals(todayIso).toArray();
+      const existingForRoute = existingAll.filter((v) => v.erpRouteId === activeRoute.routeId);
+      const byStopKey = new Map<string, VisitRecord>();
+      const duplicateIds: number[] = [];
+
+      // Varsa mükerrer (aynı stopId/customerId ile çift yazılmış) kayıtları temizle; aktif/tamamlanmış durumu önceliklendir
+      const sortedExisting = [...existingForRoute].sort((a, b) => {
+        const prio = (s: VisitRecord['status']) =>
+          s === 'in_progress' ? 0 : s === 'completed' || s === 'skipped' ? 1 : 2;
+        return prio(a.status) - prio(b.status);
+      });
+      for (const ex of sortedExisting) {
+        const key = ex.erpStopId || ex.customerId;
+        if (!key) continue;
+        if (!byStopKey.has(key)) {
+          byStopKey.set(key, ex);
+        } else if (ex.id) {
+          duplicateIds.push(ex.id);
+        }
       }
-    }
 
-    const validStopKeys = new Set<string>();
-    const toInsert: VisitRecord[] = [];
+      const validStopKeys = new Set<string>();
+      const toInsert: VisitRecord[] = [];
 
-    activeRoute.stops.forEach((stop, idx) => {
-      const stopKey = stop.stopId || stop.customerId;
-      validStopKeys.add(stopKey);
-      const found = byStopKey.get(stopKey);
-      if (!found) {
-        toInsert.push({
-          customerId: stop.customerId,
-          customerCode: stop.customerCode || stop.cardCode,
-          customerName: stop.customerName,
-          customerAddress: stop.address || undefined,
-          salesRepCode: activeRoute.repCode || salesRep.code,
-          visitDate: todayIso,
-          dayOfWeek: todayDayNum,
-          status: 'pending',
-          synced: true,
-          routeOrder: idx + 1,
-          erpRouteId: activeRoute.routeId,
-          erpRouteName: activeRoute.routeName,
-          erpStopId: stop.stopId,
-          cardCode: stop.cardCode || stop.customerCode,
-          extraName: stop.extraName || undefined,
-        });
-      } else if (
-        found.id &&
-        (found.customerName !== stop.customerName ||
-          (stop.address && found.customerAddress !== stop.address) ||
-          found.cardCode !== (stop.cardCode || stop.customerCode) ||
-          found.extraName !== (stop.extraName || undefined))
-      ) {
-        db.visits
-          .update(found.id, {
+      activeRoute.stops.forEach((stop, idx) => {
+        const stopKey = stop.stopId || stop.customerId;
+        if (validStopKeys.has(stopKey)) return;
+        validStopKeys.add(stopKey);
+        const found = byStopKey.get(stopKey);
+        if (!found) {
+          toInsert.push({
+            customerId: stop.customerId,
+            customerCode: stop.customerCode || stop.cardCode,
             customerName: stop.customerName,
-            customerAddress: stop.address || found.customerAddress,
+            customerAddress: stop.address || undefined,
+            salesRepCode: activeRoute.repCode || salesRep.code,
+            visitDate: todayIso,
+            dayOfWeek: todayDayNum,
+            status: 'pending',
+            synced: true,
+            routeOrder: idx + 1,
+            erpRouteId: activeRoute.routeId,
+            erpRouteName: activeRoute.routeName,
+            erpStopId: stop.stopId,
             cardCode: stop.cardCode || stop.customerCode,
             extraName: stop.extraName || undefined,
-            erpRouteName: activeRoute.routeName,
-          })
-          .catch(() => {});
+          });
+        } else if (
+          found.id &&
+          (found.customerName !== stop.customerName ||
+            (stop.address && found.customerAddress !== stop.address) ||
+            found.cardCode !== (stop.cardCode || stop.customerCode) ||
+            found.extraName !== (stop.extraName || undefined))
+        ) {
+          db.visits
+            .update(found.id, {
+              customerName: stop.customerName,
+              customerAddress: stop.address || found.customerAddress,
+              cardCode: stop.cardCode || stop.customerCode,
+              extraName: stop.extraName || undefined,
+              erpRouteName: activeRoute.routeName,
+            })
+            .catch(() => {});
+        }
+      });
+
+      const staleIds = existingForRoute
+        .filter(
+          (ex) =>
+            ex.id &&
+            ex.status === 'pending' &&
+            !validStopKeys.has(ex.erpStopId || ex.customerId)
+        )
+        .map((ex) => ex.id as number);
+
+      const idsToDelete = Array.from(new Set([...duplicateIds, ...staleIds]));
+      if (idsToDelete.length > 0) {
+        await db.visits.bulkDelete(idsToDelete).catch(() => {});
       }
-    });
+      if (toInsert.length > 0) {
+        await db.visits.bulkAdd(toInsert).catch(() => {});
+      }
 
-    const staleIds = existingForRoute
-      .filter(
-        (ex) =>
-          ex.id &&
-          ex.status === 'pending' &&
-          !validStopKeys.has(ex.erpStopId || ex.customerId)
-      )
-      .map((ex) => ex.id as number);
+      const finalRows = await db.visits.where('visitDate').equals(todayIso).toArray();
+      const uniqueFinal = new Map<string, VisitRecord>();
+      for (const v of finalRows) {
+        if (v.erpRouteId !== activeRoute.routeId) continue;
+        const k = v.erpStopId || v.customerId;
+        if (!k || uniqueFinal.has(k)) continue;
+        uniqueFinal.set(k, v);
+      }
+      return Array.from(uniqueFinal.values()).sort(
+        (a, b) => (a.routeOrder ?? 999999) - (b.routeOrder ?? 999999)
+      );
+    };
 
-    if (staleIds.length > 0) {
-      await db.visits.bulkDelete(staleIds).catch(() => {});
-    }
-    if (toInsert.length > 0) {
-      await db.visits.bulkAdd(toInsert).catch(() => {});
-    }
-
-    const finalRows = await db.visits.where('visitDate').equals(todayIso).toArray();
-    return finalRows
-      .filter((v) => v.erpRouteId === activeRoute.routeId)
-      .sort((a, b) => (a.routeOrder ?? 999999) - (b.routeOrder ?? 999999));
+    const nextPromise = routeVisitSyncChainRef.current.then(runSync, runSync);
+    routeVisitSyncChainRef.current = nextPromise;
+    return nextPromise;
   }, [activeRoute, todayIso, todayDayNum, salesRep.code]);
 
   useEffect(() => {
@@ -450,9 +426,31 @@ export const RoutePlanPage: React.FC = () => {
 
   const visits = useMemo<VisitRecord[]>(() => {
     if (!activeRoute) return [];
-    const persisted = rawTodayVisits
-      .filter((v) => v.erpRouteId === activeRoute.routeId)
-      .sort((a, b) => (a.routeOrder ?? 999999) - (b.routeOrder ?? 999999));
+    const validStopSet = new Set(
+      activeRoute.stops.map((s) => s.stopId || s.customerId).filter(Boolean)
+    );
+    const persistedRaw = rawTodayVisits
+      .filter(
+        (v) =>
+          v.erpRouteId === activeRoute.routeId &&
+          validStopSet.has(v.erpStopId || v.customerId)
+      )
+      .sort((a, b) => {
+        const prio = (s: VisitRecord['status']) =>
+          s === 'in_progress' ? 0 : s === 'completed' || s === 'skipped' ? 1 : 2;
+        const pDiff = prio(a.status) - prio(b.status);
+        if (pDiff !== 0) return pDiff;
+        return (a.routeOrder ?? 999999) - (b.routeOrder ?? 999999);
+      });
+
+    const dedupMap = new Map<string, VisitRecord>();
+    for (const v of persistedRaw) {
+      const k = v.erpStopId || v.customerId;
+      if (k && !dedupMap.has(k)) dedupMap.set(k, v);
+    }
+    const persisted = Array.from(dedupMap.values()).sort(
+      (a, b) => (a.routeOrder ?? 999999) - (b.routeOrder ?? 999999)
+    );
 
     if (persisted.length > 0) return persisted;
 

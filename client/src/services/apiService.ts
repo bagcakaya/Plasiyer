@@ -508,7 +508,11 @@ export const apiService = {
   },
 
   // ERP12'den Müşteri (Cari) listesini çek
-  async fetchCustomers(config: ServerConfig, salesRepCode: string): Promise<Customer[]> {
+  async fetchCustomers(
+    config: ServerConfig,
+    salesRepCode: string,
+    forceRefresh = false
+  ): Promise<Customer[]> {
     if (isDemoMode(config)) {
       const local = await db.customers.toArray();
       return local.length > 0 ? local : initialCustomers;
@@ -517,28 +521,26 @@ export const apiService = {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 25000);
     const companyCode = getEffectiveCompanyCode(config);
-    const querySuffix = `/customers?rep=${encodeURIComponent(salesRepCode)}&company=${encodeURIComponent(companyCode)}`;
+    const querySuffix = `/customers?rep=${encodeURIComponent(salesRepCode)}&company=${encodeURIComponent(companyCode)}${
+      forceRefresh ? '&refresh=1' : ''
+    }`;
     const reqHeaders = { ...buildSqlHeaders(config) };
+    const fetchOpts: RequestInit = {
+      headers: reqHeaders,
+      signal: controller.signal,
+      ...(forceRefresh ? { cache: 'no-store' } : {}),
+    };
 
     try {
       const baseUrl = await resolveApiBaseUrlAsync(config);
-      let response = await fetch(`${baseUrl}${querySuffix}`, {
-        headers: reqHeaders,
-        signal: controller.signal,
-      }).catch(() => null);
+      let response = await fetch(`${baseUrl}${querySuffix}`, fetchOpts).catch(() => null);
 
       if ((!response || !response.ok) && baseUrl !== '/api') {
-        response = await fetch(`/api${querySuffix}`, {
-          headers: reqHeaders,
-          signal: controller.signal,
-        }).catch(() => null);
+        response = await fetch(`/api${querySuffix}`, fetchOpts).catch(() => null);
       } else if (!response) {
         // Mobil 4.5G anlık paket kaybında 1 kez hızlı tekrar dene
         await new Promise((r) => setTimeout(r, 350));
-        response = await fetch(`/api${querySuffix}`, {
-          headers: reqHeaders,
-          signal: controller.signal,
-        });
+        response = await fetch(`/api${querySuffix}`, fetchOpts);
       }
 
       clearTimeout(timeoutId);

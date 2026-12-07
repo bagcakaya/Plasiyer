@@ -33,9 +33,9 @@ export const syncService = {
         };
       }
 
-      // Canlı API'den verileri çek (refresh=1 ile yeni eklenen ERP12 RESIM ve Cari Anlaşma kayıtları anında alınır)
+      // Canlı API'den verileri çek (refresh=1 ile yeni eklenen ERP12 Rut, RESIM ve Cari Anlaşma kayıtları anında alınır)
       const [customers, products, companyInfo, remoteOrders] = await Promise.all([
-        apiService.fetchCustomers(config, salesRepCode),
+        apiService.fetchCustomers(config, salesRepCode, true),
         apiService.fetchProducts(config, true),
         apiService.fetchCompanyInfo(config).catch(() => null),
         apiService.fetchOrdersAuthoritative(config).catch(() => null),

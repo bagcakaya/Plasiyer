@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
+import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 import type { Customer } from '../types';
 import { 
   Users, 
@@ -20,13 +21,17 @@ interface RoleSwitcherModalProps {
 }
 
 export const RoleSwitcherModal: React.FC<RoleSwitcherModalProps> = ({ isOpen, onClose }) => {
-  const { userRole, currentCustomerUser, switchUserRole } = useApp();
+  const { userRole, currentUser, isCompanyManager, currentCustomerUser, switchUserRole } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedRole, setSelectedRole] = useState<'plasiyer' | 'customer'>(
     userRole === 'customer' ? 'customer' : 'plasiyer'
   );
 
-  const customers = useLiveQuery(() => db.customers.toArray(), []);
+  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []);
+  const customers = useMemo(
+    () => filterCustomersForPlasiyer(rawCustomers || [], currentUser, isCompanyManager),
+    [rawCustomers, currentUser, isCompanyManager]
+  );
 
   if (!isOpen) return null;
 

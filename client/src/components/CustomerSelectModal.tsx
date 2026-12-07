@@ -42,9 +42,18 @@ export const CustomerSelectModal: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const rawCustomers = useLiveQuery(() => db.customers.toArray()) || [];
+  const [erpRoutesTick, setErpRoutesTick] = useState(0);
+
+  useEffect(() => {
+    const onRoutesUpdated = () => setErpRoutesTick((t) => t + 1);
+    window.addEventListener('plasiyer-erp-routes-updated', onRoutesUpdated);
+    return () => window.removeEventListener('plasiyer-erp-routes-updated', onRoutesUpdated);
+  }, []);
+
   const allCustomers = useMemo(
     () => filterCustomersForPlasiyer(rawCustomers, currentUser, isCompanyManager),
-    [rawCustomers, currentUser, isCompanyManager]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rawCustomers, currentUser, isCompanyManager, erpRoutesTick]
   );
 
   useEffect(() => {
@@ -175,10 +184,14 @@ export const CustomerSelectModal: React.FC = () => {
             <div className="py-12 px-6 text-center text-slate-400">
               <Building2 className="w-10 h-10 mx-auto mb-2.5 text-slate-300 dark:text-slate-700" />
               <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
-                 Eşleşen cari bulunamadı
+                {allCustomers.length === 0 && currentUser?.role === 'plasiyer' && !isCompanyManager
+                  ? 'Size tanımlı rutlarda kayıtlı cari bulunmuyor'
+                  : 'Eşleşen cari bulunamadı'}
               </p>
               <p className="text-xs text-slate-400 mt-1">
-                Farklı bir cari adı, kod veya ilçe deneyebilirsiniz.
+                {allCustomers.length === 0 && currentUser?.role === 'plasiyer' && !isCompanyManager
+                  ? 'Yalnızca adınıza tanımlanmış ERP12 rutlarındaki carileri seçebilirsiniz.'
+                  : 'Farklı bir cari adı, kod veya ilçe deneyebilirsiniz.'}
               </p>
             </div>
           ) : (

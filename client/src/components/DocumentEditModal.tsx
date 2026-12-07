@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
+import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 import type { Customer, Order, OrderItem, Product } from '../types';
 import { ColoredBarcode } from './ColoredBarcode';
 
@@ -81,9 +82,14 @@ export const DocumentEditModal: React.FC<DocumentEditModalProps> = ({
   onClose,
   onSaved,
 }) => {
-  const { updateExistingDocument, calculateCustomerPrice } = useApp();
+  const { updateExistingDocument, calculateCustomerPrice, currentUser, isCompanyManager } =
+    useApp();
 
-  const allCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const allCustomers = useMemo(
+    () => filterCustomersForPlasiyer(rawCustomers, currentUser, isCompanyManager),
+    [rawCustomers, currentUser, isCompanyManager]
+  );
   const allProducts = useLiveQuery(() => db.products.toArray(), []) || [];
 
   const [selectedCust, setSelectedCust] = useState<Customer | null>(null);

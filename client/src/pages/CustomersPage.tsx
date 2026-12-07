@@ -120,13 +120,21 @@ export const CustomersPage: React.FC = () => {
     };
   }, []);
 
-  // IndexedDB'den canlı carileri çek ve plasiyerin tanımlı Rut Bölgeleri yetkisine göre filtrele
+  // IndexedDB'den canlı carileri çek ve plasiyerin tanımlı Rut yetkisine göre filtrele
   const rawCustomers = useLiveQuery(() => db.customers.toArray(), []);
   const isLoadingCustomers = rawCustomers === undefined;
+  const [erpRoutesTick, setErpRoutesTick] = useState(0);
+
+  useEffect(() => {
+    const onRoutesUpdated = () => setErpRoutesTick((t) => t + 1);
+    window.addEventListener('plasiyer-erp-routes-updated', onRoutesUpdated);
+    return () => window.removeEventListener('plasiyer-erp-routes-updated', onRoutesUpdated);
+  }, []);
 
   const customers = useMemo(
     () => filterCustomersForPlasiyer(rawCustomers || [], currentUser, isCompanyManager),
-    [rawCustomers, currentUser, isCompanyManager]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rawCustomers, currentUser, isCompanyManager, erpRoutesTick]
   );
 
   // Donma/kasma önlemi: Arama metnini ve Seç butonu rengini her cari için tek seferde önbellekle
@@ -564,9 +572,15 @@ export const CustomersPage: React.FC = () => {
       ) : filteredCustomers.length === 0 ? (
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center p-6 text-slate-400">
           <Building className="w-12 h-12 mb-3 text-slate-300 dark:text-slate-700 animate-pulse" />
-          <p className="text-sm font-bold">Aradığınız kriterde cari hesap bulunamadı.</p>
-          <p className="text-xs text-slate-500 mt-1">
-            {selectedColors.length > 0
+          <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+            {customers.length === 0 && currentUser?.role === 'plasiyer' && !isCompanyManager
+              ? 'Size tanımlı rutlarda kayıtlı cari bulunmuyor.'
+              : 'Aradığınız kriterde cari hesap bulunamadı.'}
+          </p>
+          <p className="text-xs text-slate-500 mt-1 max-w-sm">
+            {customers.length === 0 && currentUser?.role === 'plasiyer' && !isCompanyManager
+              ? "Yalnızca adınıza tanımlanmış ERP12 rutlarındaki cariler listelenir. Yeni bir rut tanımlandıysa sağ üstteki 'Güncelle' butonuna dokunun."
+              : selectedColors.length > 0
               ? 'Seçili renk filtresinde cari bulunmuyor; tüm carileri görmek için renk seçimini kaldırabilirsiniz.'
               : 'Lütfen arama terimini kontrol ediniz.'}
           </p>

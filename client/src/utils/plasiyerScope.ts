@@ -1,6 +1,15 @@
-import type { AuthUser, Customer, PlasiyerAccount, Product } from '../types';
-import { plasiyerAuthService } from '../services/plasiyerAuthService';
+import type {
+  AuthUser,
+  Customer,
+  ErpRouteDefinition,
+  PlasiyerAccount,
+  Product,
+} from '../types';
+import { formatFullName, plasiyerAuthService } from '../services/plasiyerAuthService';
+import { apiService, isDemoMode } from '../services/apiService';
 import { resolveProductCategory } from './categoryHierarchy';
+
+export const CUSTOM_ERP_ROUTE_PREFIX = 'ERP12_RUT:';
 
 export function normalizeRegionName(val?: string | null): string {
   return String(val || '')
@@ -10,7 +19,68 @@ export function normalizeRegionName(val?: string | null): string {
     .toLocaleUpperCase('tr-TR');
 }
 
+export function normalizePersonIdentity(val?: string | null): string {
+  return String(val || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLocaleUpperCase('tr-TR');
+}
+
+function foldTurkishAscii(val: string): string {
+  return val
+    .replace(/Ğ/g, 'G')
+    .replace(/Ü/g, 'U')
+    .replace(/Ş/g, 'S')
+    .replace(/İ/g, 'I')
+    .replace(/Ö/g, 'O')
+    .replace(/Ç/g, 'C');
+}
+
+function doPersonNamesMatch(nameA?: string | null, nameB?: string | null): boolean {
+  const a = normalizePersonIdentity(nameA);
+  const b = normalizePersonIdentity(nameB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // Çok kelimeli tam ad-soyadlarda Türkçe/ASCII karakter farkını (örn. AĞCAKAYA / AGCAKAYA) güvenle eşleştir
+  if (a.includes(' ') && b.includes(' ') && foldTurkishAscii(a) === foldTurkishAscii(b)) {
+    return true;
+  }
+  return false;
+}
+
+export function encodeCustomErpRouteToken(routeName: string): string {
+  const clean = normalizeRegionName(routeName);
+  return clean ? `${CUSTOM_ERP_ROUTE_PREFIX}${clean}` : '';
+}
+
+export function extractCustomErpRouteNames(rawList?: string[] | null): string[] | undefined {
+  if (!Array.isArray(rawList)) return undefined;
+  // Yalnızca gerçek ERP12_RUT: önekli rut atamaları özel rut seçimi sayılır;
+  // eski ilçe/kod tahmini dizileri otomatik olarak yoksayılır (hiçbir firmada atanmamış cari sızmaz).
+  const hasPrefixed = rawList.some((item) =>
+    String(item || '').trim().toUpperCase().startsWith(CUSTOM_ERP_ROUTE_PREFIX)
+  );
+  const hasExplicitEmptyMarker = rawList.some(
+    (item) => String(item || '').trim().toUpperCase() === `${CUSTOM_ERP_ROUTE_PREFIX}__NONE__`
+  );
+  if (!hasPrefixed && !hasExplicitEmptyMarker) {
+    return undefined;
+  }
+  return rawList
+    .map((item) => String(item || '').trim())
+    .filter(
+      (item) =>
+        item.toUpperCase().startsWith(CUSTOM_ERP_ROUTE_PREFIX) &&
+        item.toUpperCase() !== `${CUSTOM_ERP_ROUTE_PREFIX}__NONE__`
+    )
+    .map((item) => normalizeRegionName(item.slice(CUSTOM_ERP_ROUTE_PREFIX.length)))
+    .filter(Boolean);
+}
+
 export function getCustomerRegionCode(customer: Customer): string {
+  if (Array.isArray(customer.erpRouteNames) && customer.erpRouteNames.length > 0) {
+    return normalizeRegionName(customer.erpRouteNames[0]);
+  }
   if (customer.regionCode && customer.regionCode.trim()) {
     return normalizeRegionName(customer.regionCode);
   }
@@ -36,6 +106,9 @@ export function getCustomerRegionCode(customer: Customer): string {
 export interface ActivePlasiyerScope {
   isRestrictedPlasiyer: boolean;
   repCode: string;
+  erpCariId: string;
+  erpCariCode: string;
+  personFullNames: string[];
   locationName: string;
   viewAllRoutes: boolean;
   effectiveRouteRegions: string[];
@@ -62,6 +135,19 @@ export function resolveActivePlasiyerScope(
       a.repCode.toUpperCase() === rCode
   );
 
+  const personFullNames = Array.from(
+    new Set(
+      [
+        currentUser?.name ? normalizePersonIdentity(currentUser.name) : '',
+        matchedAcc
+          ? normalizePersonIdentity(formatFullName(matchedAcc.firstName, matchedAcc.lastName))
+          : '',
+      ].filter(Boolean)
+    )
+  );
+  const erpCariId = String(matchedAcc?.erpCariId || '').trim();
+  const erpCariCode = String(matchedAcc?.erpCariCode || '').trim().toUpperCase();
+
   if (!currentUser || currentUser.role !== 'plasiyer' || isCompanyManager) {
     const managerCanEdit =
       currentUser?.role === 'admin'
@@ -78,6 +164,9 @@ export function resolveActivePlasiyerScope(
     return {
       isRestrictedPlasiyer: false,
       repCode: rCode,
+      erpCariId,
+      erpCariCode,
+      personFullNames,
       locationName: currentUser?.locationName || '',
       viewAllRoutes: true,
       effectiveRouteRegions: [],
@@ -91,11 +180,13 @@ export function resolveActivePlasiyerScope(
     };
   }
 
-  const viewAllRoutes = Boolean(matchedAcc?.viewAllRoutes ?? currentUser.viewAllRoutes ?? false);
-  const customRoutes = matchedAcc?.allowedRouteRegions ?? currentUser.allowedRouteRegions;
+  // KURAL (Tüm Şimdiki ve Gelecekteki Firmalar İçin Zorunlu Mimari):
+  // Plasiyer rolündeki hiçbir kullanıcı kendine tanımlanmayan carileri göremez (viewAllRoutes daima false).
+  const rawCustomRoutes = matchedAcc?.allowedRouteRegions ?? currentUser.allowedRouteRegions;
+  const customErpRoutes = extractCustomErpRouteNames(rawCustomRoutes);
   const erpRoutes = matchedAcc?.erpAssignedRegions ?? currentUser.erpAssignedRegions ?? [];
-  const hasCustomRouteOverride = Array.isArray(customRoutes);
-  const effectiveRouteRegions = (hasCustomRouteOverride ? customRoutes : erpRoutes)
+  const hasCustomRouteOverride = Array.isArray(customErpRoutes);
+  const effectiveRouteRegions = (hasCustomRouteOverride ? customErpRoutes : erpRoutes)
     .map((r) => normalizeRegionName(r))
     .filter(Boolean);
 
@@ -123,8 +214,11 @@ export function resolveActivePlasiyerScope(
   return {
     isRestrictedPlasiyer: true,
     repCode: rCode,
+    erpCariId,
+    erpCariCode,
+    personFullNames,
     locationName: (matchedAcc?.locationName || currentUser.locationName || '').trim(),
-    viewAllRoutes,
+    viewAllRoutes: false,
     effectiveRouteRegions,
     hasCustomRouteOverride,
     viewAllStocks,
@@ -134,6 +228,59 @@ export function resolveActivePlasiyerScope(
     canEditDocs,
     canSellOutOfStock,
   };
+}
+
+export function doesErpRouteBelongToScope(
+  route: ErpRouteDefinition,
+  scope: ActivePlasiyerScope,
+  extraNames?: Array<string | undefined | null>
+): boolean {
+  const rRepCode = String(route.repCode || '').trim().toUpperCase();
+  const rCariId = String(route.personelCariId || '').trim();
+  const rCariCode = String(route.personelCariCode || '').trim().toUpperCase();
+  const rPersonName = normalizePersonIdentity(route.personelName);
+
+  if (rRepCode && scope.repCode && rRepCode === scope.repCode) return true;
+  if (rCariId && scope.erpCariId && rCariId === scope.erpCariId) return true;
+  if (
+    rCariCode &&
+    ((scope.erpCariCode && rCariCode === scope.erpCariCode) ||
+      (scope.repCode && rCariCode === scope.repCode))
+  ) {
+    return true;
+  }
+  if (rPersonName) {
+    for (const candidate of [...scope.personFullNames, ...(extraNames || [])]) {
+      if (doPersonNamesMatch(rPersonName, candidate)) return true;
+    }
+  }
+  return false;
+}
+
+export function getAuthorizedErpRoutesForUser(
+  allErpRoutes: ErpRouteDefinition[],
+  currentUser: AuthUser | null,
+  isCompanyManager: boolean,
+  accountsOverride?: PlasiyerAccount[],
+  extraNames?: Array<string | undefined | null>
+): ErpRouteDefinition[] {
+  const scope = resolveActivePlasiyerScope(currentUser, isCompanyManager, accountsOverride);
+  if (!scope.isRestrictedPlasiyer) {
+    return [...allErpRoutes].sort((a, b) => {
+      const aSelf = doesErpRouteBelongToScope(a, scope, extraNames) ? 0 : 1;
+      const bSelf = doesErpRouteBelongToScope(b, scope, extraNames) ? 0 : 1;
+      if (aSelf !== bSelf) return aSelf - bSelf;
+      return (a.siraNo || 0) - (b.siraNo || 0);
+    });
+  }
+
+  if (scope.hasCustomRouteOverride) {
+    if (scope.effectiveRouteRegions.length === 0) return [];
+    const allowedSet = new Set(scope.effectiveRouteRegions.map((r) => normalizeRegionName(r)));
+    return allErpRoutes.filter((r) => allowedSet.has(normalizeRegionName(r.routeName)));
+  }
+
+  return allErpRoutes.filter((r) => doesErpRouteBelongToScope(r, scope, extraNames));
 }
 
 export function doesRecordMatchSalesRep(
@@ -171,45 +318,120 @@ export function filterCustomersForPlasiyer(
   accountsOverride?: PlasiyerAccount[]
 ): Customer[] {
   const scope = resolveActivePlasiyerScope(currentUser, isCompanyManager, accountsOverride);
-  if (!scope.isRestrictedPlasiyer || scope.viewAllRoutes) {
+  if (!scope.isRestrictedPlasiyer) {
     return customers;
   }
 
-  const repCode = scope.repCode;
-  const regionSet = new Set(scope.effectiveRouteRegions.map((r) => normalizeRegionName(r)));
+  if (customers.length === 0) return [];
 
-  // Yönetici Ayarlardan özel Rut Bölgesi listesi belirlediyse doğrudan o bölgeleri uygula
+  // Çevrimdışı / sunucusuz Demo modunda demo carileri koru
+  if (typeof window !== 'undefined') {
+    try {
+      const rawCfg = localStorage.getItem('plasiyer_server_config');
+      const parsedCfg = rawCfg ? JSON.parse(rawCfg) : undefined;
+      if (isDemoMode(parsedCfg) && !currentUser?.companyCode) {
+        return customers;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Yedek/tamamlayıcı kaynak olarak yerel önbellekteki ERP12 Tanımlı Rutları (CARI_ROOT_CARI stops) da oku
+  const cachedErpRoutes = apiService.getCachedErpRoutes();
+  const authorizedCachedRoutes = getAuthorizedErpRoutesForUser(
+    cachedErpRoutes,
+    currentUser,
+    false,
+    accountsOverride
+  );
+  const allowedStopIds = new Set<string>();
+  const allowedStopCodes = new Set<string>();
+  for (const r of authorizedCachedRoutes) {
+    for (const stop of r.stops || []) {
+      const sid = String(stop.customerId || '').trim();
+      const scode = String(stop.customerCode || '').trim().toUpperCase();
+      if (sid) allowedStopIds.add(sid);
+      if (scode) allowedStopCodes.add(scode);
+    }
+  }
+
+  // 1. Yönetici Ayarlardan özel ERP12 Rut listesi (ERP12_RUT:...) tanımladıysa:
+  // YALNIZCA o ERP12 rutlarının (CARI_ROOT_CARI) içindeki cariler gösterilir (ilçe/kod tahmini yapılmaz!).
   if (scope.hasCustomRouteOverride) {
+    if (scope.effectiveRouteRegions.length === 0) {
+      return [];
+    }
+    const customRouteSet = new Set(scope.effectiveRouteRegions.map((r) => normalizeRegionName(r)));
     return customers.filter((c) => {
-      const reg = getCustomerRegionCode(c);
-      return regionSet.has(reg);
+      if (
+        Array.isArray(c.erpRouteNames) &&
+        c.erpRouteNames.some((rn) => customRouteSet.has(normalizeRegionName(rn)))
+      ) {
+        return true;
+      }
+      const cid = String(c.id || '').trim();
+      const ccode = String(c.code || '').trim().toUpperCase();
+      if (cid && allowedStopIds.has(cid)) return true;
+      if (ccode && allowedStopCodes.has(ccode)) return true;
+      return false;
     });
   }
 
-  // Varsayılan ERP12 Modu: Plasiyer sadece kendine tanımlı Rut bölgelerini ve kendi carilerini görür
-  const hasAnyErpMetadata =
-    regionSet.size > 0 ||
-    customers.some(
-      (c) =>
-        (Array.isArray(c.assignedRepCodes) && c.assignedRepCodes.length > 0) ||
-        (c.salesRepCode && c.salesRepCode !== '0')
-    );
-
-  if (!hasAnyErpMetadata) {
-    return customers;
-  }
-
+  // 2. Standart ERP12 Modu (Tüm Şimdiki ve Gelecekteki Firmalar):
+  // Plasiyer YALNIZCA kendine tanımlı ERP12 Rutlarındaki (CARI_ROOT & CARI_ROOT_CARI) carileri görebilir.
+  // Kendine tanımlı rut yoksa veya cari o rutlarda değilse KESİNLİKLE gösterilmez (0 cari döner).
   return customers.filter((c) => {
-    const isDirectRep =
-      (Array.isArray(c.assignedRepCodes) &&
-        c.assignedRepCodes.some((r) => r.trim().toUpperCase() === repCode)) ||
-      (c.salesRepCode || '').trim().toUpperCase() === repCode;
-    if (isDirectRep) return true;
+    const cid = String(c.id || '').trim();
+    const ccode = String(c.code || '').trim().toUpperCase();
 
-    const reg = getCustomerRegionCode(c);
-    if (reg && reg !== 'GENEL' && regionSet.has(reg)) {
+    if (cid && allowedStopIds.has(cid)) return true;
+    if (ccode && allowedStopCodes.has(ccode)) return true;
+
+    // Eski önbellek şemasından kalmış (erpRouteSynced !== true) kayıtlarda eski SIPARIS/FIS kaynaklı assignedRepCodes'a güvenme!
+    if (!c.erpRouteSynced) {
+      return false;
+    }
+
+    if (
+      scope.repCode &&
+      Array.isArray(c.routeRepCodes) &&
+      c.routeRepCodes.some((rc) => rc.trim().toUpperCase() === scope.repCode)
+    ) {
       return true;
     }
+
+    if (
+      scope.erpCariId &&
+      Array.isArray(c.routePersonelCariIds) &&
+      c.routePersonelCariIds.some((pid) => pid.trim() === scope.erpCariId)
+    ) {
+      return true;
+    }
+
+    if (
+      Array.isArray(c.routePersonelCariCodes) &&
+      c.routePersonelCariCodes.some((pcode) => {
+        const up = pcode.trim().toUpperCase();
+        return (
+          (scope.erpCariCode && up === scope.erpCariCode) ||
+          (scope.repCode && up === scope.repCode)
+        );
+      })
+    ) {
+      return true;
+    }
+
+    if (
+      scope.personFullNames.length > 0 &&
+      Array.isArray(c.routePersonelNames) &&
+      c.routePersonelNames.some((pName) =>
+        scope.personFullNames.some((myName) => doPersonNamesMatch(pName, myName))
+      )
+    ) {
+      return true;
+    }
+
     return false;
   });
 }

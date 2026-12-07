@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import { useApp } from '../context/AppContext';
+import { filterCustomersForPlasiyer } from '../utils/plasiyerScope';
 import type { Customer, PaymentMethod, CollectionRecord } from '../types';
 import { 
   X, 
@@ -31,8 +32,19 @@ export const CollectionModal: React.FC<CollectionModalProps> = ({
   targetCustomer,
   onSuccess,
 }) => {
-  const { createCollection, erpPosCards, refreshBankPosCards, vanPlate } = useApp();
-  const allCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const {
+    createCollection,
+    erpPosCards,
+    refreshBankPosCards,
+    vanPlate,
+    currentUser,
+    isCompanyManager,
+  } = useApp();
+  const rawCustomers = useLiveQuery(() => db.customers.toArray(), []) || [];
+  const allCustomers = useMemo(
+    () => filterCustomersForPlasiyer(rawCustomers, currentUser, isCompanyManager),
+    [rawCustomers, currentUser, isCompanyManager]
+  );
 
   const [selectedCust, setSelectedCust] = useState<Customer | null>(null);
   const [custSearch, setCustSearch] = useState<string>('');

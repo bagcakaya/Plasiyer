@@ -68,10 +68,17 @@ export interface Customer {
   latitude?: number;
   longitude?: number;
   geofenceRadiusMeters?: number; // Örn. 150m (ziyaret doğrulama toleransı)
-  // AŞAMA 11: Plasiyer Rut Bölgesi & Temsilci Kapsamı
+  // AŞAMA 11: Plasiyer Rut Bölgesi & Temsilci Kapsamı (ERP12 CARI_ROOT & CARI_ROOT_CARI)
   regionCode?: string; // Rut Bölgesi (Örn: KARS, ERZ-OLT, ERZ-YAKUTİYE)
   groupName?: string; // ERP12 Cari Grubu (Örn: ALICI)
-  assignedRepCodes?: string[]; // ERP12'de bu cariye tanımlı plasiyer personel numaraları
+  erpRouteSynced?: boolean; // Sunucudan gerçek CARI_ROOT_CARI üyeliği ile çekildi mi?
+  erpRouteIds?: string[]; // Carinin dahil olduğu ERP12 CARI_ROOT.ID listesi
+  erpRouteNames?: string[]; // Carinin dahil olduğu ERP12 CARI_ROOT.AD listesi
+  routeRepCodes?: string[]; // Bu cariyi içeren rutların personel numaraları (CP.PERSONEL_NO)
+  routePersonelCariIds?: string[]; // Bu cariyi içeren rutların personel CARI.ID değerleri (CR.CARI)
+  routePersonelCariCodes?: string[]; // Bu cariyi içeren rutların personel CARI.KOD değerleri
+  routePersonelNames?: string[]; // Bu cariyi içeren rutların personel Ad Soyad değerleri (PC.AD)
+  assignedRepCodes?: string[]; // ERP12'de bu cariye tanımlı rut plasiyer numaraları
 }
 
 export interface Product {

@@ -2196,20 +2196,21 @@ app.get('/api/customers', async (req, res) => {
   }
   const start = Date.now();
   const activeCfg = sqlContext.getStore();
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   try {
     const salesRepCode = req.query.rep;
     const customers = await withFastCloudTimeout(
-      () => erpQueries.getCustomers(salesRepCode),
+      () => erpQueries.getCustomers(salesRepCode, forceRefresh),
       6500
     );
-    if (!process.env.VERCEL && !salesRepCode && sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
+    if (!process.env.VERCEL && sqlCloudMirror.isRemoteMirrorable(activeCfg) && Array.isArray(customers)) {
       sqlCloudMirror.saveCustomers(activeCfg, customers).catch(() => {});
     }
     res.json(customers);
     console.log(`⚡ [API] GET /api/customers - ${customers.length} cari teslim edildi (${Date.now() - start}ms)`);
   } catch (err) {
     if (sqlCloudMirror.isRemoteMirrorable(activeCfg)) {
-      const mirroredCustomers = await sqlCloudMirror.getCustomers(activeCfg, req.query.rep);
+      const mirroredCustomers = await sqlCloudMirror.getCustomers(activeCfg);
       if (mirroredCustomers) {
         console.log(`☁️ [Bulut Köprüsü] GET /api/customers - ${mirroredCustomers.length} cari teslim edildi`);
         return res.json(mirroredCustomers);

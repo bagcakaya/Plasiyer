@@ -49,6 +49,13 @@ export function normalizeRegionLabel(val = '') {
     .toLocaleUpperCase('tr-TR');
 }
 
+function normalizePersonNameUpper(val = '') {
+  return String(val || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLocaleUpperCase('tr-TR');
+}
+
 export function extractCustomerRegionCode(code = '', groupName = '', rootName = '') {
   const cleanRoot = normalizeRegionLabel(rootName);
   if (cleanRoot) return cleanRoot;
@@ -930,13 +937,15 @@ export const erpQueries = {
   },
 
   // 1. CARİ HESAPLAR VE BAKİYELER (TÜM ERP12 VERİTABANLARI İLE UYUMLU)
-  async getCustomers(salesRepCode) {
+  async getCustomers(salesRepCode, forceRefresh = false) {
     const dbKey = getActiveDbKey();
     const cacheKey = `${dbKey}::ALL`;
     const now = Date.now();
-    const cached = memCache.customers.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      return cached.data;
+    if (!forceRefresh) {
+      const cached = memCache.customers.get(cacheKey);
+      if (cached && cached.expiresAt > now) {
+        return cached.data;
+      }
     }
 
     const queryWithBalanceView = `
@@ -952,7 +961,7 @@ export const erpQueries = {
       SELECT TOP 1 @p3 = ID FROM STOK_FIYAT_AD WITH(NOLOCK) WHERE ID = 449803;
       IF @p3 IS NULL SELECT TOP 1 @p3 = ID FROM STOK_FIYAT_AD WITH(NOLOCK) WHERE ID NOT IN (ISNULL(@p1, -1), ISNULL(@p2, -1)) ORDER BY ID ASC;
 
-      SELECT TOP 2500
+      SELECT TOP 15000
         C.ID AS id,
         C.KOD AS code,
         C.AD AS name,
@@ -1009,7 +1018,7 @@ export const erpQueries = {
     } catch (err) {
       // CARI_BAKIYELER view veya opsiyonel tablo farklılığı varsa FINANS_DETAY üzerinden hesapla
       const fallbackQuery = `
-        SELECT TOP 2500
+        SELECT TOP 15000
           C.ID AS id,
           C.KOD AS code,
           C.AD AS name,
@@ -1043,40 +1052,57 @@ export const erpQueries = {
       rows = await executeJsonQuery(fallbackQuery);
     }
 
-    // Her carinin hangi plasiyer(ler) ile ilişkili olduğunu (CARI.TEMSILCI, CARI_ROOT_CARI, SIPARIS, FIS) hızlıca eşleştir
-    const repByCariId = new Map();
+    // Her carinin YALNIZCA ERP12 Tanımlı Rutlar (CARI_ROOT & CARI_ROOT_CARI) üzerindeki gerçek rut ve personel sahipliğini eşleştir
+    // (SIPARIS, FIS, CARI.TEMSILCI veya ilçe/kod tahmini kesinlikle rut sahipliği sayılmaz!)
+    const routeMetaByCariId = new Map();
+    const pushUnique = (arr, val) => {
+      if (val && !arr.includes(val)) arr.push(val);
+    };
     try {
-      const repLinks = await executeJsonQuery(`
-        SELECT DISTINCT X.cariId, CAST(CP.PERSONEL_NO AS varchar(50)) AS repCode
-        FROM (
-          SELECT C.ID AS cariId, C.TEMSILCI AS personelCariId
-          FROM CARI C WITH(NOLOCK)
-          WHERE C.AKTIF = 1 AND C.TEMSILCI IS NOT NULL AND C.TEMSILCI > 0
-          UNION
-          SELECT CRC.CARI AS cariId, CR.CARI AS personelCariId
-          FROM CARI_ROOT_CARI CRC WITH(NOLOCK)
-          INNER JOIN CARI_ROOT CR WITH(NOLOCK) ON CR.ID = CRC.CARI_ROOT
-          WHERE CR.CARI IS NOT NULL AND CR.CARI > 0
-          UNION
-          SELECT S.CARI AS cariId, S.CARI_PERSONEL AS personelCariId
-          FROM SIPARIS S WITH(NOLOCK)
-          WHERE S.AKTIF = 1 AND S.CARI_PERSONEL IS NOT NULL AND S.CARI_PERSONEL > 0
-          UNION
-          SELECT F.CARI AS cariId, F.CARI_PERSONEL AS personelCariId
-          FROM FIS F WITH(NOLOCK)
-          WHERE F.AKTIF = 1 AND F.CARI_PERSONEL IS NOT NULL AND F.CARI_PERSONEL > 0
-        ) X
-        INNER JOIN CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = X.personelCariId
-        WHERE CP.PERSONEL_NO IS NOT NULL
+      const routeLinks = await executeJsonQuery(`
+        IF OBJECT_ID('dbo.CARI_ROOT', 'U') IS NOT NULL AND OBJECT_ID('dbo.CARI_ROOT_CARI', 'U') IS NOT NULL
+        BEGIN
+          SELECT DISTINCT
+            CRC.CARI AS cariId,
+            CR.ID AS routeId,
+            LTRIM(RTRIM(ISNULL(CR.AD, ''))) AS routeName,
+            ISNULL(CR.CARI, 0) AS personelCariId,
+            LTRIM(RTRIM(ISNULL(PC.KOD, ''))) AS personelCariCode,
+            LTRIM(RTRIM(ISNULL(PC.AD, ''))) AS personelName,
+            LTRIM(RTRIM(ISNULL(CAST(CP.PERSONEL_NO AS varchar(50)), ''))) AS repCode
+          FROM dbo.CARI_ROOT_CARI CRC WITH(NOLOCK)
+          INNER JOIN dbo.CARI_ROOT CR WITH(NOLOCK) ON CR.ID = CRC.CARI_ROOT
+          LEFT JOIN dbo.CARI PC WITH(NOLOCK) ON PC.ID = CR.CARI
+          LEFT JOIN dbo.CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = CR.CARI
+        END
       `);
-      if (Array.isArray(repLinks)) {
-        for (const rl of repLinks) {
+      if (Array.isArray(routeLinks)) {
+        for (const rl of routeLinks) {
           const cid = String(rl.cariId || '').trim();
+          const rid = String(rl.routeId || '').trim();
+          if (!cid || !rid) continue;
+          if (!routeMetaByCariId.has(cid)) {
+            routeMetaByCariId.set(cid, {
+              erpRouteIds: [],
+              erpRouteNames: [],
+              routeRepCodes: [],
+              routePersonelCariIds: [],
+              routePersonelCariCodes: [],
+              routePersonelNames: [],
+            });
+          }
+          const meta = routeMetaByCariId.get(cid);
+          pushUnique(meta.erpRouteIds, rid);
+          const rName = normalizeRegionLabel(rl.routeName);
+          if (rName) pushUnique(meta.erpRouteNames, rName);
           const rc = String(rl.repCode || '').trim().toUpperCase();
-          if (!cid || !rc) continue;
-          if (!repByCariId.has(cid)) repByCariId.set(cid, []);
-          const arr = repByCariId.get(cid);
-          if (!arr.includes(rc)) arr.push(rc);
+          if (rc) pushUnique(meta.routeRepCodes, rc);
+          const pCariIdNum = Number(rl.personelCariId || 0);
+          if (pCariIdNum > 0) pushUnique(meta.routePersonelCariIds, String(pCariIdNum));
+          const pCariCode = String(rl.personelCariCode || '').trim().toUpperCase();
+          if (pCariCode) pushUnique(meta.routePersonelCariCodes, pCariCode);
+          const pName = normalizePersonNameUpper(rl.personelName);
+          if (pName) pushUnique(meta.routePersonelNames, pName);
         }
       }
     } catch {
@@ -1088,8 +1114,18 @@ export const erpQueries = {
       const safeDisc = rawDisc > 0 && rawDisc < 100 ? rawDisc : 0;
       const cid = String(row.id);
       const codeStr = String(row.code || '').trim();
-      const regionCode = extractCustomerRegionCode(codeStr, row.groupName, row.rootName);
-      const assignedRepCodes = repByCariId.get(cid) || [];
+      const routeMeta = routeMetaByCariId.get(cid) || {
+        erpRouteIds: [],
+        erpRouteNames: [],
+        routeRepCodes: [],
+        routePersonelCariIds: [],
+        routePersonelCariCodes: [],
+        routePersonelNames: [],
+      };
+      const regionCode =
+        routeMeta.erpRouteNames[0] ||
+        extractCustomerRegionCode(codeStr, row.groupName, row.rootName);
+      const assignedRepCodes = routeMeta.routeRepCodes;
       const latitude = parseOptionalCoordinate(row.latitudeRaw, -90, 90);
       const longitude = parseOptionalCoordinate(row.longitudeRaw, -180, 180);
       const resolvedCity = String(row.cityName || '').trim() || 'Erzurum';
@@ -1105,6 +1141,13 @@ export const erpQueries = {
         district: resolvedDistrict,
         regionCode,
         ...(cleanGroupName ? { groupName: cleanGroupName } : {}),
+        erpRouteSynced: true,
+        erpRouteIds: routeMeta.erpRouteIds,
+        erpRouteNames: routeMeta.erpRouteNames,
+        routeRepCodes: routeMeta.routeRepCodes,
+        routePersonelCariIds: routeMeta.routePersonelCariIds,
+        routePersonelCariCodes: routeMeta.routePersonelCariCodes,
+        routePersonelNames: routeMeta.routePersonelNames,
         assignedRepCodes,
         address: String(row.address || ''),
         phone: String(row.phone || ''),
@@ -1265,7 +1308,7 @@ export const erpQueries = {
           LEFT JOIN CARI_ADRES ADEF WITH(NOLOCK) ON ADEF.CARI = C.ID AND ADEF.VARSAYILAN = 1
           LEFT JOIN ILILCE ILCE WITH(NOLOCK) ON ILCE.ID = COALESCE(CA.ILILCE, ADEF.ILILCE)
           LEFT JOIN ILILCE IL WITH(NOLOCK) ON IL.ID = ILCE.USTID
-          WHERE C.AKTIF = 1
+          WHERE C.AKTIF = 1 AND ISNULL(C.CARI_TUR, 1) <> 2
           ORDER BY
             CRC.CARI_ROOT ASC,
             CASE WHEN ISNULL(CRC.SIRA, 0) > 0 THEN 0 ELSE 1 END ASC,
@@ -4136,49 +4179,18 @@ export const erpQueries = {
               return !upName.includes('SİSTEM YÖNETİCİ') && !upName.includes('SISTEM YONETICI');
             });
 
-      // Plasiyerlerin ERP12'deki tanımlı Rut Bölgelerini, Lokasyon Stok Gruplarını ve Satılamaz Gruplarını paralel keşfet
-      const [repCustomerRows, explicitRootRows, locGroupRows, rootGroupRows, forbiddenGroupRows] =
+      // Plasiyerlerin ERP12'deki tanımlı Rutlarını (YALNIZCA CARI_ROOT), Lokasyon Stok Gruplarını ve Satılamaz Gruplarını paralel keşfet
+      const [explicitRootRows, locGroupRows, rootGroupRows, forbiddenGroupRows] =
         await Promise.all([
           executeJsonQuery(`
-            SELECT DISTINCT
-              X.personelCariId,
-              C.KOD AS code,
-              ISNULL(CG.AD, '') AS groupName,
-              ISNULL(CR_INFO.rootName, '') AS rootName
-            FROM (
-              SELECT C1.ID AS cariId, C1.TEMSILCI AS personelCariId
-              FROM CARI C1 WITH(NOLOCK)
-              WHERE C1.AKTIF = 1 AND C1.TEMSILCI IS NOT NULL AND C1.TEMSILCI > 0
-              UNION
-              SELECT CRC.CARI AS cariId, CR.CARI AS personelCariId
-              FROM CARI_ROOT_CARI CRC WITH(NOLOCK)
-              INNER JOIN CARI_ROOT CR WITH(NOLOCK) ON CR.ID = CRC.CARI_ROOT
-              WHERE CR.CARI IS NOT NULL AND CR.CARI > 0
-              UNION
-              SELECT S.CARI AS cariId, S.CARI_PERSONEL AS personelCariId
-              FROM SIPARIS S WITH(NOLOCK)
-              WHERE S.AKTIF = 1 AND S.CARI_PERSONEL IS NOT NULL AND S.CARI_PERSONEL > 0
-              UNION
-              SELECT F.CARI AS cariId, F.CARI_PERSONEL AS personelCariId
-              FROM FIS F WITH(NOLOCK)
-              WHERE F.AKTIF = 1 AND F.CARI_PERSONEL IS NOT NULL AND F.CARI_PERSONEL > 0
-            ) X
-            INNER JOIN CARI C WITH(NOLOCK) ON C.ID = X.cariId
-            LEFT JOIN CARI_GRUP CG WITH(NOLOCK) ON CG.ID = C.CARI_GRUP
-            OUTER APPLY (
-              SELECT TOP 1 LTRIM(RTRIM(CR2.AD)) AS rootName
-              FROM CARI_ROOT_CARI CRC2 WITH(NOLOCK)
-              INNER JOIN CARI_ROOT CR2 WITH(NOLOCK) ON CR2.ID = CRC2.CARI_ROOT
-              WHERE CRC2.CARI = C.ID AND LTRIM(RTRIM(ISNULL(CR2.AD, ''))) <> ''
-            ) CR_INFO
-            WHERE C.AKTIF = 1 AND ISNULL(C.CARI_TUR, 1) <> 2
-          `).catch(() => []),
-          executeJsonQuery(`
-            SELECT DISTINCT
-              CR.CARI AS personelCariId,
-              LTRIM(RTRIM(CR.AD)) AS rootName
-            FROM CARI_ROOT CR WITH(NOLOCK)
-            WHERE CR.CARI IS NOT NULL AND LTRIM(RTRIM(ISNULL(CR.AD, ''))) <> ''
+            IF OBJECT_ID('dbo.CARI_ROOT', 'U') IS NOT NULL
+            BEGIN
+              SELECT DISTINCT
+                CR.CARI AS personelCariId,
+                LTRIM(RTRIM(CR.AD)) AS rootName
+              FROM CARI_ROOT CR WITH(NOLOCK)
+              WHERE CR.CARI IS NOT NULL AND CR.CARI > 0 AND LTRIM(RTRIM(ISNULL(CR.AD, ''))) <> ''
+            END
           `).catch(() => []),
           executeJsonQuery(`
             SELECT DISTINCT
@@ -4218,16 +4230,6 @@ export const erpQueries = {
           if (!pid || !rName) continue;
           if (!regionsByPersonelCari.has(pid)) regionsByPersonelCari.set(pid, new Set());
           regionsByPersonelCari.get(pid).add(rName);
-        }
-      }
-      if (Array.isArray(repCustomerRows)) {
-        for (const rcr of repCustomerRows) {
-          const pid = String(rcr.personelCariId || '').trim();
-          if (!pid) continue;
-          const reg = extractCustomerRegionCode(rcr.code, rcr.groupName, rcr.rootName);
-          if (!reg || reg === 'GENEL') continue;
-          if (!regionsByPersonelCari.has(pid)) regionsByPersonelCari.set(pid, new Set());
-          regionsByPersonelCari.get(pid).add(reg);
         }
       }
 
@@ -4403,10 +4405,68 @@ export const erpQueries = {
       console.warn('Plasiyer tablosu okuma uyarısı:', err.message);
     }
 
+    // Portal / Ayarlar üzerinden oluşturulmuş plasiyer hesaplarını da (ör. şifresi CARI_PERSONEL'de değil ERP12_MOBIL_PLASIYER'de olanlar)
+    // ERP12 CARI_ROOT + CARI (CARI_TUR=2) ile kod veya Ad Soyad üzerinden eşleştirerek tanımlı rutlarını (erpAssignedRegions & erpCariId) bağla
+    let routeOwnerRows = [];
+    try {
+      routeOwnerRows = await executeJsonQuery(`
+        IF OBJECT_ID('dbo.CARI_ROOT', 'U') IS NOT NULL
+        BEGIN
+          SELECT DISTINCT
+            CR.CARI AS personelCariId,
+            LTRIM(RTRIM(ISNULL(CR.AD, ''))) AS rootName,
+            LTRIM(RTRIM(ISNULL(PC.KOD, ''))) AS personelCariCode,
+            LTRIM(RTRIM(ISNULL(PC.AD, ''))) AS personelName,
+            LTRIM(RTRIM(ISNULL(CAST(CP.PERSONEL_NO AS varchar(50)), ''))) AS repCode
+          FROM dbo.CARI_ROOT CR WITH(NOLOCK)
+          LEFT JOIN dbo.CARI PC WITH(NOLOCK) ON PC.ID = CR.CARI
+          LEFT JOIN dbo.CARI_PERSONEL CP WITH(NOLOCK) ON CP.CARI = CR.CARI
+          WHERE CR.CARI IS NOT NULL AND CR.CARI > 0
+        END
+      `);
+    } catch {
+      routeOwnerRows = [];
+    }
+
     const merged = new Map();
     for (const acc of customList) {
       if (!acc.repCode) continue;
-      merged.set(acc.repCode.toUpperCase(), acc);
+      const rKey = acc.repCode.toUpperCase();
+      const accFullName = normalizePersonNameUpper(
+        [acc.firstName, acc.lastName].filter(Boolean).join(' ')
+      );
+      const matchedRegions = new Set();
+      let matchedCariId = '';
+      let matchedCariCode = '';
+      if (Array.isArray(routeOwnerRows)) {
+        for (const ro of routeOwnerRows) {
+          const roRep = String(ro.repCode || '').trim().toUpperCase();
+          const roCode = String(ro.personelCariCode || '').trim().toUpperCase();
+          const roName = normalizePersonNameUpper(ro.personelName);
+          const isMatch =
+            (roRep && roRep === rKey) ||
+            (roCode && roCode === rKey) ||
+            (roName && accFullName && roName === accFullName);
+          if (isMatch) {
+            if (!matchedCariId && Number(ro.personelCariId) > 0) {
+              matchedCariId = String(ro.personelCariId).trim();
+            }
+            if (!matchedCariCode && roCode) {
+              matchedCariCode = roCode;
+            }
+            const rLabel = normalizeRegionLabel(ro.rootName);
+            if (rLabel) matchedRegions.add(rLabel);
+          }
+        }
+      }
+      const effRole = acc.accountRole === 'manager' ? 'manager' : 'plasiyer';
+      merged.set(rKey, {
+        ...acc,
+        viewAllRoutes: effRole === 'manager',
+        ...(matchedCariId ? { erpCariId: matchedCariId } : {}),
+        ...(matchedCariCode ? { erpCariCode: matchedCariCode } : {}),
+        erpAssignedRegions: Array.from(matchedRegions).sort((a, b) => a.localeCompare(b, 'tr-TR')),
+      });
     }
     // ERP12 Personel Tanıtım Kartı (*** -> Personel No & Şifre) kayıtları birincil kaynaktır;
     // ancak Yöneticinin Ayarlardan bu plasiyer için kaydettiği Rut, Stok, Belge ve Stoksuz Satış yetki tercihlerini (customAcc) korur!
@@ -4418,7 +4478,7 @@ export const erpQueries = {
       merged.set(rKey, {
         ...nativeAcc,
         accountRole: effRole,
-        viewAllRoutes: customAcc ? Boolean(customAcc.viewAllRoutes) : false,
+        viewAllRoutes: effRole === 'manager',
         allowedRouteRegions: customAcc?.allowedRouteRegions ?? undefined,
         viewAllStocks: customAcc ? Boolean(customAcc.viewAllStocks) : false,
         allowedStockGroups: customAcc?.allowedStockGroups ?? undefined,

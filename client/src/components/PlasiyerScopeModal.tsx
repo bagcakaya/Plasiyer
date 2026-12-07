@@ -16,13 +16,26 @@ import {
   Tag,
 } from 'lucide-react';
 import { db } from '../db';
-import type { Customer, PlasiyerAccount, Product, ServerConfig } from '../types';
+import type {
+  Customer,
+  ErpRouteDefinition,
+  PlasiyerAccount,
+  Product,
+  ServerConfig,
+} from '../types';
 import {
   formatFullName,
   plasiyerAuthService,
 } from '../services/plasiyerAuthService';
 import { apiService, isDemoMode } from '../services/apiService';
-import { getCustomerRegionCode, normalizeRegionName } from '../utils/plasiyerScope';
+import {
+  CUSTOM_ERP_ROUTE_PREFIX,
+  doesErpRouteBelongToScope,
+  encodeCustomErpRouteToken,
+  extractCustomErpRouteNames,
+  normalizeRegionName,
+  resolveActivePlasiyerScope,
+} from '../utils/plasiyerScope';
 
 interface PlasiyerScopeModalProps {
   account: PlasiyerAccount | null;
@@ -44,9 +57,9 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
 
   const [remoteCustomers, setRemoteCustomers] = useState<Customer[]>([]);
   const [remoteProducts, setRemoteProducts] = useState<Product[]>([]);
+  const [remoteErpRoutes, setRemoteErpRoutes] = useState<ErpRouteDefinition[]>([]);
   const [loadingRemote, setLoadingRemote] = useState(false);
 
-  const [viewAllRoutes, setViewAllRoutes] = useState<boolean>(false);
   const [useErpDefaultRoutes, setUseErpDefaultRoutes] = useState<boolean>(true);
   const [selectedRegions, setSelectedRegions] = useState<string[]>([]);
   const [regionSearch, setRegionSearch] = useState('');
@@ -74,11 +87,11 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
     setSavedSuccess(false);
     setRegionSearch('');
 
-    setViewAllRoutes(Boolean(account.viewAllRoutes));
-    const hasCustomRoutes = Array.isArray(account.allowedRouteRegions);
+    const parsedCustomRoutes = extractCustomErpRouteNames(account.allowedRouteRegions);
+    const hasCustomRoutes = Array.isArray(parsedCustomRoutes);
     setUseErpDefaultRoutes(!hasCustomRoutes);
     setSelectedRegions(
-      (hasCustomRoutes ? account.allowedRouteRegions! : account.erpAssignedRegions || [])
+      (hasCustomRoutes ? parsedCustomRoutes : account.erpAssignedRegions || [])
         .map((r) => normalizeRegionName(r))
         .filter(Boolean)
     );
@@ -107,16 +120,19 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
         : Boolean(account.canEditPrices)
     );
 
-    // Eğer yerel IndexedDB'de cari/stok yoksa veya başka firma düzenleniyorsa canlı API'den çek
+    // Eğer yerel IndexedDB'de cari/stok/rut yoksa veya başka firma düzenleniyorsa canlı API'den çek
     if (resolvedConfig && !isDemoMode(resolvedConfig)) {
+      setRemoteErpRoutes(apiService.getCachedErpRoutes(resolvedConfig));
       setLoadingRemote(true);
       Promise.all([
-        apiService.fetchCustomers(resolvedConfig, account.repCode).catch(() => []),
+        apiService.fetchCustomers(resolvedConfig, account.repCode, true).catch(() => []),
         apiService.fetchProducts(resolvedConfig).catch(() => []),
+        apiService.fetchErpRoutes(resolvedConfig, true).catch(() => []),
       ])
-        .then(([custs, prods]) => {
+        .then(([custs, prods, routes]) => {
           if (Array.isArray(custs) && custs.length > 0) setRemoteCustomers(custs);
           if (Array.isArray(prods) && prods.length > 0) setRemoteProducts(prods);
+          if (Array.isArray(routes)) setRemoteErpRoutes(routes);
         })
         .finally(() => setLoadingRemote(false));
     }
@@ -125,34 +141,59 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
   const effectiveCustomers = remoteCustomers.length > 0 ? remoteCustomers : localCustomers;
   const effectiveProducts = remoteProducts.length > 0 ? remoteProducts : localProducts;
 
-  const erpDefaultRegions = useMemo(() => {
-    if (!account) return [];
-    const set = new Set<string>(
-      (account.erpAssignedRegions || []).map((r) => normalizeRegionName(r)).filter(Boolean)
+  const accountScopePreview = useMemo(() => {
+    if (!account) return null;
+    const full = formatFullName(account.firstName, account.lastName) || account.repCode;
+    return resolveActivePlasiyerScope(
+      {
+        id: account.id,
+        role: 'plasiyer',
+        accountRole: 'plasiyer',
+        companyCode: account.companyCode,
+        code: account.repCode,
+        salesRepCode: account.repCode,
+        name: full,
+      },
+      false,
+      [account]
     );
-    const repCode = account.repCode.trim().toUpperCase();
-    for (const c of effectiveCustomers) {
-      const isDirect =
-        (Array.isArray(c.assignedRepCodes) &&
-          c.assignedRepCodes.some((r) => r.trim().toUpperCase() === repCode)) ||
-        (c.salesRepCode || '').trim().toUpperCase() === repCode;
-      if (isDirect) {
-        const reg = getCustomerRegionCode(c);
-        if (reg && reg !== 'GENEL') set.add(reg);
+  }, [account]);
+
+  const erpDefaultRegions = useMemo(() => {
+    if (!account || !accountScopePreview) return [];
+    const set = new Set<string>();
+    for (const r of remoteErpRoutes) {
+      if (doesErpRouteBelongToScope(r, accountScopePreview)) {
+        const clean = normalizeRegionName(r.routeName);
+        if (clean) set.add(clean);
+      }
+    }
+    if (remoteErpRoutes.length === 0) {
+      for (const r of account.erpAssignedRegions || []) {
+        const clean = normalizeRegionName(r);
+        if (clean) set.add(clean);
       }
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr-TR'));
-  }, [account, effectiveCustomers]);
+  }, [account, accountScopePreview, remoteErpRoutes]);
 
   const allRegions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const r of erpDefaultRegions) {
-      counts.set(r, 0);
-    }
-    for (const c of effectiveCustomers) {
-      const reg = getCustomerRegionCode(c);
-      if (!reg || reg === 'GENEL') continue;
-      counts.set(reg, (counts.get(reg) || 0) + 1);
+    if (remoteErpRoutes.length > 0) {
+      for (const r of remoteErpRoutes) {
+        const clean = normalizeRegionName(r.routeName);
+        if (!clean) continue;
+        counts.set(clean, (counts.get(clean) || 0) + (r.stops?.length || 0));
+      }
+    } else {
+      for (const c of effectiveCustomers) {
+        if (!Array.isArray(c.erpRouteNames)) continue;
+        for (const rn of c.erpRouteNames) {
+          const clean = normalizeRegionName(rn);
+          if (!clean) continue;
+          counts.set(clean, (counts.get(clean) || 0) + 1);
+        }
+      }
     }
     return Array.from(counts.entries())
       .sort((a, b) => a[0].localeCompare(b[0], 'tr-TR'))
@@ -161,7 +202,7 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
         count,
         isErpDefault: erpDefaultRegions.includes(name),
       }));
-  }, [effectiveCustomers, erpDefaultRegions]);
+  }, [remoteErpRoutes, effectiveCustomers, erpDefaultRegions]);
 
   const filteredRegions = useMemo(() => {
     const q = normalizeRegionName(regionSearch);
@@ -238,6 +279,12 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
   const handleSave = async () => {
     setSaving(true);
     try {
+      const serializedCustomRoutes = useErpDefaultRoutes
+        ? undefined
+        : selectedRegions.length > 0
+        ? selectedRegions.map((r) => encodeCustomErpRouteToken(r)).filter(Boolean)
+        : [`${CUSTOM_ERP_ROUTE_PREFIX}__NONE__`];
+
       await plasiyerAuthService.upsertAccount(
         {
           companyCode: account.companyCode,
@@ -246,12 +293,8 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
           lastName: account.lastName,
           password: account.password,
           accountRole: account.accountRole || 'plasiyer',
-          viewAllRoutes,
-          allowedRouteRegions: viewAllRoutes
-            ? undefined
-            : useErpDefaultRoutes
-            ? undefined
-            : selectedRegions,
+          viewAllRoutes: false,
+          allowedRouteRegions: serializedCustomRoutes,
           viewAllStocks,
           allowedStockGroups: viewAllStocks
             ? undefined
@@ -539,114 +582,61 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
             </div>
           </div>
 
-          {/* BÖLÜM 1: RUT BÖLGELERİ YETKİSİ */}
+          {/* BÖLÜM 1: TANIMLI RUTLAR & CARİ GÖRÜNÜM YETKİSİ */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
                 <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                 <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
-                  1. Rut Bölgeleri &amp; Cari Görünüm Yetkisi
+                  1. ERP12 Tanımlı Rutlar &amp; Cari Görünüm Kapsamı
                 </h4>
               </div>
-              <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  !viewAllRoutes
-                    ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
-                }`}
-              >
-                {!viewAllRoutes ? 'Varsayılan: Sadece Kendi Rutları' : 'Tüm Rut Bölgeleri Açık'}
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
+                {useErpDefaultRoutes
+                  ? `ERP12 Tanımlı Rutları (${erpDefaultRegions.length})`
+                  : `Özel Seçili Rutlar (${activeRegionList.length})`}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setViewAllRoutes(false)}
-                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
-                  !viewAllRoutes
-                    ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 ring-2 ring-blue-500/20'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                }`}
-              >
-                <Lock
-                  className={`w-4 h-4 shrink-0 mt-0.5 ${
-                    !viewAllRoutes ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
-                  }`}
-                />
-                <div>
-                  <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <span>Sadece Kendine Tanımlı Rutlar</span>
-                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-black">
-                      VARSAYILAN
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                    Plasiyer sadece kendine tanımlı Rut bölgelerindeki carileri görebilir.
-                  </p>
+            <div className="p-3 rounded-xl border bg-blue-50/80 dark:bg-blue-950/40 border-blue-400/60 flex items-start gap-2.5">
+              <Lock className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+              <div>
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                  <span>Sadece Kendine Tanımlı Rutlardaki Cariler</span>
+                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-black">
+                    ZORUNLU KURAL
+                  </span>
                 </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setViewAllRoutes(true)}
-                className={`p-3 rounded-xl border text-left transition flex items-start gap-2.5 ${
-                  viewAllRoutes
-                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-500 ring-2 ring-amber-500/20'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                }`}
-              >
-                <Globe
-                  className={`w-4 h-4 shrink-0 mt-0.5 ${
-                    viewAllRoutes ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'
-                  }`}
-                />
-                <div>
-                  <div className="font-extrabold text-slate-900 dark:text-white">
-                    Tüm Rut Bölgelerini Tanımla
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                    Plasiyer firmadaki tüm Rut bölgelerini ve tüm carileri görebilir.
-                  </p>
-                </div>
-              </button>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
+                  Plasiyer Cari modülünde yalnızca kendine tanımlı ERP12 Rutlarındaki carileri görebilir; kendine tanımlanmayan hiçbir cariyi göremez.
+                </p>
+              </div>
             </div>
 
-            {!viewAllRoutes && (
-              <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-[11px] text-slate-600 dark:text-slate-300">
-                    Plasiyerin Görebileceği Rut Bölgeleri ({activeRegionList.length} Bölge Seçili)
-                  </span>
+            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-[11px] text-slate-600 dark:text-slate-300">
+                  Plasiyere Tanımlı ERP12 Rutları ({activeRegionList.length} Rut Seçili)
+                </span>
 
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUseErpDefaultRoutes(true);
-                        setSelectedRegions(erpDefaultRegions);
-                      }}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition flex items-center gap-1 ${
-                        useErpDefaultRoutes
-                          ? 'bg-emerald-600 border-emerald-600 text-white'
-                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>ERP12 Varsayılanı ({erpDefaultRegions.length})</span>
-                    </button>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseErpDefaultRoutes(true);
+                      setSelectedRegions(erpDefaultRegions);
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition flex items-center gap-1 ${
+                      useErpDefaultRoutes
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>ERP12 Varsayılanı ({erpDefaultRegions.length})</span>
+                  </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUseErpDefaultRoutes(false);
-                        setSelectedRegions(allRegions.map((r) => r.name));
-                      }}
-                      className="px-2 py-1 rounded-lg text-[10px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400 hover:bg-blue-50"
-                    >
-                      Tümünü İşaretle ({allRegions.length})
-                    </button>
-
+                  {allRegions.length > 0 && (
                     <button
                       type="button"
                       onClick={() => {
@@ -655,67 +645,65 @@ export const PlasiyerScopeModal: React.FC<PlasiyerScopeModalProps> = ({
                       }}
                       className="px-2 py-1 rounded-lg text-[10px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400"
                     >
-                      Temizle
+                      Temizle (0 Cari)
                     </button>
-                  </div>
+                  )}
                 </div>
+              </div>
 
-                {allRegions.length > 8 && (
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={regionSearch}
-                      onChange={(e) => setRegionSearch(e.target.value)}
-                      placeholder="Rut bölgesi ara (Örn: KARS, ERZ-OLT, YAKUTİYE)..."
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                )}
+              {allRegions.length > 8 && (
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={regionSearch}
+                    onChange={(e) => setRegionSearch(e.target.value)}
+                    placeholder="ERP12 tanımlı rut ara (Örn: KARS)..."
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              )}
 
-                {loadingRemote && allRegions.length === 0 ? (
-                  <div className="p-3 text-center text-slate-400">
-                    ERP12 Rut bölgeleri yükleniyor...
-                  </div>
-                ) : filteredRegions.length === 0 ? (
-                  <div className="p-3 text-center text-slate-400">
-                    Rut bölgesi bulunamadı.
-                  </div>
-                ) : (
-                  <div className="max-h-44 overflow-y-auto p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap gap-1.5">
-                    {filteredRegions.map((reg) => {
-                      const isChecked = activeRegionList.includes(reg.name);
-                      return (
-                        <button
-                          key={reg.name}
-                          type="button"
-                          onClick={() => handleToggleRegion(reg.name)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition flex items-center gap-1 ${
+              {loadingRemote && allRegions.length === 0 ? (
+                <div className="p-3 text-center text-slate-400">
+                  ERP12 tanımlı rutlar yükleniyor...
+                </div>
+              ) : filteredRegions.length === 0 ? (
+                <div className="p-3 text-center text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+                  Bu firmada henüz ERP12 üzerinde tanımlanmış rut bulunamadı. Plasiyer 0 cari görecektir.
+                </div>
+              ) : (
+                <div className="max-h-44 overflow-y-auto p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap gap-1.5">
+                  {filteredRegions.map((reg) => {
+                    const isChecked = activeRegionList.includes(reg.name);
+                    return (
+                      <button
+                        key={reg.name}
+                        type="button"
+                        onClick={() => handleToggleRegion(reg.name)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition flex items-center gap-1 ${
+                          isChecked
+                            ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
+                            : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-blue-400'
+                        }`}
+                      >
+                        {isChecked && <Check className="w-3 h-3 shrink-0" />}
+                        <span>{reg.name}</span>
+                        <span
+                          className={`text-[10px] px-1 rounded ${
                             isChecked
-                              ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
-                              : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-blue-400'
+                              ? 'bg-white/20 text-white'
+                              : 'bg-slate-200/70 dark:bg-slate-700 text-slate-500 dark:text-slate-300'
                           }`}
                         >
-                          {isChecked && <Check className="w-3 h-3 shrink-0" />}
-                          <span>{reg.name}</span>
-                          {reg.count > 0 && (
-                            <span
-                              className={`text-[10px] px-1 rounded ${
-                                isChecked
-                                  ? 'bg-white/20 text-white'
-                                  : 'bg-slate-200/70 dark:bg-slate-700 text-slate-500 dark:text-slate-300'
-                              }`}
-                            >
-                              {reg.count}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+                          {reg.count} Cari
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* BÖLÜM 2: STOK & LOKASYON YETKİSİ */}

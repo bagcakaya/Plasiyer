@@ -974,12 +974,11 @@ export const cloudRegistry = {
           resolvedRole === 'manager'
             ? undefined
             : rawAccount?.deviceLockUpdatedAt || existing?.deviceLockUpdatedAt,
-        viewAllRoutes:
-          typeof rawAccount?.viewAllRoutes === 'boolean'
-            ? rawAccount.viewAllRoutes
-            : Boolean(existing?.viewAllRoutes),
+        viewAllRoutes: resolvedRole === 'manager',
         allowedRouteRegions:
-          rawAccount?.allowedRouteRegions !== undefined
+          resolvedRole === 'manager'
+            ? undefined
+            : rawAccount?.allowedRouteRegions !== undefined
             ? rawAccount.allowedRouteRegions
             : existing?.allowedRouteRegions,
         viewAllStocks:
@@ -1098,9 +1097,12 @@ export const cloudRegistry = {
           erpCariId: rawErp.erpCariId || existing?.erpCariId,
           erpCariCode: rawErp.erpCariCode || existing?.erpCariCode,
           locationName: rawErp.locationName || existing?.locationName,
-          viewAllRoutes: existing ? Boolean(existing.viewAllRoutes) : false,
-          allowedRouteRegions: existing?.allowedRouteRegions,
-          erpAssignedRegions: rawErp.erpAssignedRegions || existing?.erpAssignedRegions,
+          viewAllRoutes: existing?.accountRole === 'manager',
+          allowedRouteRegions:
+            existing?.accountRole === 'manager' ? undefined : existing?.allowedRouteRegions,
+          erpAssignedRegions: Array.isArray(rawErp.erpAssignedRegions)
+            ? rawErp.erpAssignedRegions
+            : [],
           viewAllStocks: existing ? Boolean(existing.viewAllStocks) : false,
           allowedStockGroups: existing?.allowedStockGroups,
           erpAssignedStockGroups: rawErp.erpAssignedStockGroups || existing?.erpAssignedStockGroups,

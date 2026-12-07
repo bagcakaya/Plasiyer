@@ -43,6 +43,7 @@ import { CustomerStatementModal } from '../components/CustomerStatementModal';
 import { CompanyProfileModal } from '../components/CompanyProfileModal';
 import { PlasiyerScopeModal } from '../components/PlasiyerScopeModal';
 import { PlasiyerLoginLogsPanel } from '../components/PlasiyerLoginLogsPanel';
+import { extractCustomErpRouteNames } from '../utils/plasiyerScope';
 import {
   formatFullName,
   isCompanyDeviceLockActive,
@@ -1102,7 +1103,10 @@ export const SettingsPage: React.FC = () => {
                 {firmPlasiyerAccounts.map((acc) => {
                   const isEditingThis = acc.repCode.toUpperCase() === repCode.trim().toUpperCase();
                   const fullName = formatFullName(acc.firstName, acc.lastName) || acc.repCode;
-                  const routeCount = (acc.allowedRouteRegions || acc.erpAssignedRegions || []).length;
+                  const customRoutes = extractCustomErpRouteNames(acc.allowedRouteRegions);
+                  const routeCount = (
+                    Array.isArray(customRoutes) ? customRoutes : acc.erpAssignedRegions || []
+                  ).length;
 
                   return (
                     <div
@@ -1167,16 +1171,16 @@ export const SettingsPage: React.FC = () => {
                         <div className="flex items-center gap-1.5 flex-wrap text-[10px] min-w-0">
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold max-w-full ${
-                              acc.viewAllRoutes
-                                ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
-                                : 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                              routeCount > 0
+                                ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                             }`}
                           >
                             <MapPin className="w-3 h-3 shrink-0" />
                             <span className="truncate">
-                              {acc.viewAllRoutes
-                                ? 'Tüm Rut Bölgeleri'
-                                : `Sadece Kendi Rutları (${routeCount > 0 ? `${routeCount} Bölge` : 'Tanımlı'})`}
+                              {routeCount > 0
+                                ? `Sadece Kendi Rutları (${routeCount} Rut)`
+                                : 'Tanımlı Rut Yok (0 Cari)'}
                             </span>
                           </span>
 
