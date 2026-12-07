@@ -445,34 +445,34 @@ export const CustomersPage: React.FC = () => {
             </button>
           </div>
 
-          {/* Görsel-5: Çoklu Seçimli Yeşil / Kırmızı / Gri "Seç" Rengi Filtre Çubuğu */}
-          <div className="grid grid-cols-3 gap-1.5 sm:gap-2 mt-2">
-            {/* YEŞİL (Borçlu Cariler) */}
+          {/* Çoklu Seçimli Borçlular / Alacaklılar / Bakiyesizler Filtre Çubuğu */}
+          <div className="grid grid-cols-3 gap-1 sm:gap-2 mt-2">
+            {/* YEŞİL (Borçlular) */}
             {(() => {
               const active = selectedColors.includes('green');
               return (
                 <button
                   type="button"
                   onClick={() => toggleColorFilter('green')}
-                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-xs font-extrabold transition active:scale-95 cursor-pointer select-none ${
+                  className={`flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-extrabold transition active:scale-95 cursor-pointer select-none min-w-0 ${
                     active
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-sm shadow-emerald-500/30 ring-2 ring-emerald-500/25'
                       : 'bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800/80 shadow-2xs'
                   }`}
-                  title="Seç butonu Yeşil olan (Borçlu) carileri filtrele"
+                  title="Borçlu carileri filtrele"
                 >
                   <span
-                    className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-md flex items-center justify-center shrink-0 border ${
                       active
                         ? 'bg-white text-emerald-600 border-white'
                         : 'bg-emerald-500 border-emerald-600 text-transparent'
                     }`}
                   >
-                    <Check className="w-3 h-3 stroke-[3]" />
+                    <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 stroke-[3]" />
                   </span>
-                  <span className="truncate">Yeşil</span>
+                  <span className="truncate">Borçlular</span>
                   <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                    className={`text-[10px] font-bold px-1 sm:px-1.5 py-0.5 rounded-full shrink-0 ${
                       active
                         ? 'bg-white/20 text-white'
                         : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
@@ -484,32 +484,32 @@ export const CustomersPage: React.FC = () => {
               );
             })()}
 
-            {/* KIRMIZI (Alacaklı Cariler) */}
+            {/* KIRMIZI (Alacaklılar) */}
             {(() => {
               const active = selectedColors.includes('red');
               return (
                 <button
                   type="button"
                   onClick={() => toggleColorFilter('red')}
-                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-xs font-extrabold transition active:scale-95 cursor-pointer select-none ${
+                  className={`flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-extrabold transition active:scale-95 cursor-pointer select-none min-w-0 ${
                     active
                       ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-sm shadow-rose-500/30 ring-2 ring-rose-500/25'
                       : 'bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-800/80 shadow-2xs'
                   }`}
-                  title="Seç butonu Kırmızı olan (Alacaklı) carileri filtrele"
+                  title="Alacaklı carileri filtrele"
                 >
                   <span
-                    className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-md flex items-center justify-center shrink-0 border ${
                       active
                         ? 'bg-white text-rose-600 border-white'
                         : 'bg-rose-500 border-rose-600 text-transparent'
                     }`}
                   >
-                    <Check className="w-3 h-3 stroke-[3]" />
+                    <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 stroke-[3]" />
                   </span>
-                  <span className="truncate">Kırmızı</span>
+                  <span className="truncate">Alacaklılar</span>
                   <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                    className={`text-[10px] font-bold px-1 sm:px-1.5 py-0.5 rounded-full shrink-0 ${
                       active
                         ? 'bg-white/20 text-white'
                         : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
@@ -521,32 +521,32 @@ export const CustomersPage: React.FC = () => {
               );
             })()}
 
-            {/* GRİ (Bakiyesiz Cariler) */}
+            {/* GRİ (Bakiyesizler) */}
             {(() => {
               const active = selectedColors.includes('gray');
               return (
                 <button
                   type="button"
                   onClick={() => toggleColorFilter('gray')}
-                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border text-xs font-extrabold transition active:scale-95 cursor-pointer select-none ${
+                  className={`flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-extrabold transition active:scale-95 cursor-pointer select-none min-w-0 ${
                     active
                       ? 'bg-slate-600 hover:bg-slate-700 text-white border-slate-600 shadow-sm shadow-slate-500/30 ring-2 ring-slate-500/25'
                       : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 shadow-2xs'
                   }`}
-                  title="Seç butonu Gri olan (Bakiyesiz) carileri filtrele"
+                  title="Bakiyesiz carileri filtrele"
                 >
                   <span
-                    className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-md flex items-center justify-center shrink-0 border ${
                       active
                         ? 'bg-white text-slate-700 border-white'
                         : 'bg-slate-500 border-slate-600 text-transparent'
                     }`}
                   >
-                    <Check className="w-3 h-3 stroke-[3]" />
+                    <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 stroke-[3]" />
                   </span>
-                  <span className="truncate">Gri</span>
+                  <span className="truncate">Bakiyesizler</span>
                   <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                    className={`text-[10px] font-bold px-1 sm:px-1.5 py-0.5 rounded-full shrink-0 ${
                       active
                         ? 'bg-white/20 text-white'
                         : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -581,7 +581,7 @@ export const CustomersPage: React.FC = () => {
             {customers.length === 0 && currentUser?.role === 'plasiyer' && !isCompanyManager
               ? "Yalnızca adınıza tanımlanmış ERP12 rutlarındaki cariler listelenir. Yeni bir rut tanımlandıysa sağ üstteki 'Güncelle' butonuna dokunun."
               : selectedColors.length > 0
-              ? 'Seçili renk filtresinde cari bulunmuyor; tüm carileri görmek için renk seçimini kaldırabilirsiniz.'
+              ? 'Seçili bakiye filtresinde cari bulunmuyor; tüm carileri görmek için filtre seçimini kaldırabilirsiniz.'
               : 'Lütfen arama terimini kontrol ediniz.'}
           </p>
         </div>
