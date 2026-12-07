@@ -29,6 +29,7 @@ import {
   FolderOpen,
   Pencil,
   RotateCcw,
+  Tag,
 } from 'lucide-react';
 import {
   BarcodeScannerModal,
@@ -36,6 +37,7 @@ import {
   isIndustrialHandheldDevice,
   openLiveBarcodeBridgePopup,
 } from '../components/BarcodeScannerModal';
+import type { ScannedCardMode } from '../components/ScannedProductInfoCard';
 import { ProductDetailModal } from '../components/ProductDetailModal';
 import { ProductPhotoModal } from '../components/ProductPhotoModal';
 import { ProductBarcodeModal } from '../components/ProductBarcodeModal';
@@ -89,8 +91,23 @@ export const CatalogPage: React.FC = () => {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [scannerPurpose, setScannerPurpose] = useState<ScannedCardMode>('cart');
   const [bridgeScannerSid, setBridgeScannerSid] = useState<string | null>(null);
   const [scanToast, setScanToast] = useState<{ message: string; success: boolean } | null>(null);
+
+  const openScannerWithPurpose = (purpose: ScannedCardMode) => {
+    if (typeof document !== 'undefined') {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    }
+    setScannerPurpose(purpose);
+    if (!canUseLiveWebRtcCamera() && !isIndustrialHandheldDevice()) {
+      const sid = openLiveBarcodeBridgePopup({ selectOnly: false });
+      setBridgeScannerSid(sid);
+    } else {
+      setBridgeScannerSid(null);
+    }
+    setIsScannerOpen(true);
+  };
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
     const saved = localStorage.getItem('plasiyer_catalog_view_mode');
     return saved === 'list' || saved === 'grid' ? saved : 'grid';
@@ -648,18 +665,7 @@ export const CatalogPage: React.FC = () => {
         {/* Canlı Kamera + Kırmızı Barkod Okuma Çizgisi Butonu (HTTP & HTTPS Tüm Cihazlar) */}
         <button
           type="button"
-          onClick={() => {
-            if (typeof document !== 'undefined') {
-              (document.activeElement as HTMLElement | null)?.blur?.();
-            }
-            if (!canUseLiveWebRtcCamera() && !isIndustrialHandheldDevice()) {
-              const sid = openLiveBarcodeBridgePopup({ selectOnly: false });
-              setBridgeScannerSid(sid);
-            } else {
-              setBridgeScannerSid(null);
-            }
-            setIsScannerOpen(true);
-          }}
+          onClick={() => openScannerWithPurpose('cart')}
           className={`px-3.5 rounded-xl flex items-center justify-center shadow-xs transition active:scale-95 shrink-0 text-white ${
             userRole === 'customer'
               ? 'bg-emerald-600 hover:bg-emerald-700'
@@ -671,36 +677,45 @@ export const CatalogPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Barkod Kamera Modalı */}
+      {/* Barkod Kamera Modalı (Normal Sepet / Fiyat Gör / Etiket Modları) */}
       <BarcodeScannerModal
         isOpen={isScannerOpen}
         onClose={() => {
           setIsScannerOpen(false);
           setBridgeScannerSid(null);
+          setScannerPurpose('cart');
         }}
         onScan={handleBarcodeScanned}
+        onLabelSent={(prod, insertedCount) => {
+          setScanToast({
+            message: `"${prod.name}" için ${insertedCount} adet etiket SQL ETIKET tablosuna gönderildi!`,
+            success: true,
+          });
+          setTimeout(() => setScanToast(null), 4000);
+        }}
+        scannerPurpose={scannerPurpose}
         bridgeSessionId={bridgeScannerSid}
       />
 
-      {/* Üst Sayfa Başına Ürün Seçici, Sayfalama & Stokta Bulunanlar Barı (Görsel-3) */}
+      {/* Üst Sayfa Başına Ürün Seçici, Fiyat Gör / Etiket & Stokta Bulunanlar Barı */}
       {(totalProducts > 0 || onlyInStock) && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2.5 shadow-2xs flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-            <span className="font-extrabold text-slate-900 dark:text-white">
-              {totalProducts.toLocaleString('tr-TR')} Ürün
-            </span>
-            {totalProducts > 0 && (
-              <>
-                <span className="text-slate-400">•</span>
-                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  {startIndex + 1}–{endIndex} arası (Sayfa {safeCurrentPage}/{totalPages})
-                </span>
-              </>
-            )}
-          </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3 sm:px-3.5 py-2.5 shadow-2xs space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-extrabold text-slate-900 dark:text-white">
+                {totalProducts.toLocaleString('tr-TR')} Ürün
+              </span>
+              {totalProducts > 0 && (
+                <>
+                  <span className="text-slate-400">•</span>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {startIndex + 1}–{endIndex} arası (Sayfa {safeCurrentPage}/{totalPages})
+                  </span>
+                </>
+              )}
+            </div>
 
-          <div className="flex items-center gap-2 ml-auto flex-wrap justify-end">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 ml-auto">
               <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                 Sayfada:
               </span>
@@ -726,18 +741,50 @@ export const CatalogPage: React.FC = () => {
                 })}
               </div>
             </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800/80">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {userRole !== 'customer' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openScannerWithPurpose('price_check')}
+                    className="px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition active:scale-95 cursor-pointer shrink-0"
+                    title="Barkod okutarak ürün fiyatını görüntüle"
+                  >
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span>Fiyat Gör</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openScannerWithPurpose('label')}
+                    className="px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center gap-1 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 transition active:scale-95 cursor-pointer shrink-0"
+                    title="Barkod okutarak SQL ETIKET tablosuna etiket gönder"
+                  >
+                    <Tag className="w-3.5 h-3.5 shrink-0" />
+                    <span>Etiket</span>
+                  </button>
+                </>
+              )}
+            </div>
 
             <button
               type="button"
               onClick={() => setOnlyInStock((prev) => !prev)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border transition active:scale-95 ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center gap-1 border transition active:scale-95 shrink-0 ml-auto ${
                 onlyInStock
                   ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-700/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300 hover:border-emerald-300 dark:hover:border-emerald-800'
               }`}
               title="Sadece stokta bulunan (Tükendi olmayan) ürünleri listele"
             >
-              <Check className={`w-3.5 h-3.5 ${onlyInStock ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`} />
+              <Check
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  onlyInStock ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              />
               <span>Stokta Bulunanlar</span>
             </button>
           </div>

@@ -1820,4 +1820,79 @@ export const apiService = {
       return null;
     }
   },
+
+  // Seçilen Ürün İçin Doğrudan SQL dbo.ETIKET Tablosuna Etiket Kaydı Gönder
+  async sendProductLabels(
+    config: ServerConfig | undefined,
+    payload: {
+      productId: string;
+      productCode: string;
+      barcode?: string;
+      productName: string;
+      category?: string;
+      unit?: string;
+      unitPrice: number;
+      vatRate?: number;
+      stockQuantity?: number;
+      quantity: number;
+      locationName?: string;
+    }
+  ): Promise<{ success: boolean; insertedCount?: number; message?: string }> {
+    const safeQty = Math.min(500, Math.max(1, Math.round(Number(payload.quantity) || 1)));
+    if (isDemoMode(config)) {
+      return { success: true, insertedCount: safeQty };
+    }
+
+    const baseUrl = await resolveApiBaseUrlAsync(config);
+    const reqHeaders = {
+      'Content-Type': 'application/json',
+      ...buildSqlHeaders(config),
+    };
+    const bodyStr = JSON.stringify({ ...payload, quantity: safeQty });
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+
+    try {
+      let response = await fetch(`${baseUrl}/etiket`, {
+        method: 'POST',
+        headers: reqHeaders,
+        body: bodyStr,
+        signal: controller.signal,
+      }).catch(() => null);
+
+      if ((!response || !response.ok) && baseUrl !== '/api') {
+        response = await fetch('/api/etiket', {
+          method: 'POST',
+          headers: reqHeaders,
+          body: bodyStr,
+          signal: controller.signal,
+        }).catch(() => null);
+      }
+
+      clearTimeout(timeoutId);
+      if (!response || !response.ok) {
+        const errData = response ? await response.json().catch(() => ({})) : {};
+        return {
+          success: false,
+          message:
+            errData.detail ||
+            errData.error ||
+            errData.message ||
+            'Etiket SQL tablosuna gönderilemedi.',
+        };
+      }
+      const data = await response.json().catch(() => ({}));
+      return {
+        success: Boolean(data?.success),
+        insertedCount: Number(data?.insertedCount || safeQty),
+      };
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      return {
+        success: false,
+        message: err?.message || 'Etiket gönderilirken bağlantı hatası oluştu.',
+      };
+    }
+  },
 };

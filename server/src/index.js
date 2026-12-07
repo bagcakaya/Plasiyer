@@ -2441,6 +2441,41 @@ app.get('/api/products', async (req, res) => {
   }
 });
 
+// 2.0.0B ETİKET GÖNDERİMİ (ERP12 Belgesi Oluşturmadan Doğrudan SQL dbo.ETIKET Tablosuna Yazar)
+app.post('/api/etiket', async (req, res) => {
+  if (!(await hasValidWriteAuthorization(req))) {
+    return res.status(401).json({ success: false, error: 'Yetkisiz etiket gönderim isteği' });
+  }
+  try {
+    const body = req.body || {};
+    const quantity = Math.min(500, Math.max(1, Math.round(Number(body.quantity) || 1)));
+    const result = await erpQueries.insertProductLabels({
+      productId: body.productId,
+      productCode: body.productCode,
+      barcode: body.barcode,
+      productName: body.productName,
+      category: body.category,
+      unit: body.unit,
+      unitPrice: body.unitPrice,
+      vatRate: body.vatRate,
+      stockQuantity: body.stockQuantity,
+      quantity,
+      locationName: body.locationName,
+    });
+    console.log(
+      `🏷️ [API] POST /api/etiket - "${result.productName}" (${result.barcode || result.productCode}) için ${result.insertedCount} adet etiket SQL ETIKET tablosuna yazıldı`
+    );
+    return res.json(result);
+  } catch (err) {
+    console.error('Etiket SQL yazma hatası:', err.message);
+    return res.status(500).json({
+      success: false,
+      error: 'Etiket SQL tablosuna yazılamadı',
+      detail: err.message,
+    });
+  }
+});
+
 // 2.0.1 ERP12 RESIM TABLOSUNDAN ÜRÜN GÖRSELİ SUNUMU (PK_RESIM / R.IDX CLUSTERED SEEK + MOBİL KÜÇÜLTME İLE ~6-10 KB ANINDA TESLİM)
 app.get('/api/products/erp-image/:idOrCode', async (req, res) => {
   const { idOrCode } = req.params;

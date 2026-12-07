@@ -207,12 +207,12 @@ export const HandheldScannerBridge: React.FC = () => {
 
   if (!scannedProduct && !notFoundCode && !addedMessage) return null;
 
-  // Okutulan ürün bilgi formu (Fiyat + Lokasyon Stok) — sepete yalnızca kullanıcı onaylarsa eklenir
+  // Okutulan ürün bilgi formu (Fiyat + Lokasyon Stok) — ekranın üst kısmında açılır, sepete yalnızca kullanıcı onaylarsa eklenir
   if (scannedProduct) {
     return (
       <div
         onClick={() => setScannedProduct(null)}
-        className="fixed inset-0 z-[140] bg-slate-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] animate-fadeIn"
+        className="fixed inset-0 z-[140] bg-slate-950/70 backdrop-blur-sm flex items-start justify-center p-3 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] animate-fadeIn overflow-y-auto"
       >
         <ScannedProductInfoCard
           product={scannedProduct}

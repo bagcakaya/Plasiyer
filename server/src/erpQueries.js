@@ -6426,5 +6426,387 @@ export const erpQueries = {
     `);
     return { success: true };
   },
+
+  // 15. ETİKET TABLOSUNA (dbo.ETIKET) DOĞRUDAN SQL KAYDI EKLE (ERP12 BELGESİ OLUŞTURMADAN SADECE SQL dbo.ETIKET TABLOSUNA YAZAR)
+  // Kullanıcının seçtiği miktar (quantity) adedince ayrı satır ekler (her satırda ETIKET_ADET = 1, MOBIL_MI = 1).
+  async insertProductLabels({
+    productId = '',
+    productCode = '',
+    barcode = '',
+    productName = '',
+    category = '',
+    unit = 'Adet',
+    unitPrice = 0,
+    vatRate = 20,
+    stockQuantity = 0,
+    quantity = 1,
+    locationName = '',
+  } = {}) {
+    const safeQty = Math.min(500, Math.max(1, Math.round(Number(quantity) || 1)));
+    const esc = (v) => String(v ?? '').replace(/'/g, "''").trim();
+
+    const rawIdStr = String(productId || '').trim();
+    const numericStokId = /^\d+$/.test(rawIdStr) ? rawIdStr : '0';
+    const cleanCode = esc(productCode);
+    const cleanBarcode = esc(barcode);
+    const cleanFallbackName = esc(productName);
+    const cleanFallbackGroup = esc(category);
+    const cleanFallbackUnit = esc(unit || 'Adet');
+    const cleanLocName = esc(locationName);
+    const safeFallbackPrice = Number.isFinite(Number(unitPrice)) ? Math.max(0, Number(unitPrice)) : 0;
+    const safeFallbackVat = Number.isFinite(Number(vatRate)) ? Math.max(0, Number(vatRate)) : 20;
+    const safeFallbackStock = Number.isFinite(Number(stockQuantity))
+      ? Math.round(Number(stockQuantity))
+      : 0;
+
+    // 1. dbo.ETIKET tablosu yoksa standart 38 kolonlu şema ile oluştur ve mevcut (IDENTITY olmayan) kolonları öğren
+    const colRows = await executeJsonQuery(`
+      IF OBJECT_ID('dbo.ETIKET', 'U') IS NULL
+      BEGIN
+        CREATE TABLE dbo.ETIKET (
+          ID bigint NULL,
+          KOD nvarchar(50) NULL,
+          KT_STOK_GRUP nvarchar(100) NULL,
+          AD nvarchar(100) NULL,
+          STOK_BIRIM nvarchar(50) NULL,
+          BARKOD nvarchar(20) NULL,
+          SON_ALIS_FIYAT decimal(18, 8) NULL,
+          STOK_FIYAT_AD nvarchar(50) NULL,
+          DOVIZ_AD nvarchar(3) NULL,
+          FIYAT decimal(18, 8) NULL,
+          KARMARJI decimal(18, 8) NULL,
+          BELGE_KAR_MARJI decimal(18, 8) NULL,
+          YENI_FIYAT decimal(18, 8) NULL,
+          INSERT_DONUS_FIYATI decimal(18, 8) NULL,
+          ETIKET_ADET int NULL,
+          STOK_STOK_BIRIM_FIYAT_ID bigint NULL,
+          PC_ID bigint NULL,
+          CARPAN decimal(18, 8) NULL,
+          STOK_STOK_BIRIM bigint NULL,
+          STOK_INSERT_ID bigint NULL,
+          STOK_RENK nvarchar(50) NULL,
+          STOK_BEDEN nvarchar(50) NULL,
+          STOK_DROP nvarchar(50) NULL,
+          IND bigint IDENTITY(1, 1) NOT NULL,
+          MEVCUT int NULL,
+          STOK_MARKA nvarchar(50) NULL,
+          KDV_PAREKENDE decimal(18, 8) NULL,
+          MOBIL_MI bit NULL DEFAULT ((0)),
+          STOK_OZEL_KOD_1 nvarchar(50) NULL,
+          STOK_OZEL_KOD_2 nvarchar(50) NULL,
+          STOK_OZEL_KOD_3 nvarchar(50) NULL,
+          STOK_OZEL_KOD_4 nvarchar(50) NULL,
+          STOK_OZEL_KOD_5 nvarchar(50) NULL,
+          RAPOR_BELGE bigint NULL,
+          BARKOD_AD nvarchar(50) NULL,
+          SON_ALIS_FIYAT_HARIC decimal(18, 8) NULL,
+          KDV_DAHILMI bit NULL,
+          HESAPLAMA_INDIRIMI decimal(18, 8) NULL
+        );
+      END;
+
+      SELECT
+        UPPER(COLUMN_NAME) AS colName
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = 'dbo'
+        AND TABLE_NAME = 'ETIKET'
+        AND ISNULL(COLUMNPROPERTY(OBJECT_ID('dbo.ETIKET'), COLUMN_NAME, 'IsIdentity'), 0) = 0
+      ORDER BY ORDINAL_POSITION;
+    `);
+
+    const existingCols = new Set(
+      (Array.isArray(colRows) ? colRows : [])
+        .map((r) => String(r.colName || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    if (existingCols.size === 0) {
+      throw new Error('SQL ETIKET tablosu kolon yapısı okunamadı.');
+    }
+
+    // 2. Ürünün veritabanındaki gerçek kart, birim, barkod, fiyat, marka ve vergi detaylarını güvenli şekilde çözümle
+    const colValuesSqlMap = [
+      ['ID', '@stokId'],
+      ['KOD', '@kod'],
+      ['KT_STOK_GRUP', '@grupAd'],
+      ['AD', '@stokAd'],
+      ['STOK_BIRIM', '@birimAd'],
+      ['BARKOD', '@barkod'],
+      ['SON_ALIS_FIYAT', '@sonAlisKdvli'],
+      ['STOK_FIYAT_AD', '@fiyatAd'],
+      ['DOVIZ_AD', '@dovizAd'],
+      ['FIYAT', '@fiyat'],
+      ['KARMARJI', '@karMarji'],
+      ['BELGE_KAR_MARJI', '@belgeKarMarji'],
+      ['YENI_FIYAT', '@yeniFiyat'],
+      ['INSERT_DONUS_FIYATI', '0'],
+      ['ETIKET_ADET', '1'],
+      ['STOK_STOK_BIRIM_FIYAT_ID', '@ssbfId'],
+      ['PC_ID', '@pcId'],
+      ['CARPAN', '@carpan'],
+      ['STOK_STOK_BIRIM', '@ssbId'],
+      ['STOK_INSERT_ID', '0'],
+      ['STOK_RENK', '@stokRenk'],
+      ['STOK_BEDEN', '@stokBeden'],
+      ['STOK_DROP', '@stokDrop'],
+      ['MEVCUT', '@mevcut'],
+      ['STOK_MARKA', '@stokMarka'],
+      ['KDV_PAREKENDE', '@kdvPerakende'],
+      ['MOBIL_MI', '1'],
+      ['STOK_OZEL_KOD_1', '@ozelKod1'],
+      ['STOK_OZEL_KOD_2', '@ozelKod2'],
+      ['STOK_OZEL_KOD_3', '@ozelKod3'],
+      ['STOK_OZEL_KOD_4', '@ozelKod4'],
+      ['STOK_OZEL_KOD_5', '@ozelKod5'],
+      ['RAPOR_BELGE', '0'],
+      ['BARKOD_AD', '@barkodAd'],
+      ['SON_ALIS_FIYAT_HARIC', '@sonAlisHaric'],
+      ['KDV_DAHILMI', '@kdvDahilMi'],
+      ['HESAPLAMA_INDIRIMI', '0'],
+    ].filter(([col]) => existingCols.has(col));
+
+    const insertColsSql = colValuesSqlMap.map(([col]) => `[${col}]`).join(', ');
+    const insertValsSql = colValuesSqlMap.map(([, expr]) => expr).join(', ');
+
+    const rows = await executeJsonQuery(`
+      DECLARE @stokId bigint = ${numericStokId};
+      DECLARE @reqKod nvarchar(50) = N'${cleanCode}';
+      DECLARE @reqBarkod nvarchar(50) = N'${cleanBarcode}';
+      DECLARE @reqLoc nvarchar(100) = N'${cleanLocName}';
+
+      IF OBJECT_ID('dbo.STOK', 'U') IS NOT NULL
+      BEGIN
+        IF @stokId <= 0 OR NOT EXISTS (SELECT 1 FROM dbo.STOK WITH(NOLOCK) WHERE ID = @stokId)
+        BEGIN
+          SET @stokId = 0;
+          IF @reqKod <> N''
+            SELECT TOP 1 @stokId = ID FROM dbo.STOK WITH(NOLOCK) WHERE LTRIM(RTRIM(ISNULL(KOD, N''))) = @reqKod;
+          IF @stokId <= 0 AND @reqBarkod <> N'' AND OBJECT_ID('dbo.STOK_BARKOD', 'U') IS NOT NULL AND OBJECT_ID('dbo.STOK_STOK_BIRIM', 'U') IS NOT NULL
+            SELECT TOP 1 @stokId = SSB.STOK
+            FROM dbo.STOK_BARKOD SBK WITH(NOLOCK)
+            INNER JOIN dbo.STOK_STOK_BIRIM SSB WITH(NOLOCK) ON SSB.ID = SBK.STOK_STOK_BIRIM
+            WHERE LTRIM(RTRIM(ISNULL(SBK.BARKOD, N''))) = @reqBarkod;
+        END
+      END
+
+      DECLARE @kod nvarchar(50) = LEFT(@reqKod, 50);
+      DECLARE @grupAd nvarchar(100) = LEFT(N'${cleanFallbackGroup}', 100);
+      DECLARE @stokAd nvarchar(100) = LEFT(N'${cleanFallbackName}', 100);
+      DECLARE @birimAd nvarchar(50) = LEFT(N'${cleanFallbackUnit}', 50);
+      DECLARE @barkod nvarchar(20) = LEFT(COALESCE(NULLIF(@reqBarkod, N''), NULLIF(@reqKod, N''), N''), 20);
+      DECLARE @barkodAd nvarchar(50) = NULL;
+      DECLARE @sonAlisHaric decimal(18, 8) = 0;
+      DECLARE @sonAlisKdvli decimal(18, 8) = 0;
+      DECLARE @fiyatAd nvarchar(50) = N'Toptan Fiyat';
+      DECLARE @dovizAd nvarchar(3) = N'TRY';
+      DECLARE @fiyat decimal(18, 8) = ${safeFallbackPrice};
+      DECLARE @karMarji decimal(18, 8) = 0;
+      DECLARE @belgeKarMarji decimal(18, 8) = NULL;
+      DECLARE @yeniFiyat decimal(18, 8) = ${safeFallbackPrice};
+      DECLARE @ssbfId bigint = 0;
+      DECLARE @pcId bigint = 0;
+      DECLARE @carpan decimal(18, 8) = 1;
+      DECLARE @ssbId bigint = 0;
+      DECLARE @stokRenk nvarchar(50) = NULL;
+      DECLARE @stokBeden nvarchar(50) = NULL;
+      DECLARE @stokDrop nvarchar(50) = NULL;
+      DECLARE @mevcut int = ${safeFallbackStock};
+      DECLARE @stokMarka nvarchar(50) = NULL;
+      DECLARE @kdvPerakende decimal(18, 8) = ${safeFallbackVat};
+      DECLARE @kdvDahilMi bit = 1;
+      DECLARE @ozelKod1 nvarchar(50) = NULL;
+      DECLARE @ozelKod2 nvarchar(50) = NULL;
+      DECLARE @ozelKod3 nvarchar(50) = NULL;
+      DECLARE @ozelKod4 nvarchar(50) = NULL;
+      DECLARE @ozelKod5 nvarchar(50) = NULL;
+
+      IF @stokId > 0 AND OBJECT_ID('dbo.STOK', 'U') IS NOT NULL
+      BEGIN
+        DECLARE @stokGrupId bigint = 0;
+        DECLARE @stokVergiId bigint = 0;
+        DECLARE @stokMarkaId bigint = 0;
+
+        SELECT
+          @kod = LEFT(LTRIM(RTRIM(ISNULL(S.KOD, @kod))), 50),
+          @stokAd = LEFT(LTRIM(RTRIM(ISNULL(S.AD, @stokAd))), 100),
+          @stokGrupId = ISNULL(S.STOK_GRUP, 0),
+          @stokVergiId = ISNULL(S.STOK_VERGI, 0)
+        FROM dbo.STOK S WITH(NOLOCK)
+        WHERE S.ID = @stokId;
+
+        IF COL_LENGTH('dbo.STOK', 'SON_ALIS_FIYAT') IS NOT NULL
+          EXEC sp_executesql N'SELECT @out = ISNULL(SON_ALIS_FIYAT, 0) FROM dbo.STOK WITH(NOLOCK) WHERE ID = @id',
+            N'@id bigint, @out decimal(18,8) OUTPUT', @id = @stokId, @out = @sonAlisHaric OUTPUT;
+
+        IF COL_LENGTH('dbo.STOK', 'KARMARJI') IS NOT NULL
+          EXEC sp_executesql N'SELECT @out = ISNULL(KARMARJI, 0) FROM dbo.STOK WITH(NOLOCK) WHERE ID = @id',
+            N'@id bigint, @out decimal(18,8) OUTPUT', @id = @stokId, @out = @karMarji OUTPUT;
+
+        IF COL_LENGTH('dbo.STOK', 'STOK_MARKA') IS NOT NULL AND OBJECT_ID('dbo.STOK_MARKA', 'U') IS NOT NULL
+          EXEC sp_executesql N'SELECT @out = LEFT(LTRIM(RTRIM(M.AD)), 50) FROM dbo.STOK S WITH(NOLOCK) INNER JOIN dbo.STOK_MARKA M WITH(NOLOCK) ON M.ID = S.STOK_MARKA WHERE S.ID = @id',
+            N'@id bigint, @out nvarchar(50) OUTPUT', @id = @stokId, @out = @stokMarka OUTPUT;
+
+        IF COL_LENGTH('dbo.STOK', 'STOK_OZEL_KOD_1') IS NOT NULL AND OBJECT_ID('dbo.STOK_OZEL_KOD_1', 'U') IS NOT NULL
+          EXEC sp_executesql N'SELECT @out = LEFT(LTRIM(RTRIM(O.AD)), 50) FROM dbo.STOK S WITH(NOLOCK) INNER JOIN dbo.STOK_OZEL_KOD_1 O WITH(NOLOCK) ON O.ID = S.STOK_OZEL_KOD_1 WHERE S.ID = @id',
+            N'@id bigint, @out nvarchar(50) OUTPUT', @id = @stokId, @out = @ozelKod1 OUTPUT;
+        IF COL_LENGTH('dbo.STOK', 'STOK_OZEL_KOD_2') IS NOT NULL AND OBJECT_ID('dbo.STOK_OZEL_KOD_2', 'U') IS NOT NULL
+          EXEC sp_executesql N'SELECT @out = LEFT(LTRIM(RTRIM(O.AD)), 50) FROM dbo.STOK S WITH(NOLOCK) INNER JOIN dbo.STOK_OZEL_KOD_2 O WITH(NOLOCK) ON O.ID = S.STOK_OZEL_KOD_2 WHERE S.ID = @id',
+            N'@id bigint, @out nvarchar(50) OUTPUT', @id = @stokId, @out = @ozelKod2 OUTPUT;
+        IF COL_LENGTH('dbo.STOK', 'STOK_OZEL_KOD_3') IS NOT NULL AND OBJECT_ID('dbo.STOK_OZEL_KOD_3', 'U') IS NOT NULL
+          EXEC sp_executesql N'SELECT @out = LEFT(LTRIM(RTRIM(O.AD)), 50) FROM dbo.STOK S WITH(NOLOCK) INNER JOIN dbo.STOK_OZEL_KOD_3 O WITH(NOLOCK) ON O.ID = S.STOK_OZEL_KOD_3 WHERE S.ID = @id',
+            N'@id bigint, @out nvarchar(50) OUTPUT', @id = @stokId, @out = @ozelKod3 OUTPUT;
+        IF COL_LENGTH('dbo.STOK', 'STOK_OZEL_KOD_4') IS NOT NULL AND OBJECT_ID('dbo.STOK_OZEL_KOD_4', 'U') IS NOT NULL
+          EXEC sp_executesql N'SELECT @out = LEFT(LTRIM(RTRIM(O.AD)), 50) FROM dbo.STOK S WITH(NOLOCK) INNER JOIN dbo.STOK_OZEL_KOD_4 O WITH(NOLOCK) ON O.ID = S.STOK_OZEL_KOD_4 WHERE S.ID = @id',
+            N'@id bigint, @out nvarchar(50) OUTPUT', @id = @stokId, @out = @ozelKod4 OUTPUT;
+        IF COL_LENGTH('dbo.STOK', 'STOK_OZEL_KOD_5') IS NOT NULL AND OBJECT_ID('dbo.STOK_OZEL_KOD_5', 'U') IS NOT NULL
+          EXEC sp_executesql N'SELECT @out = LEFT(LTRIM(RTRIM(O.AD)), 50) FROM dbo.STOK S WITH(NOLOCK) INNER JOIN dbo.STOK_OZEL_KOD_5 O WITH(NOLOCK) ON O.ID = S.STOK_OZEL_KOD_5 WHERE S.ID = @id',
+            N'@id bigint, @out nvarchar(50) OUTPUT', @id = @stokId, @out = @ozelKod5 OUTPUT;
+
+        IF @stokGrupId > 0 AND OBJECT_ID('dbo.STOK_GRUP', 'U') IS NOT NULL
+          SELECT @grupAd = LEFT(LTRIM(RTRIM(ISNULL(AD, @grupAd))), 100) FROM dbo.STOK_GRUP WITH(NOLOCK) WHERE ID = @stokGrupId;
+
+        IF @stokVergiId > 0 AND OBJECT_ID('dbo.STOK_VERGI', 'U') IS NOT NULL
+        BEGIN
+          IF COL_LENGTH('dbo.STOK_VERGI', 'KDV_PAREKENDE') IS NOT NULL
+            EXEC sp_executesql N'SELECT @out = ISNULL(KDV_PAREKENDE, ISNULL(KDV_TOPTAN, @def)) FROM dbo.STOK_VERGI WITH(NOLOCK) WHERE ID = @id',
+              N'@id bigint, @def decimal(18,8), @out decimal(18,8) OUTPUT', @id = @stokVergiId, @def = @kdvPerakende, @out = @kdvPerakende OUTPUT;
+          ELSE
+            SELECT @kdvPerakende = ISNULL(KDV_TOPTAN, @kdvPerakende) FROM dbo.STOK_VERGI WITH(NOLOCK) WHERE ID = @stokVergiId;
+        END
+
+        IF OBJECT_ID('dbo.STOK_STOK_BIRIM', 'U') IS NOT NULL
+        BEGIN
+          IF @reqBarkod <> N'' AND OBJECT_ID('dbo.STOK_BARKOD', 'U') IS NOT NULL
+          BEGIN
+            SELECT TOP 1
+              @ssbId = SSB.ID,
+              @carpan = ISNULL(SSB.CARPAN, 1),
+              @barkod = LEFT(LTRIM(RTRIM(ISNULL(SBK.BARKOD, @barkod))), 20),
+              @barkodAd = NULLIF(LEFT(LTRIM(RTRIM(ISNULL(SBK.AD, N''))), 50), N'')
+            FROM dbo.STOK_BARKOD SBK WITH(NOLOCK)
+            INNER JOIN dbo.STOK_STOK_BIRIM SSB WITH(NOLOCK) ON SSB.ID = SBK.STOK_STOK_BIRIM
+            WHERE SSB.STOK = @stokId AND LTRIM(RTRIM(ISNULL(SBK.BARKOD, N''))) = @reqBarkod;
+          END
+
+          IF @ssbId <= 0
+          BEGIN
+            SELECT TOP 1
+              @ssbId = SSB.ID,
+              @carpan = ISNULL(SSB.CARPAN, 1)
+            FROM dbo.STOK_STOK_BIRIM SSB WITH(NOLOCK)
+            WHERE SSB.STOK = @stokId
+            ORDER BY CASE WHEN ISNULL(SSB.VARSAYILAN, 0) = 1 THEN 0 ELSE 1 END, SSB.ID ASC;
+          END
+
+          IF @ssbId > 0 AND OBJECT_ID('dbo.STOK_BIRIM', 'U') IS NOT NULL
+          BEGIN
+            SELECT @birimAd = LEFT(LTRIM(RTRIM(ISNULL(SB.AD, @birimAd))), 50)
+            FROM dbo.STOK_STOK_BIRIM SSB WITH(NOLOCK)
+            INNER JOIN dbo.STOK_BIRIM SB WITH(NOLOCK) ON SB.ID = SSB.STOK_BIRIM
+            WHERE SSB.ID = @ssbId;
+          END
+
+          IF @ssbId > 0 AND OBJECT_ID('dbo.STOK_BARKOD', 'U') IS NOT NULL
+          BEGIN
+            SELECT TOP 1
+              @barkod = LEFT(COALESCE(NULLIF(@reqBarkod, N''), NULLIF(LTRIM(RTRIM(SBK.BARKOD)), N''), @kod), 20),
+              @barkodAd = COALESCE(@barkodAd, NULLIF(LEFT(LTRIM(RTRIM(ISNULL(SBK.AD, N''))), 50), N''))
+            FROM dbo.STOK_BARKOD SBK WITH(NOLOCK)
+            WHERE SBK.STOK_STOK_BIRIM = @ssbId AND ISNULL(SBK.AKTIF, 1) = 1
+            ORDER BY SBK.ID ASC;
+          END
+        END
+
+        IF @ssbId > 0 AND OBJECT_ID('dbo.STOK_STOK_BIRIM_FIYAT', 'U') IS NOT NULL
+        BEGIN
+          DECLARE @sfaId bigint = 0;
+          DECLARE @dovizId bigint = 0;
+          SELECT TOP 1
+            @ssbfId = SSBF.ID,
+            @fiyat = ISNULL(SSBF.FIYAT, @fiyat),
+            @kdvDahilMi = ISNULL(SSBF.KDV_DAHILMI, 1),
+            @sfaId = ISNULL(SSBF.STOK_FIYAT_AD, 0),
+            @dovizId = ISNULL(SSBF.DOVIZ_AD, 0)
+          FROM dbo.STOK_STOK_BIRIM_FIYAT SSBF WITH(NOLOCK)
+          WHERE SSBF.STOK_STOK_BIRIM = @ssbId
+          ORDER BY CASE WHEN SSBF.STOK_FIYAT_AD = 1016 THEN 0 ELSE 1 END, SSBF.ID ASC;
+
+          IF @sfaId > 0 AND OBJECT_ID('dbo.STOK_FIYAT_AD', 'U') IS NOT NULL
+            SELECT @fiyatAd = LEFT(LTRIM(RTRIM(ISNULL(AD, @fiyatAd))), 50) FROM dbo.STOK_FIYAT_AD WITH(NOLOCK) WHERE ID = @sfaId;
+
+          IF @dovizId > 0 AND OBJECT_ID('dbo.DOVIZ_AD', 'U') IS NOT NULL
+            SELECT @dovizAd = LEFT(LTRIM(RTRIM(ISNULL(AD, @dovizAd))), 3) FROM dbo.DOVIZ_AD WITH(NOLOCK) WHERE ID = @dovizId;
+        END
+        ELSE IF @ssbId > 0 AND OBJECT_ID('dbo.STOK_VARSAYILAN_FIYAT', 'U') IS NOT NULL
+        BEGIN
+          DECLARE @svfSfaId bigint = 0;
+          SELECT TOP 1
+            @fiyat = ISNULL(SVF.FIYAT, @fiyat),
+            @svfSfaId = ISNULL(SVF.STOK_FIYAT_AD, 0)
+          FROM dbo.STOK_VARSAYILAN_FIYAT SVF WITH(NOLOCK)
+          WHERE SVF.STOK_STOK_BIRIM = @ssbId
+          ORDER BY CASE WHEN SVF.STOK_FIYAT_AD = 1016 THEN 0 ELSE 1 END, SVF.STOK_FIYAT_AD ASC;
+
+          IF @svfSfaId > 0 AND OBJECT_ID('dbo.STOK_FIYAT_AD', 'U') IS NOT NULL
+            SELECT @fiyatAd = LEFT(LTRIM(RTRIM(ISNULL(AD, @fiyatAd))), 50) FROM dbo.STOK_FIYAT_AD WITH(NOLOCK) WHERE ID = @svfSfaId;
+        END
+
+        IF OBJECT_ID('dbo.STOK_MIKTAR', 'U') IS NOT NULL
+          SELECT @mevcut = CAST(ROUND(ISNULL(SUM(MIKTAR), 0), 0) AS int) FROM dbo.STOK_MIKTAR WITH(NOLOCK) WHERE STOK = @stokId;
+
+        SET @sonAlisKdvli = CASE
+          WHEN @kdvDahilMi = 1 THEN (@sonAlisHaric * @carpan / 100.0) * (100.0 + @kdvPerakende)
+          ELSE @sonAlisHaric * @carpan
+        END;
+
+        IF @sonAlisKdvli > 0 AND @fiyat > 0
+          SET @belgeKarMarji = CONVERT(decimal(18, 2), ((@fiyat * 100.0) / @sonAlisKdvli) - 100.0);
+      END
+
+      SET @yeniFiyat = @fiyat;
+
+      -- PC_ID çözümlemesi: Önce kullanıcının lokasyonu, yoksa Merkez lokasyonu, yoksa PC_AD
+      IF OBJECT_ID('dbo.LOKASYON', 'U') IS NOT NULL
+      BEGIN
+        IF @reqLoc <> N''
+          SELECT TOP 1 @pcId = ID FROM dbo.LOKASYON WITH(NOLOCK) WHERE UPPER(LTRIM(RTRIM(ISNULL(AD, N'')))) = UPPER(@reqLoc);
+        IF @pcId <= 0
+          SELECT TOP 1 @pcId = ID FROM dbo.LOKASYON WITH(NOLOCK)
+          ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(AD, N'')))) = N'MERKEZ' THEN 0 ELSE 1 END, ID ASC;
+      END
+      IF @pcId <= 0 AND OBJECT_ID('dbo.PC_AD', 'U') IS NOT NULL
+      BEGIN
+        SELECT TOP 1 @pcId = ID FROM dbo.PC_AD WITH(NOLOCK)
+        ORDER BY CASE WHEN ID > 1 THEN 0 ELSE 1 END, ID ASC;
+      END
+
+      DECLARE @i int = 0;
+      WHILE @i < ${safeQty}
+      BEGIN
+        INSERT INTO dbo.ETIKET (${insertColsSql})
+        VALUES (${insertValsSql});
+        SET @i = @i + 1;
+      END
+
+      SELECT
+        ${safeQty} AS insertedCount,
+        @stokId AS stokId,
+        @kod AS kod,
+        @stokAd AS stokAd,
+        @barkod AS barkod,
+        @fiyat AS fiyat,
+        @pcId AS pcId;
+    `);
+
+    const summary = Array.isArray(rows) && rows[0] ? rows[0] : {};
+    return {
+      success: true,
+      insertedCount: Number(summary.insertedCount || safeQty),
+      productId: String(summary.stokId || productId || ''),
+      productCode: String(summary.kod || productCode || ''),
+      productName: String(summary.stokAd || productName || ''),
+      barcode: String(summary.barkod || barcode || ''),
+      price: Number(summary.fiyat ?? safeFallbackPrice),
+    };
+  },
 };
 

@@ -10,19 +10,27 @@ import {
   AlertCircle,
   RefreshCw,
   TrendingDown,
+  Tag,
+  Eye,
+  Loader2,
 } from 'lucide-react';
 import type { Product } from '../types';
 import { useApp } from '../context/AppContext';
 import { resolveMediaAssetUrl } from '../services/apiService';
 import { ColoredBarcode } from './ColoredBarcode';
 
+export type ScannedCardMode = 'cart' | 'price_check' | 'label';
+
 interface ScannedProductInfoCardProps {
   product: Product;
-  /** Kullanıcı "Sepete Ekle" dediğinde çağrılır; ürün sepete burada EKLENMEZ, çağıran taraf ekler */
+  /** Kullanıcı "Sepete Ekle" veya "Etiket Gönder" dediğinde çağrılır */
   onAdd: (quantity: number) => void;
   onClose: () => void;
   /** İsteğe bağlı "Tekrar Okut" butonu */
   onRescan?: () => void;
+  mode?: ScannedCardMode;
+  isSubmitting?: boolean;
+  submitError?: string | null;
   className?: string;
 }
 
@@ -45,6 +53,9 @@ export const ScannedProductInfoCard: React.FC<ScannedProductInfoCardProps> = ({
   onAdd,
   onClose,
   onRescan,
+  mode = 'cart',
+  isSubmitting = false,
+  submitError = null,
   className = '',
 }) => {
   const {
@@ -66,11 +77,20 @@ export const ScannedProductInfoCard: React.FC<ScannedProductInfoCardProps> = ({
   const inCartQty =
     cart.find((i) => i.productId === product.id && !i.isGift)?.quantity || 0;
 
-  const isBlockedOutOfStock = totalStock <= 0 && !canSellOutOfStock && !isQuoteSelectMode;
+  const isCartMode = mode === 'cart';
+  const isLabelMode = mode === 'label';
+  const isPriceCheckMode = mode === 'price_check';
+
+  const isBlockedOutOfStock =
+    isCartMode && totalStock <= 0 && !canSellOutOfStock && !isQuoteSelectMode;
 
   const parsedQty = (() => {
     const n = parseFloat(String(qtyDraft || '').replace(',', '.'));
-    return Number.isFinite(n) && n > 0 ? Number(n.toFixed(4)) : 0;
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    if (isLabelMode) {
+      return Math.min(500, Math.max(1, Math.round(n)));
+    }
+    return Number(n.toFixed(4));
   })();
 
   const imgUrl = product.image
@@ -96,6 +116,12 @@ export const ScannedProductInfoCard: React.FC<ScannedProductInfoCardProps> = ({
   }, [product.locationStocks, totalStock]);
 
   const changeQty = (delta: number) => {
+    if (isLabelMode) {
+      const base = parsedQty > 0 ? Math.round(parsedQty) : 1;
+      const next = Math.min(500, Math.max(1, base + delta));
+      setQtyDraft(String(next));
+      return;
+    }
     const next = Math.max(1, Number(((parsedQty || 0) + delta).toFixed(4)));
     setQtyDraft(String(next));
   };
@@ -107,14 +133,35 @@ export const ScannedProductInfoCard: React.FC<ScannedProductInfoCardProps> = ({
     >
       {/* Başlık */}
       <div className="px-4 py-2.5 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50">
-        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-blue-700 dark:text-blue-300">
-          <ScanBarcode className="w-4 h-4" />
-          <span>Barkod Okundu</span>
+        <span
+          className={`inline-flex items-center gap-1.5 text-xs font-extrabold ${
+            isLabelMode
+              ? 'text-amber-700 dark:text-amber-300'
+              : isPriceCheckMode
+              ? 'text-indigo-700 dark:text-indigo-300'
+              : 'text-blue-700 dark:text-blue-300'
+          }`}
+        >
+          {isLabelMode ? (
+            <Tag className="w-4 h-4" />
+          ) : isPriceCheckMode ? (
+            <Eye className="w-4 h-4" />
+          ) : (
+            <ScanBarcode className="w-4 h-4" />
+          )}
+          <span>
+            {isLabelMode
+              ? 'Etiket Gönder • Barkod Okundu'
+              : isPriceCheckMode
+              ? 'Fiyat Gör • Barkod Okundu'
+              : 'Barkod Okundu'}
+          </span>
         </span>
         <button
           type="button"
           onClick={onClose}
-          className="p-1.5 rounded-xl text-slate-500 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+          disabled={isSubmitting}
+          className="p-1.5 rounded-xl text-slate-500 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
           aria-label="Kapat"
           title="Kapat"
         >
@@ -248,7 +295,7 @@ export const ScannedProductInfoCard: React.FC<ScannedProductInfoCardProps> = ({
           </div>
         )}
 
-        {inCartQty > 0 && (
+        {isCartMode && inCartQty > 0 && (
           <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
             <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
             <span>
@@ -264,35 +311,54 @@ export const ScannedProductInfoCard: React.FC<ScannedProductInfoCardProps> = ({
           </div>
         )}
 
+        {submitError && (
+          <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-[11px] font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{submitError}</span>
+          </div>
+        )}
+
         {/* Miktar */}
-        {!isBlockedOutOfStock && (
+        {!isPriceCheckMode && !isBlockedOutOfStock && (
           <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-extrabold text-slate-600 dark:text-slate-300">Miktar</span>
+            <span className="text-xs font-extrabold text-slate-600 dark:text-slate-300">
+              {isLabelMode ? 'Etiket Miktarı' : 'Miktar'}
+            </span>
             <div className="inline-flex items-center rounded-xl border-2 border-blue-500 bg-white dark:bg-slate-800 overflow-hidden">
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => changeQty(-1)}
-                className="w-10 h-10 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-700 transition active:scale-95 cursor-pointer"
+                className="w-10 h-10 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-700 transition active:scale-95 cursor-pointer disabled:opacity-50"
                 aria-label="Azalt"
               >
                 <Minus className="w-4 h-4" />
               </button>
               <input
                 type="text"
-                inputMode="decimal"
+                inputMode={isLabelMode ? 'numeric' : 'decimal'}
+                disabled={isSubmitting}
                 value={qtyDraft}
                 onFocus={(e) => e.currentTarget.select()}
-                onChange={(e) => setQtyDraft(e.target.value.replace(/[^0-9.,]/g, ''))}
+                onChange={(e) =>
+                  setQtyDraft(
+                    isLabelMode
+                      ? e.target.value.replace(/[^0-9]/g, '')
+                      : e.target.value.replace(/[^0-9.,]/g, '')
+                  )
+                }
                 onBlur={() => {
                   if (parsedQty <= 0) setQtyDraft('1');
+                  else if (isLabelMode) setQtyDraft(String(parsedQty));
                 }}
-                className="w-16 h-10 text-center text-sm font-black bg-transparent focus:outline-none"
+                className="w-16 h-10 text-center text-sm font-black bg-transparent focus:outline-none disabled:opacity-50"
                 aria-label="Miktar"
               />
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => changeQty(1)}
-                className="w-10 h-10 flex items-center justify-center bg-blue-600 hover:bg-blue-700 text-white transition active:scale-95 cursor-pointer"
+                className="w-10 h-10 flex items-center justify-center bg-blue-600 hover:bg-blue-700 text-white transition active:scale-95 cursor-pointer disabled:opacity-50"
                 aria-label="Artır"
               >
                 <Plus className="w-4 h-4" />
@@ -304,39 +370,81 @@ export const ScannedProductInfoCard: React.FC<ScannedProductInfoCardProps> = ({
 
       {/* Aksiyonlar */}
       <div className="px-4 pb-4 pt-1 flex items-center gap-2">
-        {onRescan ? (
-          <button
-            type="button"
-            onClick={onRescan}
-            className="flex-1 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span>Tekrar Okut</span>
-          </button>
+        {isPriceCheckMode ? (
+          <>
+            {onRescan && (
+              <button
+                type="button"
+                onClick={onRescan}
+                className="flex-1 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Tekrar Okut</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 shadow-lg shadow-blue-600/25 transition active:scale-95 cursor-pointer"
+            >
+              <span>Kapat</span>
+            </button>
+          </>
         ) : (
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex-1 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold transition active:scale-95 cursor-pointer"
-          >
-            Vazgeç
-          </button>
+          <>
+            {onRescan ? (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={onRescan}
+                className="flex-1 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Tekrar Okut</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={onClose}
+                className="flex-1 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-extrabold transition active:scale-95 cursor-pointer disabled:opacity-50"
+              >
+                Vazgeç
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isSubmitting || isBlockedOutOfStock || parsedQty <= 0}
+              onClick={() => {
+                if (isSubmitting || isBlockedOutOfStock || parsedQty <= 0) return;
+                onAdd(parsedQty);
+              }}
+              className="flex-[1.4] py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-500 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 shadow-lg shadow-blue-600/25 transition active:scale-95 cursor-pointer disabled:cursor-not-allowed"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Gönderiliyor...</span>
+                </>
+              ) : isLabelMode ? (
+                <>
+                  <Tag className="w-4 h-4" />
+                  <span>
+                    Etiket Gönder{parsedQty > 0 ? ` (${formatQty(parsedQty)})` : ''}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <ShoppingCart className="w-4 h-4" />
+                  <span>
+                    Sepete Ekle
+                    {parsedQty > 0 && !isBlockedOutOfStock ? ` (${formatQty(parsedQty)})` : ''}
+                  </span>
+                </>
+              )}
+            </button>
+          </>
         )}
-        <button
-          type="button"
-          disabled={isBlockedOutOfStock || parsedQty <= 0}
-          onClick={() => {
-            if (isBlockedOutOfStock || parsedQty <= 0) return;
-            onAdd(parsedQty);
-          }}
-          className="flex-[1.4] py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-500 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 shadow-lg shadow-blue-600/25 transition active:scale-95 cursor-pointer disabled:cursor-not-allowed"
-        >
-          <ShoppingCart className="w-4 h-4" />
-          <span>
-            Sepete Ekle
-            {parsedQty > 0 && !isBlockedOutOfStock ? ` (${formatQty(parsedQty)})` : ''}
-          </span>
-        </button>
       </div>
     </div>
   );

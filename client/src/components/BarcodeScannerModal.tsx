@@ -22,10 +22,10 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
 import type { Product } from '../types';
 import { useApp } from '../context/AppContext';
-import { resolveMediaAssetUrl } from '../services/apiService';
+import { apiService, resolveMediaAssetUrl } from '../services/apiService';
 import { filterProductsForPlasiyer } from '../utils/plasiyerScope';
 import { ColoredBarcode } from './ColoredBarcode';
-import { ScannedProductInfoCard } from './ScannedProductInfoCard';
+import { ScannedProductInfoCard, type ScannedCardMode } from './ScannedProductInfoCard';
 import {
   cleanScannedBarcode,
   findProductByScannedBarcode,
@@ -113,7 +113,9 @@ interface BarcodeScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onScan?: (scannedCode: string, matchedProduct?: Product) => void;
+  onLabelSent?: (product: Product, insertedCount: number) => void;
   selectOnly?: boolean;
+  scannerPurpose?: ScannedCardMode;
   bridgeSessionId?: string | null;
 }
 
@@ -121,7 +123,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   isOpen,
   onClose,
   onScan,
+  onLabelSent,
   selectOnly = false,
+  scannerPurpose = 'cart',
   bridgeSessionId = null,
 }) => {
   const {
@@ -137,6 +141,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     canSellOutOfStock,
     userRole,
     setActiveTab,
+    serverConfig,
   } = useApp();
 
   const [scanMode, setScanMode] = useState<'camera' | 'bridge_camera' | 'handheld'>('camera');
@@ -154,6 +159,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   // Okutulan ama henüz sepete EKLENMEMİŞ ürün (Fiyat + Lokasyon Stok bilgi formu)
   const [pendingProduct, setPendingProduct] = useState<Product | null>(null);
   const [pendingCode, setPendingCode] = useState<string>('');
+  const [isSendingLabel, setIsSendingLabel] = useState<boolean>(false);
+  const [labelSendError, setLabelSendError] = useState<string | null>(null);
 
   // Son okunan ürün ve miktar taslağı
   const [lastScannedProduct, setLastScannedProduct] = useState<Product | null>(null);
@@ -177,6 +184,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const readerElementId = 'barcode-camera-reader';
 
   const rawProducts = useLiveQuery(() => db.products.toArray(), []) || [];
+  const rawProductsRef = useRef<Product[]>(rawProducts);
+  rawProductsRef.current = rawProducts;
+
   const products = useMemo(
     () =>
       !selectOnly && userRole === 'plasiyer'
@@ -238,7 +248,11 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
     if (deltaQty < 0) return;
 
-    const matched = findProductByScannedBarcode(productsRef.current, code);
+    const matched =
+      findProductByScannedBarcode(productsRef.current, code) ||
+      (scannerPurpose !== 'cart'
+        ? findProductByScannedBarcode(rawProductsRef.current, code)
+        : undefined);
 
     if (matched) {
       // İlk geçerli okumada anında kilitle — ikinci kez asla okumasın!
@@ -260,6 +274,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       // kullanıcı "Sepete Ekle" derse eklenir.
       setLastScannedProduct(null);
       setScanStatusMessage(null);
+      setLabelSendError(null);
       setPendingCode(code);
       setPendingProduct(matched);
       stopScanner();
@@ -610,9 +625,50 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  const handlePendingAdd = (quantity: number) => {
+  const handlePendingAdd = async (quantity: number) => {
     const product = pendingProduct;
     if (!product) return;
+
+    if (scannerPurpose === 'label') {
+      const safeQty = Math.min(500, Math.max(1, Math.round(quantity || 1)));
+      setIsSendingLabel(true);
+      setLabelSendError(null);
+      try {
+        const resolvedPrice = calculateCustomerPrice(product, null).standardPrice || product.price1 || 0;
+        const result = await apiService.sendProductLabels(serverConfig, {
+          productId: product.id,
+          productCode: product.code,
+          barcode: pendingCode || product.barcode || product.code,
+          productName: product.name,
+          category: product.category,
+          unit: product.unit || 'Adet',
+          unitPrice: resolvedPrice,
+          vatRate: product.vatRate ?? 20,
+          stockQuantity: product.stockQuantity ?? 0,
+          quantity: safeQty,
+          locationName: currentUser?.locationName || '',
+        });
+
+        if (!result.success) {
+          setLabelSendError(result.message || 'Etiket SQL tablosuna gönderilemedi.');
+          setIsSendingLabel(false);
+          return;
+        }
+
+        if (onLabelSent) {
+          onLabelSent(product, result.insertedCount || safeQty);
+        }
+        setPendingProduct(null);
+        setPendingCode('');
+        setIsSendingLabel(false);
+        stopScanner().finally(onClose);
+      } catch (err: any) {
+        setLabelSendError(err?.message || 'Etiket gönderilirken hata oluştu.');
+        setIsSendingLabel(false);
+      }
+      return;
+    }
+
     addToCart(product, quantity);
     if (onScan) onScan(pendingCode || product.barcode || product.code, product);
     setPendingProduct(null);
@@ -621,14 +677,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   };
 
   const handlePendingClose = () => {
+    if (isSendingLabel) return;
     setPendingProduct(null);
     setPendingCode('');
+    setLabelSendError(null);
     stopScanner().finally(onClose);
   };
 
   const handlePendingRescan = () => {
+    if (isSendingLabel) return;
     setPendingProduct(null);
     setPendingCode('');
+    setLabelSendError(null);
     setScanStatusMessage(null);
     scanLockedRef.current = false;
     lastScannedCodeRef.current = '';
@@ -655,6 +715,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       lastScanTimestampRef.current = 0;
       setPendingProduct(null);
       setPendingCode('');
+      setIsSendingLabel(false);
+      setLabelSendError(null);
       if (typeof document !== 'undefined') {
         (document.activeElement as HTMLElement | null)?.blur?.();
       }
@@ -677,6 +739,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       scanLockedRef.current = false;
       setPendingProduct(null);
       setPendingCode('');
+      setIsSendingLabel(false);
+      setLabelSendError(null);
       setLastScannedProduct(null);
       setScanStatusMessage(null);
       setQtyDraft(null);
@@ -722,17 +786,20 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   const modalBody = (
     <div className="fixed inset-0 z-[150] h-[100dvh] max-h-[100dvh] bg-black/95 backdrop-blur-md flex flex-col justify-between p-3 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] sm:p-5 select-none overscroll-none">
-      {/* Okutulan Ürün Bilgi Formu (Fiyat + Lokasyon Stok) — Sepete yalnızca kullanıcı onaylarsa eklenir */}
+      {/* Okutulan Ürün Bilgi Formu — Ekranın ÜST kısmında açılır */}
       {pendingProduct && (
         <div
           onClick={handlePendingClose}
-          className="absolute inset-0 z-[60] bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] select-text"
+          className="absolute inset-0 z-[60] bg-slate-950/80 backdrop-blur-sm flex items-start justify-center p-3 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] select-text overflow-y-auto"
         >
           <ScannedProductInfoCard
             product={pendingProduct}
             onAdd={handlePendingAdd}
             onClose={handlePendingClose}
             onRescan={scanMode === 'handheld' ? undefined : handlePendingRescan}
+            mode={scannerPurpose}
+            isSubmitting={isSendingLabel}
+            submitError={labelSendError}
             className="max-w-md"
           />
         </div>
@@ -750,10 +817,28 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="font-extrabold text-sm">
-                {scanMode === 'handheld' ? 'El Terminali Okuyucu' : 'Barkod Okuyucu'}
+                {scannerPurpose === 'price_check'
+                  ? 'Fiyat Gör'
+                  : scannerPurpose === 'label'
+                  ? 'Etiket Gönder'
+                  : scanMode === 'handheld'
+                  ? 'El Terminali Okuyucu'
+                  : 'Barkod Okuyucu'}
               </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">
-                Tek Okuma
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                  scannerPurpose === 'label'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                    : scannerPurpose === 'price_check'
+                    ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30'
+                    : 'bg-blue-500/20 text-blue-400 border-blue-500/30'
+                }`}
+              >
+                {scannerPurpose === 'label'
+                  ? 'SQL Etiket'
+                  : scannerPurpose === 'price_check'
+                  ? 'Fiyat Sorgu'
+                  : 'Tek Okuma'}
               </span>
             </div>
           </div>
@@ -1179,7 +1264,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               type="submit"
               className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-md"
             >
-              Bul & Ekle
+              {scannerPurpose === 'cart' ? 'Bul & Ekle' : 'Bul'}
             </button>
           </form>
         ) : (
@@ -1193,7 +1278,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               <span>Elle Barkod Gir</span>
             </button>
 
-            {cart.length > 0 && !selectOnly && (
+            {cart.length > 0 && !selectOnly && scannerPurpose === 'cart' && (
               <button
                 type="button"
                 onClick={() => {
