@@ -39,6 +39,14 @@ async function checkLiveServerVersion() {
 }
 
 if (typeof window !== 'undefined') {
+  document.title = 'PlusIQ Plasiyer Sistemi';
+  const appNameMeta = document.querySelector('meta[name="application-name"]');
+  if (appNameMeta) appNameMeta.setAttribute('content', 'PlusIQ Plasiyer Sistemi');
+  const appleTitleMeta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+  if (appleTitleMeta) appleTitleMeta.setAttribute('content', 'PlusIQ Plasiyer Sistemi');
+  const iconLink = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+  if (iconLink) iconLink.href = '/favicon-v5.png';
+
   // Dağıtım sonrası eski chunk hash hatası oluşursa yalnızca çevrimiçiyken sayfayı yenile
   window.addEventListener('vite:preloadError', (event) => {
     event.preventDefault();

@@ -250,17 +250,11 @@ export const LoginPage: React.FC = () => {
       {/* Ana Giriş Kartı (Sayfaya Tam Ortalanmış) */}
       <div className="w-full max-w-md mx-auto my-auto z-10 py-4">
         <div className="bg-white/80 dark:bg-slate-900/78 backdrop-blur-md rounded-3xl p-6 sm:p-7 shadow-2xl border border-white/45 dark:border-slate-700/80 text-slate-900 dark:text-slate-100 transition-all">
-          {/* Logo: POLATLAR YAZILIM */}
+          {/* Başlık: PLUSIQ PLASİYER SİSTEMİ */}
           <div className="text-center mb-5">
-            <div className="flex items-center justify-center tracking-tight">
-              <span className="text-xl sm:text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-blue-700 via-sky-600 to-indigo-700 dark:from-sky-400 dark:via-blue-400 dark:to-indigo-400 font-sans whitespace-nowrap">
-                POLATLAR YAZILIM
-              </span>
-            </div>
-
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-2.5 tracking-tight">
-              Plasiyer Sistemi
-            </h2>
+            <h1 className="text-xl sm:text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-blue-700 via-sky-600 to-indigo-700 dark:from-sky-400 dark:via-blue-400 dark:to-indigo-400 font-sans tracking-tight">
+              PLUSIQ PLASİYER SİSTEMİ
+            </h1>
           </div>
 
           {/* Bilgi Mesajı */}

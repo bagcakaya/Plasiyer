@@ -1,5 +1,6 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
+import plusiqLogo from '../assets/plusiq-logo.png';
 import { 
   Navigation, 
   Users, 
@@ -150,15 +151,19 @@ export const DesktopSidebar: React.FC = () => {
       <div className="p-4 border-b border-slate-800 bg-slate-950/60">
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center font-black text-lg text-white shadow-lg shadow-blue-500/20">
-              P
+            <div className="w-11 h-11 rounded-2xl bg-[#081d3a] border border-sky-400/30 flex items-center justify-center overflow-hidden shadow-lg shadow-sky-500/20 shrink-0">
+              <img
+                src={plusiqLogo}
+                alt="PlusIQ Logo"
+                className="w-full h-full object-cover"
+              />
             </div>
             <div>
-              <div className="text-[11px] font-black uppercase tracking-wider text-blue-400">
-                POLATLAR YAZILIM
+              <div className="text-[11px] font-black uppercase tracking-wider text-sky-400">
+                PLUSIQ
               </div>
-              <h1 className="font-extrabold text-sm tracking-tight text-white leading-none">
-                Mobil Plasiyer
+              <h1 className="font-extrabold text-sm tracking-tight text-white leading-none mt-0.5">
+                Plasiyer Sistemi
               </h1>
             </div>
           </div>

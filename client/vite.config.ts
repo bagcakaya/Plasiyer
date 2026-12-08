@@ -241,39 +241,41 @@ export default defineConfig({
       injectRegister: null,
       includeAssets: [
         'favicon.ico',
-        'favicon-v4.png',
-        'apple-touch-icon-v4.png',
-        'pwa-192x192-v4.png',
-        'pwa-512x512-v4.png',
-        'maskable-icon-512x512-v4.png'
+        'favicon-v5.png',
+        'apple-touch-icon-v5.png',
+        'pwa-192x192-v5.png',
+        'pwa-512x512-v5.png',
+        'maskable-icon-512x512-v5.png',
+        'plusiq-logo.png',
+        'plusiq-plasiyer.ico'
       ],
       manifest: {
         id: '/',
         start_url: '/',
         scope: '/',
-        name: 'Mobil Plasiyer',
-        short_name: 'Plasiyer',
-        description: 'POLATLAR YAZILIM Entegre Mobil Saha Satış ve B2B Portalı',
-        theme_color: '#071330',
-        background_color: '#071330',
+        name: 'PlusIQ Plasiyer Sistemi',
+        short_name: 'PlusIQ Plasiyer',
+        description: 'PlusIQ Plasiyer Sistemi — Entegre Mobil Saha Satış ve B2B Portalı',
+        theme_color: '#081d3a',
+        background_color: '#081d3a',
         display: 'standalone',
         orientation: 'portrait',
         categories: ['business', 'productivity', 'finance'],
         icons: [
           {
-            src: '/pwa-192x192-v4.png',
+            src: '/pwa-192x192-v5.png',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any'
           },
           {
-            src: '/pwa-512x512-v4.png',
+            src: '/pwa-512x512-v5.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any'
           },
           {
-            src: '/maskable-icon-512x512-v4.png',
+            src: '/maskable-icon-512x512-v5.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable'
